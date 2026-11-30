@@ -31,7 +31,7 @@ An atom's position mistake and momentum mistake are turned together. The new cur
 
 The three checks of R01, and a fourth: the first step of the new curve has the same error size as the model's first step (turning keeps the length), and a turned mistake is unrelated in direction to the original. The R01 numbers must be reproduced, because the R01 curves are unchanged by the new option.
 
-**Cost:** about 30 minutes on one graphics card of node 7.
+**Cost:** about 30 to 60 minutes on one graphics card of node 7 (it does more than R01, on fewer processors).
 
 ## Result
 (to be filled in)

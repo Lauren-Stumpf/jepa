@@ -24,7 +24,7 @@ What does each compared model get that the others do not? Among the three: only 
 2. For each of the four build-up ratios (hydrogen and oxygen, position and momentum) the three seeds lie within 0.05 of each other at step 10: 60%.
 3. The oxygen position ratio is above 1.05 in all three seeds: 70%.
 
-**Cost:** three runs of about 30 minutes, side by side on three graphics cards of node 7.
+**Cost:** three runs of about 30 to 60 minutes, side by side on three graphics cards of node 7.
 
 ## Result
 (to be filled in)
