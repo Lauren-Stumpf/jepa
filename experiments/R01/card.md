@@ -34,6 +34,10 @@ G is 16 fs of exact dynamics (the force field that made the data, in steps of 0.
 
 **The window:** inside some span of time, errors are proportional to the size of the mistake that caused them: halve the mistake and the error at every later time halves. The window is the largest step up to which twice the error of "half mistake" stays within 10% of the error of "one mistake" (positions and momenta, hydrogens and oxygens). Results are read inside the window only.
 
+**The reading step (added after the code review, before the run):** the window tests one mistake. The model and the "random direction" curve make a mistake at every step and reach larger errors than one mistake does. So both are run a second time with every mistake halved (same random directions), and the build-up ratio is computed at both sizes. The three numbers are read at the last step inside the window up to which the two ratios differ by at most 0.05. There the ratio does not depend on the size of the mistakes.
+
+**Also saved (added after the code review):** the size of the model's mistake at every step along the "random direction" chain and along the model's own chain. If the ratio differs from 1, this shows whether the two chains were making mistakes of the same size.
+
 ## What is measured
 
 Error of a curve at a step: the root mean square, over atoms and starts, of the distance between its position and the true position, given in A and as a share of how far the true atoms have moved since the start. The same for momenta, as a share of the typical size of the true momentum. Always per element. Uncertainty: resampling of the 28 runs.
@@ -43,19 +47,19 @@ Three numbers:
 | Number | Definition | What it tells us |
 |---|---|---|
 | One-step error | the model's error after step 1 | how good each prediction is |
-| Error at the end of the window | the model's error at the last step inside the window | how much has built up |
+| Error at the reading step | the model's error at the reading step | how much has built up |
 | Build-up ratio | the model's error divided by the "random direction" error, at that step | 1: the mistakes combine as if their directions were unrelated. Above 1: they point the same way and add up. Below 1: consistent mistakes partly cancel (possible when the motion oscillates, because a push in a fixed direction is undone half a vibration later) |
 
 ## Predictions (confidence, Claude's; Lauren's to add)
 
 1. The window ends before step 32 (512 fs): 80%. It reaches at least step 6 (96 fs): 70%.
-2. At the end of the window the build-up ratio is between 0.9 and 1.1 for all four of hydrogen and oxygen, position and momentum: 55%.
+2. At the reading step the build-up ratio is between 0.9 and 1.1 for all four of hydrogen and oxygen, position and momentum: 55%.
 3. If a ratio is outside 0.9 to 1.1, it is above 1: 60%.
 
 ## Checks of the code (printed PASS or FAIL)
 
 1. The truth after one step matches the stored frame 16 fs later, to the rounding of the stored file.
-2. The "random direction" rule with the direction always kept stays on the model rollout (distance below 1% of the model's own error at every step).
+2. The "random direction" rule with the direction always kept stays on the model rollout (distance below 1% of the model's own error at every step inside the window; later steps are reported, not judged, because two model calls on a graphics card need not agree to the last digit and exact dynamics magnifies any difference).
 3. The first step of "random direction" has the same error size as the first step of the model.
 
 The bookkeeping was tested on a stand-in system that can be solved exactly (independent oscillators): with mistakes that have no fixed direction the ratio came out at 0.98 to 1.01, and with a constant push added to every step it moved away from 1 in both directions (2.3 for the slow atoms, 0.55 for the fast ones).
@@ -69,7 +73,7 @@ The bookkeeping was tested on a stand-in system that can be solved exactly (inde
 
 **Measure and rule:** the three numbers, per element, for positions and momenta. A build-up ratio differs from 1 if its 68% interval from resampling runs excludes 1 and it is outside 0.9 to 1.1.
 
-**Cost:** about 10 minutes on one graphics card and 24 processors of node 7 (eval/rollout_error_water.py).
+**Cost:** about 20 to 30 minutes on one graphics card and 24 processors of node 7 (eval/rollout_error_water.py).
 
 ## Not in this iteration (later, one at a time)
 
