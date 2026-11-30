@@ -18,7 +18,7 @@ Status: approved to run by Lauren, 30 Nov 2026 ("do all three"). New code, revie
 
 | Group | Molecules | What the model has seen |
 |---|---|---|
-| Training molecules, new states | 21 of the 168 training molecules, chosen at random with a fixed seed | The molecule, and frames of the same run 50 fs earlier and 50 fs later. Not the start state itself |
+| Training molecules, new states | 21 of the 168 training molecules, chosen at random with a fixed seed | The molecule, and frames of the same run 42 fs earlier and 50 fs later. Not the start state itself |
 | Test molecules | all 21 test molecules | Nothing of this molecule |
 
 Three starts per molecule, from three different runs (126 starts in all). Every start is a stored frame advanced by 50 fs of exact dynamics. This is done for both groups, so that they differ only in whether the molecule was in the training set. Without it, the training-molecule starts would be frames the model was trained on.
@@ -61,7 +61,7 @@ The bookkeeping was tested with stand-in worker processes and a made-up potentia
 4. The window and the reading step are found separately for each group. The two groups are compared at a common step (the earlier of the two reading steps), because the ratio changes with time.
 5. The exact dynamics uses the atomic masses the data were made with (the standard masses of the ASE library). The training config has slightly different masses (hydrogen 1.00794 against 1.008); those are used only where training used them.
 
-**Cost:** about 1 million force evaluations of PET-MAD: 30 to 60 minutes on the eight graphics cards of node 15 (scripts/run_r04.sh).
+**Cost:** about 1 million force evaluations of PET-MAD: 30 to 60 minutes on the eight graphics cards of node 15, after 5 to 15 minutes in which the 21 worker processes start one at a time (scripts/run_r04.sh). Check 1 is printed right after start-up; if it fails the run is stopped.
 
 ## Result
 (to be filled in)

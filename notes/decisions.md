@@ -670,3 +670,9 @@ Accepted findings (the first two checked by Claude against the paper and the sav
 7. E27 third arm: a win shows the extra frames are not needed, not that the objective is the cause (the arm also has two learning-rate cycles). Needed: a baseline with a learning-rate restart.
 
 Order proposed by the review: exact reference, scores, momentum constraint and rotation; then the eleven-model noise table; then the fresh-error control and the E27 restart baseline; then E29 redesigned. Not yet agreed by Lauren.
+
+## 30 Nov 2026: results set aside; new series of cards (R01 onwards)
+
+Lauren set aside every experiment result recorded above ("forget all the experiment results"; the code and the data are kept, and trained checkpoints are used as tools). Entries above this line are an archive. The question now: how does error build up in an ordinary FlashMD rollout, and why. Design agreed step by step with Lauren: the one-step mistake, then how the mistakes of successive steps combine, measured against exact dynamics with controls built from the model's own mistakes (kept or reversed at random; every atom's mistake turned at random). Small chunks: one card, one chart, one small table at a time. Cards: experiments/R01 to R04.
+
+Correction to the entry of 30 Oct above ("generated with the i-PI masses"): data/organic8/manifest.json records a largest relative difference of 2.5e-05 between the training config's masses and the masses in the published file, which is exactly the difference between 15.9994 and ASE's standard oxygen mass 15.999. The published organic data were therefore made with ASE's standard masses. R04's exact dynamics uses those; its check 1 (one exact step reproduces the stored frame 8 fs later) settles it.
