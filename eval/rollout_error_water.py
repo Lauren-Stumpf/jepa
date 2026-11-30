@@ -23,6 +23,13 @@ Curves, all started from the same x0 and all compared with the truth at the same
              must reproduce it (check 2).
   flip-half, same-sign-half
              the two rules above with every mistake halved: s = +1/2 or -1/2, and s = +1/2.
+  random, random-half (only with --random_direction; experiments/R02/card.md)
+             r[k+1] = G(r[k]) + T(F(r[k]) - G(r[k])), where T turns the mistake of every atom
+             separately to a new, uniformly random direction and keeps its length. A new turn for
+             every atom, start, copy and step; one atom's position mistake and momentum mistake get
+             the same turn. Compared with flip, this also removes the pattern of the mistake: which
+             atoms are wrong together, and which way a mistake points relative to its molecule.
+             "random-half" is the same with every mistake halved (the same turns).
 
 The window: the largest step up to which twice the error of "half" stays within 10% of the
 error of "one", for positions and momenta of both elements. Inside it, errors are proportional to
@@ -51,6 +58,9 @@ Checks, printed with PASS or FAIL; the summary is written either way with the ve
      the model rollout is below 1% of the model's own error at that step (positions and momenta).
      Later steps are reported, not judged: two model calls on the same input need not agree to the
      last digit on a graphics card, and exact dynamics magnifies any such difference;
+  4. (only with --random_direction) the first step of "random" has the same error size as the
+     first step of the model (a turned mistake has the same length), and a turned mistake is
+     unrelated in direction to the original (mean cosine near 0);
   3. the first step of "flip" has the same error size as the first step of the model (a reversed
      mistake has the same length): the mean squared errors agree within 1e-3 relative (the model
      is evaluated in different batches for the two, which changes its float32 rounding).
@@ -107,6 +117,16 @@ def make_F(model, numbers, cell, masses, device, chunk=28):
     return F
 
 
+def random_rotation_matrices(n, rng):
+    """n rotation matrices (determinant +1) drawn uniformly from all rotations. Applied to a vector, one of them
+    gives a vector of the same length pointing in a uniformly random direction."""
+    Q, Rr = np.linalg.qr(rng.standard_normal((n, 3, 3)))
+    Q = Q * np.sign(np.einsum("nii->ni", Rr))[:, None, :]            # uniform over all orthogonal matrices
+    Q[:, :, 0] *= np.sign(np.linalg.det(Q))[:, None]                 # reflections mapped onto rotations
+    assert np.abs(np.einsum("nij,nkj->nik", Q, Q) - np.eye(3)).max() < 1e-10 and (np.linalg.det(Q) > 0).all()
+    return Q
+
+
 def sq_err(y, x, numbers):
     """Mean over the atoms of each element of the squared distance |y - x|^2. y, x: (S, N, 3). Returns (S, 2): H, O."""
     d2 = ((y - x) ** 2).sum(-1)
@@ -139,6 +159,8 @@ def main():
     ap.add_argument("--n_steps", type=int, default=32, help="16 fs steps per rollout (32 = 512 fs)")
     ap.add_argument("--starts_fs", default="0,500,1000,1500", help="start times within each stored run (fs)")
     ap.add_argument("--n_signs", type=int, default=4, help="independent random sign sequences per start for the flip curve")
+    ap.add_argument("--random_direction", action="store_true",
+                    help="R02: also run the curve in which every atom's mistake is turned to a new random direction at every step")
     ap.add_argument("--workers", type=int, default=24)
     ap.add_argument("--n_boot", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
@@ -197,6 +219,15 @@ def main():
     for a_q, a_p in ((cq, cp), (chq, chp)):
         a_q[0], a_p[0] = np.tile(X0q, (C, 1, 1)), np.tile(X0p, (C, 1, 1))
     R = C * S + S                                                    # rows of one group: C*S flip rows, then S same-sign rows
+    RD = args.random_direction
+    if RD:   # every atom's mistake turned to a new random direction at every step (C copies), and the same with every mistake halved
+        rq, rp = np.empty_like(cq), np.empty_like(cp)
+        rhq, rhp = np.empty_like(cq), np.empty_like(cp)
+        for a_q, a_p in ((rq, rp), (rhq, rhp)):
+            a_q[0], a_p[0] = np.tile(X0q, (C, 1, 1)), np.tile(X0p, (C, 1, 1))
+        rng_rot = np.random.default_rng([args.seed, 2])              # separate from the signs: the flip curve is unchanged by this option
+        mis_rq = np.empty((K, 2 * C * S, 2)); mis_rp = np.empty((K, 2 * C * S, 2))
+        cos_sum, cos_n = 0.0, 0
     signs = rng.choice([-1.0, 1.0], size=(K, C * S))
     # guard: signs are balanced and unrelated from one step to the next (a constant or repeated sign would turn "flip" into the model)
     lim = 5.0 / np.sqrt(signs.size)        # five standard deviations of the mean of that many fair signs
@@ -225,6 +256,22 @@ def main():
         sq[k + 1], sp[k + 1] = nq[C * S:R], npm[C * S:R]
         chq[k + 1], chp[k + 1] = nq[R:R + C * S], npm[R:R + C * S]
         shq[k + 1], shp[k + 1] = nq[R + C * S:], npm[R + C * S:]
+        if RD:
+            Q = np.concatenate([rq[k], rhq[k]]); P = np.concatenate([rp[k], rhp[k]])
+            gq, gp = g(Q, P)
+            fq, fp = F(Q, P)
+            mis_rq[k], mis_rp[k] = sq_err(fq, gq, numbers), sq_err(fp, gp, numbers)
+            # one rotation per atom, row and step; the full-size row and its half-size partner get the same rotations,
+            # and an atom's position mistake and momentum mistake are turned by the same rotation
+            rot = random_rotation_matrices(C * S * len(numbers), rng_rot).reshape(C * S, len(numbers), 3, 3)
+            rot = np.concatenate([rot, rot])
+            eq, ep = fq - gq, fp - gp
+            tq, tp = np.einsum("rnij,rnj->rni", rot, eq), np.einsum("rnij,rnj->rni", rot, ep)
+            cos_sum += float(((tq * eq).sum(-1) / np.maximum((eq ** 2).sum(-1), 1e-300)).sum()); cos_n += eq.shape[0] * eq.shape[1]
+            sz = np.concatenate([np.ones(C * S), 0.5 * np.ones(C * S)])[:, None, None]
+            nq, npm = gq + sz * tq, gp + sz * tp
+            rq[k + 1], rp[k + 1] = nq[:C * S], npm[:C * S]
+            rhq[k + 1], rhp[k + 1] = nq[C * S:], npm[C * S:]
         print(f"step {k + 1}/{K} done, {time.time() - t0:.0f} s", flush=True)
     pool.close(); pool.join()
 
@@ -238,6 +285,9 @@ def main():
                                    "flip": (cq, cp, C), "same-sign": (sq, sp, 1),
                                    "flip-half": (chq, chp, C), "same-sign-half": (shq, shp, 1)}.items():
         Eq[name], Ep[name] = errs(yq, yp, copies)
+    if RD:
+        Eq["random"], Ep["random"] = errs(rq, rp, C)
+        Eq["random-half"], Ep["random-half"] = errs(rhq, rhp, C)
     moved = np.stack([sq_err(xq[k], xq[0], numbers) for k in range(K + 1)])                # (K+1, S, 2)
     psize = np.stack([sq_err(xp[k], np.zeros_like(xp[k]), numbers) for k in range(K + 1)])
     Sq, picks = summarise(Eq, moved, run_of, args.n_boot, np.random.default_rng([args.seed, 1]))
@@ -285,6 +335,18 @@ def main():
     print(f"check 3, first step of flip against first step of the model: largest relative difference in mean squared error {r3:.1e} "
           f"(limit 1e-3): {'PASS' if ok3 else 'FAIL'}")
 
+    # check 4 (only with --random_direction): turning a mistake keeps its length, so the first step of "random" has the
+    # model's error size; and a turned mistake is unrelated in direction to the original (mean cosine near 0)
+    ok4 = True
+    if RD:
+        r4q = float(np.abs(Eq["random"][1].mean((0, 1)) / Eq["model"][1].mean((0, 1)) - 1).max())
+        r4p = float(np.abs(Ep["random"][1].mean((0, 1)) / Ep["model"][1].mean((0, 1)) - 1).max())
+        mean_cos = cos_sum / cos_n
+        ok4 = bool(max(r4q, r4p) <= 1e-3 and abs(mean_cos) <= 5.0 / np.sqrt(3.0 * cos_n))    # the cosine of a random direction has variance 1/3
+        print(f"check 4, first step of random against first step of the model: largest relative difference in mean squared error "
+              f"{max(r4q, r4p):.1e} (limit 1e-3); mean cosine between a turned mistake and the original {mean_cos:+.1e} "
+              f"(limit {5.0 / np.sqrt(3.0 * cos_n):.1e}): {'PASS' if ok4 else 'FAIL'}")
+
     def build_up(Sx, Ex, scale, k, num="model", den="flip"):
         """model error / flip error at step k, per element, with a 68% interval from the same resamples."""
         val = Sx[num]["absolute"][k] / Sx[den]["absolute"][k]
@@ -296,7 +358,8 @@ def main():
     summary = {
         "model": args.model, "split": args.split, "starts": S, "runs": len(run_names), "steps": K, "stride_fs": STRIDE_FS,
         "sign_sequences_per_start": C, "elements": ["H", "O"], "time_fs": [k * STRIDE_FS for k in range(K + 1)],
-        "checks": {"truth_matches_stored_frame": ok1, "same_sign_reproduces_model": ok2, "flip_first_step_size": ok3},
+        "checks": {"truth_matches_stored_frame": ok1, "same_sign_reproduces_model": ok2, "flip_first_step_size": ok3,
+                   "random_first_step_size_and_direction": ok4 if RD else None},
         "window_steps": window, "window_fs": window * STRIDE_FS, "window_is_whole_rollout": bool(window >= K),
         "half_times_two_over_one": {"position": lst(ratio[:, 0]), "momentum": lst(ratio[:, 1])},
         "true_distance_moved_A": lst(np.sqrt(moved.mean(1))), "true_momentum_size": lst(np.sqrt(psize.mean(1))),
@@ -319,12 +382,30 @@ def main():
         # size of the model's mistake F - G (root mean square per element: H, O) at steps 0..K-1, where it was made:
         # along the random-direction chain and along the model's own chain
         "mistake_size": {"steps": list(range(K)),
-                         "position_A": {"random_direction_chain": lst(np.sqrt(mis_q[:, :C * S].mean(1))), "model_chain": lst(np.sqrt(mis_q[:, C * S:R].mean(1)))},
-                         "momentum": {"random_direction_chain": lst(np.sqrt(mis_p[:, :C * S].mean(1))), "model_chain": lst(np.sqrt(mis_p[:, C * S:R].mean(1)))}},
+                         "position_A": {"flip_chain": lst(np.sqrt(mis_q[:, :C * S].mean(1))), "model_chain": lst(np.sqrt(mis_q[:, C * S:R].mean(1)))},
+                         "momentum": {"flip_chain": lst(np.sqrt(mis_p[:, :C * S].mean(1))), "model_chain": lst(np.sqrt(mis_p[:, C * S:R].mean(1)))}},
         "seed": args.seed, "starts_fs": args.starts_fs, "build_up_ratio_steps": list(range(1, K + 1)),
         "build_up_ratio_by_step": {"position": [build_up(Sq, Eq, moved, k) for k in range(1, K + 1)],
                                    "momentum": [build_up(Sp, Ep, psize, k) for k in range(1, K + 1)]},
     }
+    if RD:
+        ks = range(1, K + 1)
+        summary["mistake_size"]["position_A"]["random_chain"] = lst(np.sqrt(mis_rq[:, :C * S].mean(1)))
+        summary["mistake_size"]["momentum"]["random_chain"] = lst(np.sqrt(mis_rp[:, :C * S].mean(1)))
+        # names: "flip" = the whole box's mistake kept or reversed; "random" = every atom's mistake turned to a random direction
+        summary["random_direction"] = {
+            "model_over_random_by_step": {"position": [build_up(Sq, Eq, moved, k, "model", "random") for k in ks],
+                                          "momentum": [build_up(Sp, Ep, psize, k, "model", "random") for k in ks]},
+            "model_over_random_with_every_mistake_halved_by_step": {
+                "position": [build_up(Sq, Eq, moved, k, "same-sign-half", "random-half") for k in ks],
+                "momentum": [build_up(Sp, Ep, psize, k, "same-sign-half", "random-half") for k in ks]},
+            "flip_over_random_by_step": {"position": [build_up(Sq, Eq, moved, k, "flip", "random") for k in ks],
+                                         "momentum": [build_up(Sp, Ep, psize, k, "flip", "random") for k in ks]},
+            "flip_over_random_with_every_mistake_halved_by_step": {
+                "position": [build_up(Sq, Eq, moved, k, "flip-half", "random-half") for k in ks],
+                "momentum": [build_up(Sp, Ep, psize, k, "flip-half", "random-half") for k in ks]},
+            "mean_cosine_turned_against_original": cos_sum / cos_n}
+
     def no_nan(o):       # standard JSON has no NaN: step 0 (nothing moved yet, no error yet) becomes null
         if isinstance(o, dict):
             return {k2: no_nan(v) for k2, v in o.items()}
@@ -335,6 +416,11 @@ def main():
         return o
     json.dump(no_nan(summary), open(os.path.join(args.out_dir, "summary.json"), "w"), indent=1, allow_nan=False)
     f32 = lambda a: a.astype(np.float32)  # noqa: E731
+    extra = {}
+    if RD:
+        tile = lambda a: np.tile(a, (1, C, 1, 1))  # noqa: E731
+        extra = dict(random_dq=f32(rq - tile(xq)), random_dp=f32(rp - tile(xp)), random_half_dq=f32(rhq - tile(xq)),
+                     random_half_dp=f32(rhp - tile(xp)), mistake_sq_random_q=mis_rq, mistake_sq_random_p=mis_rp)
     np.savez_compressed(
         os.path.join(args.out_dir, "trajectories.npz"), truth_q=xq, truth_p=xp,
         model_dq=f32(mq - xq), model_dp=f32(mp - xp), one_dq=f32(oq - xq), one_dp=f32(op - xp),
@@ -344,17 +430,22 @@ def main():
         same_sign_half_dq=f32(shq - xq), same_sign_half_dp=f32(shp - xp),
         mistake_sq_q=mis_q, mistake_sq_p=mis_p,
         numbers=numbers, cell=cell, masses=masses, run_of=run_of, start_fs=np.array(start_of), runs=np.array(run_names),
-        stride_fs=STRIDE_FS, model=args.model)
+        stride_fs=STRIDE_FS, model=args.model, **extra)
     t = summary["three_numbers"]
     print(f"one-step error (H, O): position {t['one_step_error']['position_A']} A = {t['one_step_error']['position_share']} of the distance moved; "
           f"momentum {t['one_step_error']['momentum_share']} of the momentum size")
     r4 = lambda v: [round(float(a), 4) for a in v]  # noqa: E731
     print(f"at the reading step ({kr}): position share {r4(t['error_at_reading_step']['position_share'])}, momentum share {r4(t['error_at_reading_step']['momentum_share'])}")
     for kind in ("position", "momentum"):
-        print(f"build-up ratio (model over random direction), {kind}, at step {kr}: " + "; ".join(
+        print(f"build-up ratio (model over the same mistakes kept or reversed at random), {kind}, at step {kr}: " + "; ".join(
             f"{d['element']} {d['ratio']:.3f} ({d['low']:.3f} to {d['high']:.3f})" for d in t["build_up_ratio_model_over_flip_at_reading_step"][kind]))
+        if RD:
+            for key, label in (("model_over_random_by_step", "model over every atom's mistake turned at random"),
+                               ("flip_over_random_by_step", "kept-or-reversed over turned at random")):
+                print(f"ratio ({label}), {kind}, at step {kr}: " + "; ".join(
+                    f"{d['element']} {d['ratio']:.3f} ({d['low']:.3f} to {d['high']:.3f})" for d in summary["random_direction"][key][kind][kr - 1]))
     print(f"written {args.out_dir}/summary.json and trajectories.npz; {time.time() - t0:.0f} s")
-    sys.exit(0 if ok1 and ok2 and ok3 else 1)
+    sys.exit(0 if ok1 and ok2 and ok3 and ok4 else 1)
 
 
 if __name__ == "__main__":
