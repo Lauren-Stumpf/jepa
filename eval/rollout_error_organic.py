@@ -7,9 +7,11 @@ See experiments/R04/card.md.
 Notation: G is 8 fs of exact dynamics: velocity Verlet, 0.25 fs, with PET-MAD 1.0.0, the potential
 that made the data (eval/petmad_worker.py, run as separate processes in the FlashMD environment).
 F is one step of the model (eval/eval_onestep._metatrain_one_step, the function of every one-step
-evaluation; no corrections). A start is a stored frame advanced by 48 fs of exact dynamics, so
+evaluation; no corrections). A start is a stored frame advanced by 50 fs of exact dynamics, so
 that for training molecules it is not a frame the model was trained on (the same is done for test
 molecules, so that the two groups differ only in whether the molecule was in the training set).
+The exact dynamics uses ASE's standard masses, with which the data were made; the masses of the
+training config are used only where training used them (the scaling of the model's targets).
 
 Curves, all from the same start and all compared with the truth at the same step:
   truth      x[k+1] = G(x[k])
@@ -92,24 +94,28 @@ def _write_msg(f, **arrays):
 class Exact:
     """A pool of worker processes that advance states by exact dynamics."""
 
-    def __init__(self, python, gpus, per_gpu, log_dir, stub=False, chunk=4):
+    def __init__(self, python, gpus, per_gpu, log_dir, stub=False, chunk=4, timeout=3600.0):
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "petmad_worker.py")
-        self.procs, self.logs, self.chunk = [], [], chunk
-        for g in gpus:
-            for j in range(per_gpu):
+        self.procs, self.logs, self.chunk, self.timeout = [], [], chunk, timeout
+        # Workers are started ONE AT A TIME, each waited for until it has loaded its potential: building the PET-MAD
+        # calculator rewrites files in a cache directory shared by all processes (~/.cache/pet-mad), so two workers
+        # starting together can read a half-written file. Once loaded, a worker no longer reads those files.
+        t0 = time.time()
+        for j in range(per_gpu):
+            for g in gpus:
                 env = dict(os.environ)
                 if g is not None:
                     env["CUDA_VISIBLE_DEVICES"] = str(g)
                 log = open(os.path.join(log_dir, f"worker_{g}_{j}.log"), "w")
                 cmd = [python, script] + (["--stub"] if stub else [])
-                self.procs.append(subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env))
-                self.logs.append(log)
-        for p in self.procs:                       # wait until every worker has loaded its potential
-            assert "ready" in _read_msg(p.stdout)
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env)
+                self.procs.append(proc); self.logs.append(log)
+                assert "ready" in _read_msg(proc.stdout)
+                print(f"worker {len(self.procs)} ready (graphics card {g}), {time.time() - t0:.0f} s", flush=True)
         self.seconds_per_call = float("nan")
 
-    def __call__(self, states, n_blocks=1):
-        """states: list of (start dict, q, p). Returns lists of q and p after n_blocks of 8 fs."""
+    def __call__(self, states, n_raw=RAW_PER_STEP):
+        """states: list of (start dict, q, p). Returns lists of q and p after n_raw steps of 0.25 fs (default: 8 fs)."""
         jobs = queue.Queue()
         for i in range(0, len(states), self.chunk):
             jobs.put(list(range(i, min(i + self.chunk, len(states)))))
@@ -130,7 +136,7 @@ class Exact:
                                cells=np.stack([s["cell"] for s, _, _ in st]),
                                positions=np.concatenate([q for _, q, _ in st]),
                                momenta=np.concatenate([p for _, _, p in st]),
-                               n_steps=np.array([n_blocks * RAW_PER_STEP] * len(st)))
+                               n_steps=np.array([n_raw] * len(st)))
                     r = _read_msg(proc.stdout)
                     off = 0
                     for i, (s, _, _) in zip(idx, st):
@@ -141,11 +147,16 @@ class Exact:
             except BaseException as e:          # noqa: BLE001  (reported in the main thread)
                 errors.append(e)
 
-        threads = [threading.Thread(target=run, args=(p,)) for p in self.procs]
+        threads = [threading.Thread(target=run, args=(p,), daemon=True) for p in self.procs]
         for t in threads:
             t.start()
+        deadline = time.time() + self.timeout
         for t in threads:
-            t.join()
+            t.join(max(0.0, deadline - time.time()))
+        if any(t.is_alive() for t in threads):          # a worker is stuck: stop them all, so the pipes close and the run ends with an error
+            for p in self.procs:
+                p.kill()
+            raise RuntimeError(f"exact dynamics did not finish within {self.timeout:.0f} s; workers stopped")
         if errors:
             raise RuntimeError(f"exact dynamics failed in {len(errors)} worker(s): {errors[0]!r}")
         assert all(x is not None for x in outq)
@@ -216,7 +227,9 @@ def load_starts(args, masses_z, rng):
             # the file stores mass-scaled targets (data/prepare_organic.py): undo, as eval/eval_onestep.py does
             fq = q + (atoms.arrays["future_positions"] - q) / sm
             fp = atoms.arrays["future_momenta"] * sm
-            starts.append({"numbers": numbers, "masses": m, "cell": atoms.cell.array.copy(), "stored_q": q, "stored_p": p,
+            # "masses" are the masses of the exact dynamics. NaN tells the worker to use ASE's standard masses, with
+            # which the data were made; the config masses (m) are used only to undo the scaling above, as in training.
+            starts.append({"numbers": numbers, "masses": np.full(len(numbers), np.nan), "cell": atoms.cell.array.copy(), "stored_q": q, "stored_p": p,
                            "future_q": fq, "future_p": fp, "molecule": want[i], "split": split, "frame": i,
                            "formula": atoms.get_chemical_formula()})
     return starts
@@ -333,7 +346,9 @@ def main():
     ap.add_argument("--n_test_molecules", type=int, default=21)
     ap.add_argument("--offsets", type=lambda s: [int(x) for x in s.split(",")], default=[0, 200, 400],
                     help="frames inside a molecule's block of 500 to start from (even = stored forward frames; 50 frames per run)")
-    ap.add_argument("--advance_steps", type=int, default=6, help="exact 8 fs steps from the stored frame to the start (6 = 48 fs)")
+    ap.add_argument("--advance_fs", type=float, default=50.0,
+                    help="exact dynamics from the stored frame to the start. Training frames of a run are 100 fs apart (each with a "
+                         "copy 8 fs later); from 50 fs, states 8 fs apart never fall on one (the nearest are 2 fs away)")
     ap.add_argument("--n_steps", type=int, default=24, help="8 fs steps per rollout (24 = 192 fs)")
     ap.add_argument("--n_signs", type=int, default=2, help="independent copies per start of the flip and random curves")
     ap.add_argument("--worker_python", default="/storage3/lauren/code/flashmd/.venv/bin/python")
@@ -360,7 +375,7 @@ def main():
               f"{sum(s['split'] == 'test' for s in starts)} on {len({m for m in mol_of if m.startswith('test')})} test molecules; "
               f"{K} steps of {STRIDE_FS} fs; {C} copies; {len(exact.procs)} exact-dynamics workers", flush=True)
         t0 = time.time()
-        G = lambda rows, n=1: exact([(starts[s], q, p) for s, q, p in rows], n)      # noqa: E731  rows: (start index, q, p)
+        G = lambda rows, n=RAW_PER_STEP: exact([(starts[s], q, p) for s, q, p in rows], n)      # noqa: E731  rows: (start index, q, p); n: steps of 0.25 fs
         Fm = lambda rows: F([(starts[s], q, p) for s, q, p in rows])                  # noqa: E731
         every = list(range(S))
 
@@ -374,9 +389,11 @@ def main():
               f"largest momentum difference {c1p:.2e} of the momentum size (limit 1e-4): {'PASS' if ok1 else 'FAIL'}; "
               f"{exact.seconds_per_call * 1e3:.1f} ms per force call", flush=True)
         # the starts: stored frames advanced by exact dynamics
-        x0q, x0p = G([(s, starts[s]["stored_q"], starts[s]["stored_p"]) for s in every], args.advance_steps) \
-            if args.advance_steps > 0 else ([starts[s]["stored_q"] for s in every], [starts[s]["stored_p"] for s in every])
-        print(f"starts advanced by {args.advance_steps * STRIDE_FS:.0f} fs, {time.time() - t0:.0f} s", flush=True)
+        n_adv = int(round(args.advance_fs / 0.25))
+        assert abs(n_adv * 0.25 - args.advance_fs) < 1e-9, "--advance_fs must be a multiple of 0.25 fs"
+        x0q, x0p = G([(s, starts[s]["stored_q"], starts[s]["stored_p"]) for s in every], n_adv) \
+            if n_adv > 0 else ([starts[s]["stored_q"] for s in every], [starts[s]["stored_p"] for s in every])
+        print(f"starts advanced by {args.advance_fs:g} fs, {time.time() - t0:.0f} s", flush=True)
 
         # chains: name -> (copies, per-row index of its start); trajectories as lists over rows of lists over steps
         chains = {"truth": 1, "model": 1, "one": 1, "half": 1, "same-sign": 1, "same-sign-half": 1, "flip": C, "flip-half": C, "random": C}
@@ -442,8 +459,28 @@ def main():
     finally:
         exact.close()
 
-    # sums over the atoms of each element of the squared distance from the truth: (K+1, copies, S, 4)
+    # saved first, before any summary, so that a failure below loses nothing
     counts = np.array([[int((s["numbers"] == z).sum()) for z in ELEMENTS] for s in starts])
+    # trajectories, padded to the largest molecule: differences from the truth as float32, the truth as float64
+    nmax = max(len(s["numbers"]) for s in starts)
+
+    def pad(T, n, diff):
+        a = np.full((K + 1, len(row_start[n]), nmax, 3), np.nan, dtype=np.float32 if diff else np.float64)
+        for i, s in enumerate(row_start[n]):
+            for k in range(K + 1):
+                a[k, i, :len(starts[s]["numbers"])] = (T[n][i][k] - T["truth"][s][k]) if diff else T[n][i][k]
+        return a
+    arrays = {"truth_q": pad(Tq, "truth", False), "truth_p": pad(Tp, "truth", False)}
+    for n in chains:
+        if n != "truth":
+            arrays[n.replace("-", "_") + "_dq"] = pad(Tq, n, True); arrays[n.replace("-", "_") + "_dp"] = pad(Tp, n, True)
+    numbers_pad = np.zeros((S, nmax), dtype=np.int32)
+    for s in every:
+        numbers_pad[s, :len(starts[s]["numbers"])] = starts[s]["numbers"]
+    np.savez_compressed(os.path.join(args.out_dir, "trajectories.npz"), numbers=numbers_pad, signs=signs, counts=counts,
+                        split=np.array([s["split"] for s in starts]), molecule=np.array([s["molecule"] for s in starts]),
+                        frame=np.array([s["frame"] for s in starts]), stride_fs=STRIDE_FS, **arrays)
+    # sums over the atoms of each element of the squared distance from the truth: (K+1, copies, S, 4)
     E = {}
     for n, c in chains.items():
         if n == "truth":
@@ -461,7 +498,7 @@ def main():
     groups = {"train molecules": np.array([i for i, s in enumerate(starts) if s["split"] == "train"]),
               "test molecules": np.array([i for i, s in enumerate(starts) if s["split"] == "test"])}
     summary = {"model": args.model, "steps": K, "stride_fs": STRIDE_FS, "copies": C, "elements": list(NAMES),
-               "time_fs": [k * STRIDE_FS for k in range(K + 1)], "advance_fs": args.advance_steps * STRIDE_FS,
+               "time_fs": [k * STRIDE_FS for k in range(K + 1)], "advance_fs": args.advance_fs,
                "offsets": args.offsets, "seed": args.seed, "seconds_per_force_call": exact.seconds_per_call,
                "starts": [{"split": s["split"], "molecule": s["molecule"], "formula": s["formula"], "frame": s["frame"], "atoms": len(s["numbers"])} for s in starts],
                "groups": {}}
@@ -505,25 +542,6 @@ def main():
                          "random_first_step_size_and_direction": ok4, "check_1_largest_position_difference_A": c1q,
                          "check_1_largest_momentum_difference": c1p, "mean_cosine_turned_against_original": mean_cos}
 
-    # trajectories, padded to the largest molecule: differences from the truth as float32, the truth as float64
-    nmax = max(len(s["numbers"]) for s in starts)
-
-    def pad(T, n, diff):
-        a = np.full((K + 1, len(row_start[n]), nmax, 3), np.nan, dtype=np.float32 if diff else np.float64)
-        for i, s in enumerate(row_start[n]):
-            for k in range(K + 1):
-                a[k, i, :len(starts[s]["numbers"])] = (T[n][i][k] - T["truth"][s][k]) if diff else T[n][i][k]
-        return a
-    arrays = {"truth_q": pad(Tq, "truth", False), "truth_p": pad(Tp, "truth", False)}
-    for n in chains:
-        if n != "truth":
-            arrays[n.replace("-", "_") + "_dq"] = pad(Tq, n, True); arrays[n.replace("-", "_") + "_dp"] = pad(Tp, n, True)
-    numbers_pad = np.zeros((S, nmax), dtype=np.int32)
-    for s in every:
-        numbers_pad[s, :len(starts[s]["numbers"])] = starts[s]["numbers"]
-    np.savez_compressed(os.path.join(args.out_dir, "trajectories.npz"), numbers=numbers_pad, signs=signs, counts=counts,
-                        split=np.array([s["split"] for s in starts]), molecule=np.array([s["molecule"] for s in starts]),
-                        frame=np.array([s["frame"] for s in starts]), stride_fs=STRIDE_FS, **arrays)
     json.dump(no_nan(summary), open(os.path.join(args.out_dir, "summary.json"), "w"), indent=1, allow_nan=False)
     print(f"checks: 1 {'PASS' if ok1 else 'FAIL'}, 2 {'PASS' if ok2 else 'FAIL'}, 3 {'PASS' if ok3 else 'FAIL'}, 4 {'PASS' if ok4 else 'FAIL'}")
     print(f"written {args.out_dir}/summary.json and trajectories.npz; {time.time() - t0:.0f} s")

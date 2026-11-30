@@ -18,10 +18,10 @@ Status: approved to run by Lauren, 30 Nov 2026 ("do all three"). New code, revie
 
 | Group | Molecules | What the model has seen |
 |---|---|---|
-| Training molecules, new states | 21 of the 168 training molecules, chosen at random with a fixed seed | The molecule, and frames of the same run 48 fs earlier and 52 fs later. Not the start state itself |
+| Training molecules, new states | 21 of the 168 training molecules, chosen at random with a fixed seed | The molecule, and frames of the same run 50 fs earlier and 50 fs later. Not the start state itself |
 | Test molecules | all 21 test molecules | Nothing of this molecule |
 
-Three starts per molecule, from three different runs (126 starts in all). Every start is a stored frame advanced by 48 fs of exact dynamics. This is done for both groups, so that they differ only in whether the molecule was in the training set. Without it, the training-molecule starts would be frames the model was trained on.
+Three starts per molecule, from three different runs (126 starts in all). Every start is a stored frame advanced by 50 fs of exact dynamics. This is done for both groups, so that they differ only in whether the molecule was in the training set. Without it, the training-molecule starts would be frames the model was trained on.
 
 **Ground truth:** exact dynamics with the potential that made the data (PET-MAD 1.0.0, steps of 0.25 fs). Our code already reproduces the published frames with these settings. The stored data hold no continuous path (only pairs of frames 8 fs apart), so the truth is computed, not read.
 
@@ -56,9 +56,10 @@ The bookkeeping was tested with stand-in worker processes and a made-up potentia
 ## Assumptions
 
 1. One model, one training seed.
-2. "New states of training molecules" are on runs the model was trained on, 48 fs from the nearest training frame. They are new states, not new runs. A stricter version would need new simulations of the training molecules at other energies.
+2. "New states of training molecules" are on runs the model was trained on. The training frames of a run are 100 fs apart (each with a copy 8 fs later). Starting 50 fs after one, the true path never falls exactly on a training frame, but it passes within 2 fs of one at steps 6, 7, 19 and 20. So they are new states, not new runs, and at those steps nearly seen states. A stricter version would need new simulations of the training molecules at other energies. Look for dips in the size of the mistake at those steps.
 3. Molecules differ in size and temperature. Numbers are pooled over the atoms of an element across the group's starts, so large molecules weigh more.
-4. The window and the reading step are found separately for each group.
+4. The window and the reading step are found separately for each group. The two groups are compared at a common step (the earlier of the two reading steps), because the ratio changes with time.
+5. The exact dynamics uses the atomic masses the data were made with (the standard masses of the ASE library). The training config has slightly different masses (hydrogen 1.00794 against 1.008); those are used only where training used them.
 
 **Cost:** about 1 million force evaluations of PET-MAD: 30 to 60 minutes on the eight graphics cards of node 15 (scripts/run_r04.sh).
 

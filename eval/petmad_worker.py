@@ -11,8 +11,10 @@ two environments may have different numpy versions). Everything this process or 
 print goes to standard error.
 
 A job is one state of one molecule: atomic numbers, positions (A), momenta (ASE units), masses
-(amu; the masses of the training config, which are those of the data), the box, and the number of
-0.25 fs steps to take. The reply is the positions and momenta at the end.
+(amu), the box, and the number of 0.25 fs steps to take. The reply is the positions and momenta at
+the end. Masses sent as NaN mean "ASE's standard masses in this environment": the organic data were
+made with those (H 1.008, O 15.999; data/organic8/manifest.json records the difference from the
+training config's masses), and this environment is the one that reproduced the published frames.
 
 --stub replaces PET-MAD by a made-up potential that needs no extra package (springs between all
 pairs of atoms of a molecule), for tests of the bookkeeping only.
@@ -116,10 +118,13 @@ def main():
             q, p = msg["positions"][a:b].astype(np.float64), msg["momenta"][a:b].astype(np.float64)
             n_steps = int(msg["n_steps"][j])
             if args.stub:
+                assert np.isfinite(masses).all(), "the stub needs explicit masses"
                 force = stub_forces
             else:
                 atoms = ase.Atoms(numbers=numbers, positions=q, cell=msg["cells"][j], pbc=True)
                 atoms.calc = calc
+                if not np.isfinite(masses).all():
+                    masses = atoms.get_masses()          # ASE's standard masses
 
                 def force(x, atoms=atoms):
                     atoms.set_positions(x)
