@@ -105,4 +105,12 @@ Also: before comparing against a baseline, check that more training no longer im
 | E28 | Rolling out the water baseline the way the FlashMD paper does: energy correction and thermostat | done (303 K held for 100 ps with the energy correction alone) |
 | E29 | Small molecules with fixed neighbours: does stepping in feature space accumulate less error than stepping in real space? | proposed |
 
+## New series from 30 Nov 2026 (R cards)
+
+On 30 Nov 2026 Lauren set aside every experiment result above. The code, the data and the trained checkpoints are kept; the cards and result files above stay as an archive. Cards R01 onwards do not use any earlier number as known. The rules of this file still apply. Chunks are kept small: one question per card, one chart and one small table per result.
+
+| Id | Experiment | Status |
+|---|---|---|
+| R01 | Water, 16 fs model, short rollouts with no correction: does error build up as fast as one-step mistakes with unrelated directions would? | approved, code under review |
+
 Note (16 Nov 2026): in E01, E04, E05, E06, E11 and E12 the pretrained arm was pretrained on all training frames and the baseline saw 10% of them, so those comparisons are confounded with extra data. See notes/decisions.md and experiments/INSTRUCTIONS_E13_E15.md.
