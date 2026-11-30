@@ -1,0 +1,72 @@
+# R04: how does error build up for organic molecules, on molecules the model was trained on and on molecules it never saw?
+
+Status: approved to run by Lauren, 30 Nov 2026 ("do all three"). New code, reviewed by an independent agent before it runs.
+
+**Why this exists:** R01 and R02 measured how error builds up in a short rollout of the water model. Water tests new arrangements of a system the model knows. The organic data allow a second question: does error build up differently on a molecule the model has never been trained on?
+
+**Question:** for the organic model fed its own output for up to 192 fs: how large is the one-step error, how much has built up, and what is the build-up ratio, (a) from new states of training molecules and (b) from states of molecules that were never in the training set?
+
+**The model:** flashmd_organic8_scratch. FlashMD with the PET backbone, 8 fs per step, trained with labels on all 84,000 training frames (168 molecules, 500 frames each), 100 epochs, one seed. No pretraining. No corrections in the rollout.
+
+| Model | Frames seen | Labels seen | Total optimiser steps | Compared with | Tested on |
+|---|---|---|---|---|---|
+| flashmd_organic8_scratch | 84,000 (168 molecules) | 84,000 | 525,000 | exact dynamics and the control curves | see below |
+
+**Data:** isolated organic molecules (3 to 84 atoms; hydrogen, carbon, nitrogen, oxygen) simulated at constant energy with the PET-MAD potential, at a wide range of temperatures (median about 770 K). 210 molecules, split by molecule: 168 for training, 21 for validation, 21 for testing. For each molecule the data hold 10 separate runs.
+
+**Tested on, two groups of starts:**
+
+| Group | Molecules | What the model has seen |
+|---|---|---|
+| Training molecules, new states | 21 of the 168 training molecules, chosen at random with a fixed seed | The molecule, and frames of the same run 48 fs earlier and 52 fs later. Not the start state itself |
+| Test molecules | all 21 test molecules | Nothing of this molecule |
+
+Three starts per molecule, from three different runs (126 starts in all). Every start is a stored frame advanced by 48 fs of exact dynamics. This is done for both groups, so that they differ only in whether the molecule was in the training set. Without it, the training-molecule starts would be frames the model was trained on.
+
+**Ground truth:** exact dynamics with the potential that made the data (PET-MAD 1.0.0, steps of 0.25 fs). Our code already reproduces the published frames with these settings. The stored data hold no continuous path (only pairs of frames 8 fs apart), so the truth is computed, not read.
+
+## What is run
+
+The curves of R01 and R02, for 24 steps (192 fs): truth; model; one mistake then exact dynamics; the same at half size; the model's mistakes kept or reversed at random (one sign for the whole molecule), also at half size; and every atom's mistake turned to a random direction. Two random copies per start.
+
+## What is measured
+
+Per group and per element (hydrogen, carbon, nitrogen, oxygen), for positions and momenta, defined as in R01:
+1. the one-step error;
+2. the error at the reading step;
+3. the build-up ratio (model divided by "kept or reversed"), and the two ratios of R02 (model and "kept or reversed", each divided by "turned at random").
+
+Uncertainty: 68% intervals from resampling molecules.
+
+## Predictions (confidence, Claude's; Lauren's to add)
+
+1. The one-step position error of hydrogens is larger on test molecules than on training molecules: 85%.
+2. Errors stay proportional to the size of the mistake for at least 96 fs in both groups: 60%.
+3. The build-up ratio for hydrogen positions is between 0.9 and 1.1 in both groups: 50%.
+4. The build-up ratios of the two groups differ by less than 0.1 (hydrogen and carbon positions): 60%. If so, a molecule being new makes each mistake larger but does not change how mistakes combine.
+
+## Checks of the code (PASS or FAIL)
+
+1. One exact step from each stored frame reproduces the stored frame 8 fs later (position within 0.00001 A).
+2. The "kept or reversed" rule with the direction always kept stays on the model rollout.
+3. and 4. The first step of each control has the same error size as the model's first step; a turned mistake is unrelated in direction to the original.
+
+The bookkeeping was tested with stand-in worker processes and a made-up potential.
+
+## Assumptions
+
+1. One model, one training seed.
+2. "New states of training molecules" are on runs the model was trained on, 48 fs from the nearest training frame. They are new states, not new runs. A stricter version would need new simulations of the training molecules at other energies.
+3. Molecules differ in size and temperature. Numbers are pooled over the atoms of an element across the group's starts, so large molecules weigh more.
+4. The window and the reading step are found separately for each group.
+
+**Cost:** about 1 million force evaluations of PET-MAD: 30 to 60 minutes on the eight graphics cards of node 15 (scripts/run_r04.sh).
+
+## Result
+(to be filled in)
+
+## Assumptions check
+(to be filled in)
+
+## Next
+(to be filled in)
