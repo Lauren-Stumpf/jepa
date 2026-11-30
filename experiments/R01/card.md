@@ -1,6 +1,6 @@
 # R01: how does error build up in a short rollout of the water model?
 
-Status: agreed and approved to run by Lauren, 30 Nov 2026 ("explain more clearly what this first iteration will be and then run it"). The code is reviewed by an independent agent before it runs.
+Status: done (run 30 Nov 2026). Agreed and approved to run by Lauren, 30 Nov 2026 ("explain more clearly what this first iteration will be and then run it"). The code is reviewed by an independent agent before it runs.
 
 **New series.** On 30 Nov 2026 Lauren set aside every earlier experiment result (cards E00 to E29). The code, the data and the trained checkpoints are kept. Cards in this series (R01, R02, ...) do not use any earlier number as known: what is needed is measured again.
 
@@ -83,10 +83,36 @@ The bookkeeping was tested on a stand-in system that can be solved exactly (inde
 - Whether the one-step error depends on bond stretch, angle or speed.
 
 ## Result
-(to be filled in)
+Run 30 Nov 2026 on node 7 (results/eval/r01/summary.json, trajectories.npz, run.log). All three checks of the code passed. The half-size curves were confirmed afterwards to have exactly half the error at step 1.
+
+Tested on: 112 starts in the 28 water test runs (the same liquid as training, runs never used in training). Model: flashmd_water16_scratch, no corrections.
+
+**Window and reading step:** errors stay proportional to the size of the mistake up to step 10 (160 fs). The numbers are read at step 10.
+
+| | Hydrogen | Oxygen |
+|---|---|---|
+| One-step position error | 0.0044 A, 1.6% of the distance moved (0.28 A) | 0.0009 A, 0.8% of the distance moved (0.10 A) |
+| One-step momentum error | 2.6% of the typical momentum | 1.7% |
+| Position error at 160 fs, model | 8.4% (7.8 to 9.0) | 4.2% (4.0 to 4.3) |
+| Position error at 160 fs, random direction | 7.7% (7.2 to 8.1) | 3.6% (3.4 to 3.8) |
+| Position error at 160 fs, one mistake only | 4.9% | 2.0% |
+| Momentum error at 160 fs, model | 17.9% | 10.9% |
+| Build-up ratio, position (with every mistake halved) | 1.09, interval 1.03 to 1.16 (1.10) | 1.15, interval 1.10 to 1.20 (1.15) |
+| Build-up ratio, momentum (with every mistake halved) | 1.05, interval 1.03 to 1.07 (1.06) | 1.07, interval 1.04 to 1.11 (1.09) |
+
+Position error of the model against time, hydrogens, as a share of the distance moved: 1.6% (16 fs), 3.2% (64 fs), 5.9% (128 fs), 8.4% (160 fs), 16.6% (256 fs), 31% (384 fs), 51% (512 fs).
+
+- The model's error is 5 to 15% larger than the error of the same mistakes with their direction kept or reversed at random. By the rule on this card only the oxygen positions count as different from 1 (1.15 at both sizes, interval excludes 1). Hydrogen positions are at the edge of the band (1.09 and 1.10). The momentum ratios are inside the band, though their intervals exclude 1.
+- So most of the build-up is explained by the size of the one-step mistakes and by how the true dynamics magnifies them. The consistent direction of the mistakes adds a small amount.
+- One mistake, left alone, grows from 1.6% to 4.9% of the distance moved in 160 fs (hydrogens; in A, from 0.0044 to 0.034). That growth is the true dynamics.
+- The size of the model's mistake does not change along the rollout: 0.0044 A at the first step, 0.0045 A at the tenth, 0.0045 A at the thirty-second (hydrogens), and the same along the random-direction chain. Within 512 fs the model does not make larger mistakes on its own output than on true states.
+
+**Predictions:** 1 held (the window ends at step 10: before step 32, and at least step 6). 2 failed (oxygen positions are at 1.15). 3 held (the ratio outside the band is above 1).
 
 ## Assumptions check
-(to be filled in)
+- One training seed: not yet known how much these numbers change between seeds.
+- The ratio at full and at half size agree to within 0.01 at step 10, so the reading does not depend on the size of the mistakes there. After step 10 they separate (hydrogen positions at step 12: 1.16 against 1.25).
+- Beyond the window the ratio falls back towards 1 (1.04 and 1.06 for positions at 512 fs): once the true dynamics has magnified the errors a great deal, the direction of each new mistake matters less.
 
 ## Next
-(to be filled in)
+To be agreed with Lauren. Candidates, one at a time: a second control with every atom's mistake pointed in a fully random direction (does the pattern of the mistakes matter, or only their size?); other training seeds; organic molecules (new states of training molecules, and molecules never trained on).
