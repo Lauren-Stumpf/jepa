@@ -266,7 +266,8 @@ def check_wrap(model, runs, masses_z, device, n=10, test_error=0.0038):
 
 def check_rotation(model, runs, masses_z, device, n=10, test_error=0.0038, seed=0):
     """Checks of the rotation option, on n stored frames of the test runs:
-    1. identity rotations give the same prediction as no rotation (the per-system box route);
+    1. identity rotations give the same prediction as no rotation (the per-system box route), to 1e-5
+       (A and ASE momentum units; the one-step error is about 0.004);
     2. reported, not a pass condition: how much a random rotation changes the prediction
        (mass-scaled root mean square of the change in predicted displacement and momenta, the
        scale of the one-step error). PET is not exactly rotation-equivariant, so this is not zero;
@@ -292,11 +293,12 @@ def check_rotation(model, runs, masses_z, device, n=10, test_error=0.0038, seed=
         qb_r, pb_r = _model_step(model, r["numbers"], np.matmul(q0, Rt), np.matmul(p0, Rt), [np.diag(r["cell"])], masses, device)
         qb, pb = np.matmul(qb_r, R), np.matmul(pb_r, R)
         bad_q = max(bad_q, rms((qb - q0) - (qa - q0), sm)); bad_p = max(bad_p, rms(pb - pa, 1.0 / sm))
-    print(f"identity rotation against no rotation ({n} frames): largest difference {same:.2e} (must be 0)")
+    print(f"identity rotation against no rotation ({n} frames): largest difference {same:.2e} (limit 1e-5: the two "
+          f"model calls take the same inputs, so only rounding that differs between calls on the graphics card is allowed)")
     print(f"random rotation against none: mass-scaled change in prediction, position {rot_q:.2e}, momentum {rot_p:.2e} "
           f"({rot_p / test_error:.2f} of the one-step test error {test_error})")
     print(f"must fail, box not rotated: position {bad_q:.2e}, momentum {bad_p:.2e}")
-    ok = same == 0.0 and bad_p > 10 * rot_p and bad_q > 10 * rot_q
+    ok = same <= 1e-5 and bad_p > 10 * rot_p and bad_q > 10 * rot_q
     print("PASS" if ok else "FAIL")
     return ok
 

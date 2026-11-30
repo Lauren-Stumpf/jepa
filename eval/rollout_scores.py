@@ -225,6 +225,9 @@ def main():
         r = load(path)
         assert (r["runs"] == ex["runs"]).all() and np.array_equal(r["ref_q"][:, 0], ex["ref_q"][:, 0]) \
             and np.array_equal(r["ref_p"][:, 0], ex["ref_p"][:, 0]), f"{name}: not the same starts"
+        if float(ex.get("langevin_fs", 0.0)) > 0:   # a thermostat reference is only for rollouts with the same thermostat
+            assert float(r.get("langevin_fs", 0.0)) == float(ex["langevin_fs"]) and float(r.get("target_T", np.nan)) == float(ex["target_T"]), \
+                f"{name}: not the same thermostat as the exact reference"
         S["rollouts"][name], _, _ = score(r, centres, g_ex)
         S["rollouts"][name]["path"] = path
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)

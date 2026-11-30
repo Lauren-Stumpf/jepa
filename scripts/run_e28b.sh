@@ -11,8 +11,8 @@
 # 4. Exact dynamics with the same Langevin thermostat as the thermostat rollouts (processors only),
 #    the reference for those rollouts.
 # 5. Scores of every rollout against the matching exact reference.
+source env_train.sh >/dev/null 2>&1   # before set -u: activation scripts may read unset variables (as scripts/run_e22.sh)
 set -euo pipefail
-source env_train.sh >/dev/null 2>&1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 OUT=results/eval/e28
 mkdir -p $OUT/c
@@ -29,6 +29,10 @@ python eval/exact_reference_water.py --like $OUT/rollout_langevin.npz --langevin
 EXACT_PID=$!
 
 echo "$(date) steps 2 and 3: rollouts"
+for f in results/runs/$PRIMARY/model.pt $OUT/exact_reference.npz $OUT/rollout_energy.npz $OUT/rollout_langevin.npz $OUT/rollout_energy_langevin.npz; do
+  [ -f "$f" ] || { echo "missing $f"; exit 1; }
+done
+rm -f $OUT/c/rollout_*.npz    # files of this script only (results/eval/e28/c): a rollout that fails must not leave an older file to be scored
 MODELS="$PRIMARY flashmd_water16_scratch_10pct_s0
 e16_baseline_water16_10pct_1400ep_s0 e16_baseline_water16_10pct_1400ep_s1 e16_baseline_water16_10pct_1400ep_s2
 e05_plain_water16_10pct_1000ep_s0 e05_plain_water16_10pct_1000ep_s1 e05_plain_water16_10pct_1000ep_s2
