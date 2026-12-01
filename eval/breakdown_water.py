@@ -8,7 +8,8 @@ For every step k the model's rollout (and the control rollouts named in --chains
 the exact trajectory ("truth") at the same step. Atoms are ordered O, H, H per molecule.
 
   1. spread     per element: root mean square, median and 90th percentile over atoms and starts of
-                the distance from the true position (A).
+                the distance from the true position (A), and of every 100 atoms how many lie in
+                each of six bins of that distance.
   2. positions  per molecule the difference d = chain - truth of its three atoms is written as
                 d = moved + turned + shape (exact for every atom), where
                   moved  = difference of the two centres of mass (the same vector for all 3 atoms),
@@ -29,9 +30,10 @@ the exact trajectory ("truth") at the same step. Atoms are ordered O, H, H per m
                 0 = identical; on average twice the true temperature if the chain's motion is
                 unrelated to the true one and equally hot.
   4. state      quantities that need no reference path, for the truth and for each chain: bond
-                length and angle (mean and spread), the three temperatures, the temperature of H
-                and of O, total momentum, distance from each O to the nearest other O and from
-                each H to the nearest O of another molecule (mean and smallest).
+                length and angle (mean and spread), the three temperatures, the temperature of H,
+                of O and of all atoms, total momentum (also as the speed of the whole box),
+                distance from each O to the nearest other O and from each H to the nearest O of
+                another molecule (mean and smallest).
   5. first step for each kind of motion, the share of the true motion present in the model's
                 output after one step: sum(m v_model . v_truth) / sum(m v_truth . v_truth), both
                 split with the true geometry. On average 1 if the model's mistake is unrelated to
@@ -55,6 +57,14 @@ import sys
 import numpy as np
 
 KB = 8.617333262e-5          # Boltzmann constant, eV/K. Momenta are in ASE units: p^2 / (2 m) is in eV with m in amu.
+FS = 0.09822694788464063     # one femtosecond in ASE time units: a velocity p / m in ASE units, times FS, is in A per fs
+BIN_EDGES_A = [0.0, 0.025, 0.05, 0.1, 0.2, 0.4]     # bins of the distance from the truth; the last bin is "0.4 A or more"
+
+
+def atoms_per_100(a):
+    """a [T, n] distances (A) -> [T, 6]: of every 100 atoms, how many fall in each bin of BIN_EDGES_A."""
+    edges = np.array(BIN_EDGES_A + [np.inf])
+    return np.stack([((a >= lo) & (a < hi)).mean(-1) * 100.0 for lo, hi in zip(edges[:-1], edges[1:])], -1)
 
 
 # ---------------------------------------------------------------- splits of one molecule
@@ -182,7 +192,10 @@ def state_quantities(x, p, m, m_atoms, box):
         "temperature_movement_K": tm, "temperature_turning_K": tr, "temperature_vibration_K": tv,
         "temperature_H_K": ke_atom[..., is_h].sum(-1) / (3 * is_h.sum() * KB),
         "temperature_O_K": ke_atom[..., ~is_h].sum(-1) / (3 * (~is_h).sum() * KB),
+        "temperature_all_atoms_K": ke_atom.sum(-1) / (3 * 3 * n * KB),
         "total_momentum_per_atom": np.linalg.norm(pa.sum(-2), axis=-1) / (3 * n),
+        # the speed at which the whole box travels: total momentum / total mass, in A per picosecond
+        "speed_of_the_whole_box_A_per_ps": np.linalg.norm(pa.sum(-2), axis=-1) / m_atoms.sum() * FS * 1000.0,
     }
     nb = [neighbours(x[t], box) for t in range(T)]
     for j, name in enumerate(["nearest_O_O_mean_A", "nearest_O_O_smallest_A", "nearest_H_O_mean_A", "nearest_H_O_smallest_A"]):
@@ -213,7 +226,7 @@ def analyse(z, chains, n_boot, seed, log=print):
 
     out = {"starts": int(S), "runs": int(len(np.unique(run_of))), "steps": int(T - 1),
            "time_fs": (np.arange(T) * float(z["stride_fs"])).tolist(), "model": str(z["model"]), "chains": chains,
-           "resamples": n_boot, "interval": "95% from resampling the runs",
+           "resamples": n_boot, "interval": "95% from resampling the runs", "bin_edges_A": BIN_EDGES_A,
            "spread": {}, "position_split": {}, "momentum_split": {}, "state": {}, "state_minus_truth": {},
            "first_step": {}}
 
@@ -244,6 +257,7 @@ def analyse(z, chains, n_boot, seed, log=print):
             sp[e] = {"root_mean_square_A": np.sqrt((a ** 2).mean(-1)).tolist(), "median_A": np.median(a, -1).tolist(),
                      "nine_in_ten_below_A": np.percentile(a, 90, axis=-1).tolist(),
                      "share_of_atoms_beyond_0.5_A": (a > 0.5).mean(-1).tolist(),
+                     "atoms_per_100_in_bins": atoms_per_100(a).tolist(),
                      "share_of_squared_error_in_the_worst_1_in_20": np.nan_to_num(share).tolist()}
         out["spread"][c] = sp
 
@@ -462,6 +476,21 @@ def selftest():
            and max(s1["shape_A"]["value"]) < 1e-7 and np.allclose(out["spread"]["shifted"]["O"]["median_A"][1:], 0.25)
            and np.allclose(s1["three_squares_over_total_square"][1:], 1.0) and out["checks"]["parts_add_up"])
     json.dumps(out, allow_nan=False)
+    h = np.array(out["spread"]["shifted"]["H"]["atoms_per_100_in_bins"])
+    report("bins: an error of 0.25 A puts all 100 atoms in the bin from 0.2 to 0.4 A; zero error puts them in the first",
+           np.allclose(h[1:], [0, 0, 0, 0, 100, 0]) and np.allclose(h[0], [100, 0, 0, 0, 0, 0])
+           and np.allclose(atoms_per_100(np.array([[0.01, 0.03, 0.07, 0.15, 0.3, 0.4, 5.0, 0.024]])),
+                           np.array([[2, 1, 1, 1, 1, 2]]) * 12.5))
+    tt = out["state"]["truth"]
+    report("temperature of all atoms is the atom-weighted mean of the H and O temperatures",
+           np.allclose(tt["temperature_all_atoms_K"]["value"],
+                       (2 * np.array(tt["temperature_H_K"]["value"]) + np.array(tt["temperature_O_K"]["value"])) / 3))
+    vbox = np.zeros((1, 1, 2, 3, 3))
+    vbox[..., 0] = 1.0                                                            # every atom moves at 1 A per fs along x
+    sq = state_quantities(np.stack([mol0, mol0 + 4.0])[None, None], vbox / FS * m[:, None], m, np.tile(m, 2),
+                          np.array([20.0] * 3))
+    report("a box moving at 1 A per fs is reported as 1000 A per ps",
+           abs(sq["speed_of_the_whole_box_A_per_ps"][0, 0] - 1000.0) < 1e-9)
 
     # elements are not mixed up: only the hydrogens are displaced, only the oxygens have momentum; and a chain that
     # is undefined (NaN) at step 0, as "one" is in the real files, is read as starting on the truth
