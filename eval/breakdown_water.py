@@ -123,10 +123,13 @@ def kinetic(v, m):
 
 def three_temperatures(x, p, m):
     """x, p [..., n_mol, 3, 3] -> temperatures (K) of whole-molecule movement, turning and vibration, each [...].
-    Movement has 3 n_mol - 3 degrees of freedom (the total momentum of the true liquid is fixed at zero);
-    turning and vibration have 3 n_mol each."""
+    Movement is measured relative to the box as a whole: the velocity of the whole box (total momentum / total mass)
+    is removed first, which leaves 3 n_mol - 3 degrees of freedom. The true liquid has zero total momentum, so for it
+    nothing is removed; a rolled-out model lets the box drift (R07), and that drift is not heat.
+    Turning and vibration have 3 n_mol degrees of freedom each."""
     n = x.shape[-3]
     vc, vr, vv = split_momenta(x, p, m)
+    vc = vc - vc.mean(-3, keepdims=True)          # every molecule has the same mass: the mean is the box's velocity
     return (2 * kinetic(vc, m).sum(-1) / (KB * (3 * n - 3)), 2 * kinetic(vr, m).sum(-1) / (KB * 3 * n),
             2 * kinetic(vv, m).sum(-1) / (KB * 3 * n))
 
@@ -491,6 +494,18 @@ def selftest():
                           np.array([20.0] * 3))
     report("a box moving at 1 A per fs is reported as 1000 A per ps",
            abs(sq["speed_of_the_whole_box_A_per_ps"][0, 0] - 1000.0) < 1e-9)
+    # the drift of the whole box is not heat: the same velocity on every atom gives a travelling temperature of zero,
+    # and adding it to a state with zero total momentum leaves the three temperatures unchanged
+    rng_t = np.random.default_rng(5)
+    xt = np.stack([mol0 + 4.0 * i for i in range(4)])
+    pt = rng_t.normal(size=(4, 3, 3)) * np.sqrt(m)[:, None]
+    pt -= m[:, None] * (pt.sum((0, 1)) / (4 * m.sum()))                           # zero total momentum
+    still = three_temperatures(xt, pt, m)
+    moving = three_temperatures(xt, pt + m[:, None] * np.array([0.3, -0.2, 0.1]), m)
+    report("a drift of the whole box does not change the three temperatures; a box that only drifts has travelling temperature 0",
+           np.allclose(still, moving, rtol=1e-10, atol=1e-10) and still[0] > 1.0
+           and abs(sq["temperature_movement_K"][0, 0]) < 1e-9
+           and abs(2 * kinetic(pt / m[:, None], m).sum() / KB - (9 * still[0] + 12 * still[1] + 12 * still[2])) < 1e-6)
 
     # elements are not mixed up: only the hydrogens are displaced, only the oxygens have momentum; and a chain that
     # is undefined (NaN) at step 0, as "one" is in the real files, is read as starting on the truth
