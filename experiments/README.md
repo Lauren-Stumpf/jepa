@@ -116,6 +116,9 @@ On 30 Nov 2026 Lauren set aside every experiment result above. The code, the dat
 | R03 | Water: the R01 numbers for three training seeds of the 100-epoch recipe | done: seeds agree to 0.04; twice the one-step error, same build-up ratio |
 | R04 | Organic molecules, 8 fs model: error build-up from new states of training molecules and from molecules never trained on | done: mistakes 30 to 90% larger on unseen molecules; build-up ratio 1.1 to 1.4; two open points |
 | R05 | Water, saved rollouts of R02: what is the error made of, and are the model's states ordinary? | done: hydrogen error is mostly molecules turned the wrong way, carried by a minority of atoms; states are ordinary over 512 fs except that turning is about 3 K colder |
-| R08 | Saved rollouts of R02 and R04: three simple signals (hotter or colder, total momentum, which atoms) for water and organic molecules | done except total energy: the organic model's molecules cool by about 20 to 35 K in 192 fs and gain net speed steadily; water stays within about 1 K |
+| R06 | Water: the model's first mistake at seven sizes, then exact steps (Lauren's control) | done: each halving of the first mistake delays reaching 0.1 Å by about 55 fs; an 8 times smaller mistake buys about 140 fs |
+| R07 | Water: the four models rolled out for 20 ps with no corrections | running |
+| R08 | Saved rollouts of R02 and R04: three simple signals (hotter or colder, total momentum, which atoms) for water and organic molecules | done: the model loses total energy steadily (water 3 K per atom in 512 fs, organic 47 K in 192 fs) while mistakes with no repeatable part add energy; the organic molecules also gain net speed |
+| R09 | Organic molecules: the model rolled out for 5 ps with no corrections | running |
 
 Note (16 Nov 2026): in E01, E04, E05, E06, E11 and E12 the pretrained arm was pretrained on all training frames and the baseline saw 10% of them, so those comparisons are confounded with extra data. See notes/decisions.md and experiments/INSTRUCTIONS_E13_E15.md.

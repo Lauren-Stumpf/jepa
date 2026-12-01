@@ -49,7 +49,23 @@ Check: the truth must keep its total energy (largest change from the start below
 
 Predictions (Claude's, before the run): (1) the truth keeps its energy within 0.2 K per atom in both data sets: 75%. (2) For the organic seen molecules the model's total energy at 192 fs is lower than the truth's by more than 20 K per atom: 60% (energy is lost, not moved). (3) For water the model's total energy stays within 2 K per atom of the truth over 512 fs: 70%.
 
-Result: (to be filled in)
+Result (run 1 Dec 2026; code reviewed twice, no blocking problems; results/eval/r08/energy_water.json and energy_organic.json):
+
+| | The truth's own total energy | Model at the end, minus truth (95% interval) | Control 1 at the end | Control 2 at the end |
+|---|---|---|---|---|
+| Water, 512 fs | average change below 0.01 K; worst start 0.25 K | -3.3 K (-4.4 to -2.2) | +18.5 K | +35.9 K |
+| Organic, seen molecules, 192 fs | typical start 0.43 K, worst 3.7 K | -47.1 K (-62.8 to -35.9) | +61.6 K | +84.4 K |
+| Organic, unseen molecules, 192 fs | (same check, all starts) | -29.0 K (-48.2 to -11.1) | +113.6 K | +116.8 K |
+
+All values are per atom, in units of energy per atom divided by 1.5 kB.
+
+- The model loses total energy steadily in both data sets: about 0.1 K per atom per 16 fs step in water and about 2 K per atom per 8 fs step in the organic seen molecules (20 times more per step; about 40 times more per unit of time). In the organic molecules both the kinetic part (-36 K) and the potential part (-12 K) are below the truth at 192 fs, so the energy is lost, not moved into the arrangement.
+- Mistakes of the same size with no repeatable part add energy (both controls, both data sets). The model ends below zero all the same, so its repeatable part removes more energy than the size of its mistakes adds.
+- "Only the first mistake, then exact" stays flat after the first step (water -0.18 K; organic +1.9 K on seen and +1.4 K on unseen molecules), as it must: exact steps keep the energy.
+- A point to follow up in R09: in the organic molecules the model's first step from a true state adds energy (+1.9 K) while the later steps, from its own states, remove about 2 K each.
+- Check on the truth: passed for water (limit 0.5 K). Failed against the same limit for the organic molecules: 61 of the 126 starts change by more than 0.5 K at some step and 27 by more than 1 K. The limit was set without knowing the size for hot molecules (770 K, 0.25 fs steps); the wandering is 100 times smaller than the effect measured, and the pooled total of "only the first mistake" stays constant to 0.1 K.
+
+Predictions: 1 failed (the worst water start changes by 0.25 K, the worst organic start by 3.7 K). 2 held (-47 K). 3 failed (-3.3 K at 512 fs).
 
 ## Review
 First review (independent agent, 1 Dec 2026): no blocking problems; four suggestions (the built-in test did not check the absolute temperature; the number of atoms behind each per-molecule value was not written; a chain missing from the file was dropped without a message; each chain was read from the file twice). All applied. Second review: no blocking problems; the two versions give identical numbers; the built-in test now catches a doubled temperature.
