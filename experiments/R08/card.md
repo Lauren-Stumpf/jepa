@@ -41,6 +41,16 @@ Printed with PASS or FAIL:
 3. Organic file: the true trajectory keeps its total momentum (change of the whole-molecule speed below 0.01 Å per picosecond).
 4. Water file: the four checks of R05.
 
+## Total energy (added 1 Dec 2026, approved by Lauren: "yes run those")
+
+The second conserved quantity. For every saved state of the truth, the model's rollout and the controls, the potential energy is computed with the force field that made the data (q-TIP4P/f for water; PET-MAD 1.0.0 for the organic molecules) and added to the energy of motion. Reported as chain minus truth, per atom, divided by 1.5 kB so that it reads in kelvin: in these units the kinetic part is the temperature difference of signal 1. If the total falls together with the kinetic part, energy is lost. If the total stays at zero while the kinetic part falls, energy has moved from motion into the arrangement of the atoms.
+
+Check: the truth must keep its total energy (largest change from the start below 0.5 K per atom). This is also the answer to "how far can the truth be trusted as exact dynamics of its potential".
+
+Predictions (Claude's, before the run): (1) the truth keeps its energy within 0.2 K per atom in both data sets: 75%. (2) For the organic seen molecules the model's total energy at 192 fs is lower than the truth's by more than 20 K per atom: 60% (energy is lost, not moved). (3) For water the model's total energy stays within 2 K per atom of the truth over 512 fs: 70%.
+
+Result: (to be filled in)
+
 ## Review
 First review (independent agent, 1 Dec 2026): no blocking problems; four suggestions (the built-in test did not check the absolute temperature; the number of atoms behind each per-molecule value was not written; a chain missing from the file was dropped without a message; each chain was read from the file twice). All applied. Second review: no blocking problems; the two versions give identical numbers; the built-in test now catches a doubled temperature.
 
