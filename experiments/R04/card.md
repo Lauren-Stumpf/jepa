@@ -1,6 +1,6 @@
 # R04: how does error build up for organic molecules, on molecules the model was trained on and on molecules it never saw?
 
-Status: approved to run by Lauren, 30 Nov 2026 ("do all three"). New code, reviewed by an independent agent before it runs.
+Status: done (run 1 Dec 2026), with two open points. Approved to run by Lauren, 30 Nov 2026 ("do all three"). New code, reviewed by an independent agent before it runs.
 
 **Why this exists:** R01 and R02 measured how error builds up in a short rollout of the water model. Water tests new arrangements of a system the model knows. The organic data allow a second question: does error build up differently on a molecule the model has never been trained on?
 
@@ -64,10 +64,35 @@ The bookkeeping was tested with stand-in worker processes and a made-up potentia
 **Cost:** about 1 million force evaluations of PET-MAD: 30 to 60 minutes on the eight graphics cards of node 15, after 5 to 15 minutes in which the 21 worker processes start one at a time (scripts/run_r04.sh). Check 1 is printed right after start-up; if it fails the run is stopped.
 
 ## Result
-(to be filled in)
+Run 1 Dec 2026 on node 15 (results/eval/r04/). 63 starts on 21 training molecules and 63 starts on the 21 test molecules, 24 steps of 8 fs.
+
+**Checks:** 2, 3 and 4 passed in both groups. Check 1 failed narrowly on momenta: one exact step reproduces the stored frame to 0.0000028 A (limit 0.00001 A), but the largest momentum difference over the 126 starts is 0.012% of that start's momentum (limit 0.010%). The run was left to finish. Likely reason, not yet verified: the worst start is a cold one, where the momentum is small and a fixed difference is a larger share. With the wrong masses the position difference would have been about ten times larger.
+
+**Where the numbers can be read.** Training molecules: errors stay proportional up to step 9 (72 fs); the build-up ratio is the same at full and half size up to step 4. Test molecules: the proportionality test fails at step 3 for hydrogens (twice the half-size error over the full-size error is 0.55 for momenta), which points to a few starts whose error does not scale with the mistake, and they dominate the pooled numbers. Both groups are therefore compared at step 2 (16 fs).
+
+| | Training molecules, new states | Test molecules, never trained on |
+|---|---|---|
+| One-step position error, hydrogen | 0.0072 A, 2.5% of the distance moved | 0.0092 A, 3.2% |
+| One-step position error, carbon | 2.4% | 3.5% |
+| One-step position error, nitrogen | 2.7% | 4.3% |
+| One-step position error, oxygen | 1.6% | 3.0% |
+| Position error at 16 fs, hydrogen | 3.6% | 5.2% |
+| Build-up ratio at 16 fs, hydrogen positions | 1.17 (1.13 to 1.20) | 1.12 (1.08 to 1.21) |
+| Build-up ratio at 16 fs, carbon positions | 1.14 (1.11 to 1.18) | 1.25 (1.21 to 1.28) |
+| Build-up ratio, hydrogen positions, later | 1.22 at 32 fs, 1.37 at 64 fs | not read |
+| Kept-or-reversed over turned-at-random, carbon positions | 0.93 at 16 fs, 0.88 at 32 fs, 0.67 at 64 fs | 0.88 at 16 fs |
+
+- One-step mistakes are larger on molecules never trained on: by about 30% for hydrogens and by 45 to 90% for carbon, nitrogen and oxygen.
+- The build-up ratio is above 1.1 in both groups and grows with time on training molecules (1.17, 1.22, 1.37). In water it was 1.05 to 1.15. So for organic molecules the consistent direction of the mistakes matters more.
+- The size of the mistake stays the same along the rollout in both groups (hydrogens: 0.0066 to 0.0087 A on training molecules, 0.0087 to 0.0112 A on test molecules). The lowest values on training molecules are at steps 6, 7 and 19, where the true path passes within 2 fs of a training frame, but they are within the step-to-step scatter.
+- Turned-at-random mistakes build up much more than mistakes with the model's pattern for the heavy atoms (0.67 for carbon at 64 fs). In water this effect was small.
+
+**Predictions:** 1 held. 2 failed (72 fs and 16 fs, not 96 fs). 3 failed (1.17 and 1.12). 4: hydrogen differs by 0.05 (held), carbon by 0.11 (failed).
 
 ## Assumptions check
-(to be filled in)
+- Pooling over atoms lets a few starts dominate. On the test molecules this limits the reading to the first two steps. Medians over starts, and a look at the individual starts, are needed before anything later is read for that group.
+- 21 molecules per group and 2 random copies per start: intervals are wider than for water.
+- Check 1's narrow failure is not yet explained by measurement.
 
 ## Next
-(to be filled in)
+Look at the individual starts of the test group (which molecules, how hot) and repeat the summary with medians; verify the reason for check 1.

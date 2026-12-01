@@ -114,6 +114,6 @@ On 30 Nov 2026 Lauren set aside every experiment result above. The code, the dat
 | R01 | Water, 16 fs model, short rollouts with no correction: does error build up as fast as one-step mistakes with unrelated directions would? | done: errors stay proportional for 160 fs; the model's error is 5 to 15% larger than the same mistakes with random direction |
 | R02 | Water, same model: a second control with every atom's mistake turned to a random direction. Does the pattern of the mistakes matter? | done: a little (ratios 0.86 to 1.07) |
 | R03 | Water: the R01 numbers for three training seeds of the 100-epoch recipe | done: seeds agree to 0.04; twice the one-step error, same build-up ratio |
-| R04 | Organic molecules, 8 fs model: error build-up from new states of training molecules and from molecules never trained on | running (1 Dec) |
+| R04 | Organic molecules, 8 fs model: error build-up from new states of training molecules and from molecules never trained on | done: mistakes 30 to 90% larger on unseen molecules; build-up ratio 1.1 to 1.4; two open points |
 
 Note (16 Nov 2026): in E01, E04, E05, E06, E11 and E12 the pretrained arm was pretrained on all training frames and the baseline saw 10% of them, so those comparisons are confounded with extra data. See notes/decisions.md and experiments/INSTRUCTIONS_E13_E15.md.
