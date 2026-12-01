@@ -118,6 +118,11 @@ def analyse(z, chains, n_boot, seed, log=print):
            "groups": {}}
 
     ke_t = (xp0 ** 2).sum(-1) / (2 * safe_mass)                                  # [T, S, nmax], zero on padding
+    chain_arrays = {}
+    for c in chains:                                                             # read every chain once: its first copy
+        a, b = z[f"{c}_dq"], z[f"{c}_dp"]
+        assert a.shape[1] % S == 0 and a.shape == b.shape
+        chain_arrays[c] = pad0(a[:, :S].astype(float)), pad0(b[:, :S].astype(float))
     for gname, gsplit in GROUPS.items():
         g = np.flatnonzero(split == gsplit)
         if len(g) == 0:
@@ -133,9 +138,7 @@ def analyse(z, chains, n_boot, seed, log=print):
              "bonds": {k: int(v[0].sum()) for k, v in nb.items()},
              "true_temperature_K": runs.ratio(ke_t[:, g].sum(-1), dof), "chains": {}}
         for c in chains:
-            a = z[f"{c}_dq"]
-            assert a.shape[1] % S == 0
-            dq, dp = pad0(z[f"{c}_dq"][:, :S].astype(float)), pad0(z[f"{c}_dp"][:, :S].astype(float))   # first copy
+            dq, dp = chain_arrays[c]
             assert np.isfinite(dq).all() and np.isfinite(dp).all(), f"{c}: non-finite values"
             assert (dq[0] == 0).all() and (dp[0] == 0).all(), f"{c}: does not start on the truth"
             C = {}
@@ -158,7 +161,7 @@ def analyse(z, chains, n_boot, seed, log=print):
             C["speed_of_the_whole_molecule_A_per_ps"] = runs.mean(speed[:, g])
             # 3. which atoms carry the error
             dist = np.linalg.norm(dq, axis=-1)                                                           # [T, S, nmax]
-            C["spread"], C["per_molecule_root_mean_square_A"] = {}, {}
+            C["spread"], C["per_molecule_root_mean_square_A"], C["per_molecule_atoms"] = {}, {}, {}
             for k, cls in classes.items():
                 sel = cls[g]                                                                             # [Sg, nmax]
                 e = dist[:, g][:, sel]                                                                   # [T, atoms]
@@ -166,13 +169,14 @@ def analyse(z, chains, n_boot, seed, log=print):
                                   "median_A": np.median(e, -1).tolist(),
                                   "nine_in_ten_below_A": np.percentile(e, 90, axis=-1).tolist(),
                                   "atoms_per_100_in_bins": atoms_per_100(e).tolist()}
-                per = {}
+                per, count = {}, {}
                 for mi, name in enumerate(names):
                     rows = g[cluster == mi]
                     em = dist[:, rows][:, cls[rows]]
                     if em.shape[1]:
                         per[str(name)] = np.sqrt((em ** 2).mean(-1)).tolist()
-                C["per_molecule_root_mean_square_A"][k] = per
+                        count[str(name)] = int(em.shape[1])                      # atoms of this class over the molecule's starts
+                C["per_molecule_root_mean_square_A"][k], C["per_molecule_atoms"][k] = per, count
             G["chains"][c] = C
         out["groups"][gname] = G
     out["checks"] = checks
@@ -207,8 +211,9 @@ def selftest():
         numbers[s, :n] = zn
         m = np.array([MASS[int(v)] for v in zn])
         xq[:, s, :n] = x + 0.01 * rng.normal(size=(T, n, 3)) + rng.normal(size=3)
-        p = rng.normal(size=(n, 3)) * np.sqrt(m[:, None] * KB * 600.0)
-        xp[:, s, :n] = p                                                          # constant momenta: total momentum constant
+        u = rng.normal(size=(n, 3))
+        p = u / np.linalg.norm(u, axis=-1, keepdims=True) * np.sqrt(2 * m[:, None] * 1.5 * KB * 600.0)
+        xp[:, s, :n] = p                                # every atom has kinetic energy 1.5 kB x 600 K; momenta constant in time
     z = {"numbers": numbers, "truth_q": xq, "truth_p": xp, "split": np.array(["train", "train", "test", "test"]),
          "molecule": np.array(["m1", "m1", "m2", "m2"]), "stride_fs": np.array(8.0)}
     nanpad = lambda a: np.where(np.tile(numbers > 0, (2, 1))[None, :, :, None], a, np.nan).astype(np.float32)   # noqa: E731
@@ -248,6 +253,11 @@ def selftest():
                and max(Cs["same"]["speed_of_the_whole_molecule_A_per_ps"]["value"]) == 0.0
                and max(Cs["same"]["spread"]["hydrogens"]["root_mean_square_A"]) == 0.0
                and max(abs(v) for v in Cs["same"]["bond_length_minus_truth_A"]["all bonds"]["value"]) == 0.0)
+        report(f"{gname}: the true temperature of the made-up molecules is 600 K", np.allclose(tt, 600.0, atol=1e-9))
+        pm_n = Cs["stretch"]["per_molecule_atoms"]
+        report(f"{gname}: number of atoms behind each per-molecule value",
+               pm_n["hydrogens"] == ({"m1": 8} if mi == 0 else {"m2": 2})
+               and pm_n["heavier atoms"] == ({"m1": 2} if mi == 0 else {"m2": 4}))
         report(f"{gname}: momenta times 1.1 give a temperature 1.21 times the true one",
                np.allclose(np.array(Cs["hot"]["temperature_K"]["value"])[1:], 1.21 * tt[1:], rtol=1e-5)
                and np.allclose(np.array(Cs["hot"]["temperature_minus_truth_K"]["value"])[1:], 0.21 * tt[1:], rtol=1e-4))
@@ -294,6 +304,9 @@ def main():
     passed = selftest()
     with np.load(args.traj, allow_pickle=False) as z:
         chains = [c for c in args.chains.split(",") if f"{c}_dq" in z.files]
+        missing = [c for c in args.chains.split(",") if c not in chains]
+        if missing:
+            print("not in this file, skipped:", missing)
         out = analyse(z, chains, args.n_boot, args.seed)
     out["checks"]["built_in_test"] = bool(passed)
     out["source"] = args.traj

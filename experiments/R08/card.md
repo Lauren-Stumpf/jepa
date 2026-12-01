@@ -16,12 +16,12 @@ Status: analysis running (1 Dec 2026). Asked for by Lauren, 1 Dec 2026 ("yep agr
 
 Everything compares the model's rollout at a step with the exact trajectory ("truth") from the same start at the same step.
 
-- **Temperature (K):** the average kinetic energy per atom, written as a temperature, of the model's state minus that of the true state. Water: all atoms of the box. Organic: all atoms of all molecules of the group.
+- **Temperature (K):** the average kinetic energy per atom, written as a temperature, of the model's state minus that of the true state. Water: all atoms of the box. Organic: all atoms of all molecules of the group, so molecules with many atoms count for more (the same holds for the bond average and the bins). This includes the travelling and turning of a whole molecule, so it is not exactly the temperature a thermometer would define, but it is the same measure for the model and the truth.
 - **Bond length (Å):** the model's bond length minus the true one, averaged over all bonds. Water: the O-H bonds. Organic: a bond is a pair of atoms whose true distance, averaged over the saved trajectory, is below 1.3 times the sum of their covalent radii (H 0.31, C 0.76, N 0.71, O 0.66 Å).
 - **Total momentum, as a speed (Å per picosecond):** the size of the total momentum the model has added, divided by the total mass. Water: the whole box of 64 molecules (its true total momentum is zero). Organic: the whole molecule. For scale: a single water molecule at 300 K travels at about 6 Å per picosecond.
 - **Which atoms:** the distance of every atom from its true position. Reported as the number of atoms out of 100 in each of six bins (below 0.025 Å, 0.025 to 0.05, 0.05 to 0.1, 0.1 to 0.2, 0.2 to 0.4, 0.4 Å or more), and as the root mean square for each molecule separately (organic).
 
-Uncertainty: 95% interval from resampling the 28 runs (water) or the 21 molecules of a group (organic).
+Uncertainty: for temperature, bond length and speed, a 95% interval from resampling the 28 runs (water) or the 21 molecules of a group (organic). The bins and the per-molecule values have no interval.
 
 ## Predictions (Claude's, written before the organic analysis was run)
 
