@@ -31,7 +31,9 @@ part removes it and reports, averaged over the starts:
                                           measured temperature (the Maxwell-Boltzmann spread)
     structure                             how often two oxygens, and an oxygen and a hydrogen of another molecule,
                                           sit at each distance, compared with atoms placed at random (1 = as at
-                                          random): position and height of the first peak, start and last 2 ps
+                                          random): position and height of the first peak, start and last 2 ps.
+                                          The height is read from 28 states at the start, so a change below about
+                                          0.2 between start and end is within its scatter
     travel directions                     the average over the starts of the unit vector of the box's travel at the
                                           end; its length is near 1/sqrt(number of starts) when the directions are
                                           unrelated and 1 when all starts travel the same way
@@ -104,7 +106,8 @@ def short(z, chains):
     out = {"time_fs": (np.arange(T) * float(z["stride_fs"])).tolist(), "starts": int(S), "chains": {}}
     for c in chains:
         dq = z[f"{c}_dq"][:, :S].astype(float)                                   # the first copy
-        dq[0] = np.nan_to_num(dq[0])                                             # "one" is undefined at step 0: it starts on the truth
+        if c in ("one", "half"):
+            dq[0] = np.nan_to_num(dq[0])                                         # undefined at step 0 in the saved file: they start on the truth
         assert np.isfinite(dq).all(), f"{c}: non-finite values"
         M = molecule_measures(mols(xq + dq), t, m)
         out["chains"][c] = {k: spread(v, T) for k, v in M.items()}
@@ -148,7 +151,7 @@ def how_often(q, a_sel, b_sel, box, same, edges):
     return mid, counts / len(q) / pairs / shell * box ** 3
 
 
-def long(z, last_ps=2.0):
+def long(z, last_ps=2.0, box=12.43):
     V = z["state_speed_of_the_whole_box_A_per_ps"]                               # [T, S]
     T, S = V.shape
     n_at = 3 * N_MOL
@@ -160,6 +163,7 @@ def long(z, last_ps=2.0):
     ok = V[-1] > 0
     mass_seen = float(np.median(ppa[-1, ok] * n_at * FS * 1000.0 / V[-1, ok])) if ok.any() else m.sum()
     assert abs(mass_seen - m.sum()) < 0.5, f"total mass in the file {mass_seen:.2f} against {m.sum():.2f}"
+    assert V[0].max() < 1e-6, "the starts already have a travelling box; the energy change would include it"
     v_box = V / (FS * 1000.0)                                                    # A per ASE time unit
     travel = 0.5 * m.sum() * v_box ** 2                                          # eV per box
     E = z["state_potential_eV"] + z["state_kinetic_eV"]
@@ -175,7 +179,6 @@ def long(z, last_ps=2.0):
     sp, sq, ss = z["snap_p"].astype(float), z["snap_q"].astype(float), z["snap_steps"]
     is_o = np.arange(n_at) % 3 == 0
     late = ss * stride / 1000.0 >= t_ps[-1] - last_ps
-    box = float(z["box_A"]) if "box_A" in z else 12.43
     # hydrogens and oxygens separately: from the saved states, every atom's velocity measured from the travelling box
     s_every = speeds_without_box_travel(sp, m) / (FS * 1000.0)                   # [K, S, n], A per ASE time unit
     out["saved_state_time_ps"] = (ss * stride / 1000.0).tolist()
@@ -183,7 +186,7 @@ def long(z, last_ps=2.0):
     out["temperature_O_K"] = (mO * s_every[..., is_o] ** 2).mean((1, 2)) / (3 * KB)
     out["temperature_H_K"], out["temperature_O_K"] = out["temperature_H_K"].tolist(), out["temperature_O_K"].tolist()
     edges = np.arange(0.0, 6.0001, 0.05)
-    out["hydrogen_speeds"], out["structure"] = {"band_edges_A_per_ps": SPEED_EDGES.tolist()}, {}
+    out["hydrogen_speeds"], out["structure"] = {"band_edges_A_per_ps": SPEED_EDGES.tolist()}, {"box_A": float(box)}
     for label, sel in (("start", ss == 0), (f"last {last_ps:g} ps", late)):
         s_all = speeds_without_box_travel(sp[sel], m)                            # [frames, S, n]
         h = s_all[..., ~is_o].ravel()
@@ -279,6 +282,8 @@ def main():
     ap.add_argument("--traj")
     ap.add_argument("--rollout")
     ap.add_argument("--chains", default="model,one,flip,random")
+    ap.add_argument("--box_A", type=float, default=12.43,
+                    help="side of the periodic box (A); the rollout file does not hold it. 12.43 is the box of the water data (notes/decisions.md)")
     ap.add_argument("--out")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
@@ -294,7 +299,7 @@ def main():
     else:
         with np.load(args.rollout, allow_pickle=False) as f:
             z = {k: f[k] for k in f.files if k.startswith(("state_", "snap_")) or k == "stride_fs"}
-        out = long(z)
+        out = long(z, box=args.box_A)
         out["source"] = args.rollout
     out["built_in_test"] = bool(passed)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

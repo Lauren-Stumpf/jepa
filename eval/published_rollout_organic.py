@@ -391,7 +391,8 @@ def main():
                 a, b = new[k], old[k]
                 same = a.shape == b.shape and (np.array_equal(a, b, equal_nan=True) if a.dtype.kind == "f" else np.array_equal(a, b))
                 ok4 = ok4 and bool(same)
-        ok4 = ok4 and np.array_equal(new["published_dq"], out["published_dq"], equal_nan=True)
+        ok4 = ok4 and np.array_equal(new["published_dq"], out["published_dq"], equal_nan=True) \
+            and np.array_equal(new["published_dp"], out["published_dp"], equal_nan=True)
     print(f"check 4, the saved file read back holds R04's truth and chains unchanged: {'PASS' if ok4 else 'FAIL'}")
     summary["checks"].update({"built_in_test": bool(passed), "masses_largest_difference_amu": worst, "masses_agree": ok3,
                               "copied_chains_unchanged": bool(ok4)})

@@ -26,11 +26,15 @@ For every group, chain and step:
                        molecule is turned, keeps its angular momentum about its centre of mass.
                        Reported as a spin rate in degrees per picosecond: the change of the angular
                        momentum since the start, turned into a rate of turning of the whole molecule
-                       with the moment of inertia of its current shape. A nearly straight molecule
-                       has almost no inertia about its own long axis, so a tiny angular momentum
-                       there would read as a huge spin; an axis whose moment of inertia is below
-                       AXIS_LIMIT (5%) of the molecule's largest is therefore left out. Given as the
-                       mean and the median over starts, for every chain and for the exact trajectory
+                       with the moment of inertia of its current shape. A long thin molecule has
+                       little inertia about its own long axis, so a tiny angular momentum there
+                       would read as a huge spin; an axis whose moment of inertia is below
+                       AXIS_LIMIT (5%) of the molecule's largest is therefore left out. This applies
+                       not only to nearly straight molecules: a stretched chain of 8 carbons or 4
+                       rings in a row is already below the limit. For such a molecule the number is
+                       its end-over-end turning only, and it can jump when the shape crosses the
+                       limit. The number of starts affected is saved per group. Given as the mean
+                       and the median over starts, for every chain and for the exact trajectory
                        itself. The exact trajectory need not stay exactly at zero: PET-MAD is not
                        built to be exactly unchanged under rotation, and the molecule sits in a
                        periodic box.
@@ -105,6 +109,14 @@ def spin_change(q, p, m, q0, p0):
     along = np.einsum("tji,tj->ti", axes, L - L0)                                # the change, along each principal axis
     w = np.einsum("tij,tj->ti", axes, inverse * along)                           # radians per ASE time unit
     return np.degrees(np.linalg.norm(w, axis=-1)) * FS * 1000.0
+
+
+def axis_left_out(q, m):
+    """q [T, n, 3], m [n] -> [T] bool: is an axis left out of the spin for this shape (see spin_change)?"""
+    r = q - (q * m[:, None]).sum(-2, keepdims=True) / m.sum()
+    inertia = np.einsum("a,ta,ij->tij", m, (r ** 2).sum(-1), np.eye(3)) - np.einsum("a,tai,taj->tij", m, r, r)
+    moments = np.linalg.eigvalsh(inertia)
+    return ~(moments > AXIS_LIMIT * moments[:, -1:]).all(-1)
 
 
 def analyse(z, chains, n_boot, seed, log=print):
@@ -187,6 +199,8 @@ def analyse(z, chains, n_boot, seed, log=print):
             for s in g], axis=1)                                                 # [T, Sg]
         G["truth_spin_change_deg_per_ps"] = runs.mean(truth_spin)
         G["truth_spin_change_median_deg_per_ps"] = np.median(truth_spin, axis=1).tolist()
+        G["starts_with_an_axis_left_out_of_the_spin"] = int(sum(
+            axis_left_out(xq0[:, s, :n_atoms[s]], mass[s, :n_atoms[s]]).any() for s in g))
         for c in chains:
             dq, dp = chain_arrays[c]
             assert np.isfinite(dq).all() and np.isfinite(dp).all(), f"{c}: non-finite values"
@@ -353,6 +367,16 @@ def selftest():
         h = np.array(Cs["stretch"]["spread"]["hydrogens"]["atoms_per_100_in_bins"])[1]
         expect = [75, 0, 25, 0, 0, 0] if mi == 0 else [0, 0, 100, 0, 0, 0]
         report(f"{gname}: bins of the stretched hydrogens", np.allclose(h, expect, atol=1e-6))
+        g_rows = [s_ for s_, mi_ in enumerate(order) if mi_ == mi]
+        direct = np.stack([spin_change(xq[:, s_, :len(mols[mi][0])] + stretch[:, s_, :len(mols[mi][0])], xp[:, s_, :len(mols[mi][0])],
+                                       mass[s_, :len(mols[mi][0])], xq[0, s_, :len(mols[mi][0])], xp[0, s_, :len(mols[mi][0])])
+                           for s_ in g_rows], axis=1)
+        report(f"{gname}: the spin of a chain whose atoms are moved (momenta unchanged) uses the moved positions, "
+               "and differs from the truth's own",
+               np.allclose(spin("stretch"), direct.mean(1), atol=1e-9) and not np.allclose(spin("stretch")[1:], truth_spin[1:], atol=1e-6)
+               # methane: no axis left out. The made-up C-O-H is long and thin in terms of mass (its one hydrogen is
+               # light): its smallest moment of inertia is 4.7% of its largest, so both its starts are counted
+               and G["starts_with_an_axis_left_out_of_the_spin"] == (0 if mi == 0 else 2))
         pm = Cs["stretch"]["per_molecule_root_mean_square_A"]["hydrogens"]
         report(f"{gname}: per-molecule values are keyed by the molecule", list(pm) == (["m1"] if mi == 0 else ["m2"]))
     report("checks on the made-up file", out["checks"]["bonds_sensible"] and out["checks"]["truth_keeps_its_total_momentum"])
@@ -408,6 +432,8 @@ def selftest():
     report(f"a nearly straight molecule does not blow up: straight {straight:.1f}, bent by half a degree {bent:.1f}, "
            f"without the limit {unlimited:.0f} degrees per ps",
            0.0 < bent < 1.2 * straight + 1.0 and abs(bent - straight) < 0.2 * straight + 1.0 and unlimited > 5.0 * bent)
+    report("an axis is reported as left out for the nearly straight molecule and not for the 6-atom body",
+           axis_left_out(hcn(0.5)[None], mh)[0] and not axis_left_out(xr[None], mr)[0])
     # temperature: many atoms with random momenta at 600 K
     n = 200000
     m = np.full(n, MASS[6])

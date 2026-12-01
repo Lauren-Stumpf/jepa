@@ -26,9 +26,10 @@ if [ "$STAGE" = "rollout" ]; then
     echo "$OUT already holds a rollout; move that folder away before running this stage again"; exit 1
   fi
   mkdir -p "$OUT"
-  mapfile -t MODELS < <(ls "$HF_HOME"/hub/models--lab-cosmo--flashmd/snapshots/*/flashmd_8fs.pt 2>/dev/null)
+  # the cache may hold the file under several snapshot folders that all point at one stored file: those count as one
+  mapfile -t MODELS < <(ls "$HF_HOME"/hub/models--lab-cosmo--flashmd/snapshots/*/flashmd_8fs.pt 2>/dev/null | xargs -r -n 1 readlink -f | sort -u)
   if [ "${#MODELS[@]}" -ne 1 ]; then
-    echo "expected exactly one flashmd_8fs.pt in the cache on this node, found ${#MODELS[@]}: ${MODELS[*]:-none}"; exit 1
+    echo "expected exactly one flashmd_8fs.pt in the cache on this node, found ${#MODELS[@]} different files: ${MODELS[*]:-none}"; exit 1
   fi
   MODEL="${MODELS[0]}"
   echo "model file: $MODEL"
