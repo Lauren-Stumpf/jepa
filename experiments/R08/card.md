@@ -85,7 +85,7 @@ In Å per picosecond. For scale, a whole molecule of this size travels at roughl
 | 0.2 to 0.4 Å | 0.6 | 13 | 15 |
 | 0.4 Å or more | 0.2 | 4 | 8 |
 
-- Water: 85 of 100 hydrogens are within 0.05 Å. The average (0.058 Å) is set by the 3 in 100 that are beyond 0.1 Å.
+- Water: 84 of 100 hydrogens are within 0.05 Å. The average (0.058 Å) is set by the 3 in 100 that are beyond 0.1 Å.
 - Organic: the errors are larger and wider spread. Median 0.092 Å against a root mean square of 0.229 Å (seen), 0.105 against 0.229 Å (unseen).
 - Organic, by molecule: the hydrogen error at 160 fs ranges from 0.07 to 0.46 Å between the seen molecules (median molecule 0.17 Å) and from 0.08 to 0.39 Å between the unseen ones (median 0.21 Å). The three worst molecules carry 54% of the squared error in the seen group and 44% in the unseen group.
 
