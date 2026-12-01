@@ -1,6 +1,6 @@
 # R08: three simple signals in the saved rollouts (water and organic molecules)
 
-Status: analysis running (1 Dec 2026). Asked for by Lauren, 1 Dec 2026 ("yep agreed can you get these as graphs for organic and water"). Nothing new is run on the nodes: this card only reads the rollouts saved by R02 (water) and R04 (organic molecules). The analysis code is reviewed by an independent agent before it is run on the real files. (R06 and R07 are reserved for two runs that wait for Lauren's permission.)
+Status: done for temperature, bond length, total momentum and which atoms (analysis run 1 Dec 2026). Total energy is not done: it needs a run on a node. Asked for by Lauren, 1 Dec 2026 ("yep agreed can you get these as graphs for organic and water"). Nothing new is run on the nodes: this card only reads the rollouts saved by R02 (water) and R04 (organic molecules). The analysis code is reviewed by an independent agent before it is run on the real files. (R06 and R07 are reserved for two runs that wait for Lauren's permission.)
 
 **Why this exists:** R05 split the water error in several ways at once, and three of its four graphs were hard to read. This card keeps to three plain signals, each as one graph, for both data sets:
 
@@ -41,5 +41,61 @@ Printed with PASS or FAIL:
 3. Organic file: the true trajectory keeps its total momentum (change of the whole-molecule speed below 0.01 Å per picosecond).
 4. Water file: the four checks of R05.
 
+## Review
+First review (independent agent, 1 Dec 2026): no blocking problems; four suggestions (the built-in test did not check the absolute temperature; the number of atoms behind each per-molecule value was not written; a chain missing from the file was dropped without a message; each chain was read from the file twice). All applied. Second review: no blocking problems; the two versions give identical numbers; the built-in test now catches a doubled temperature.
+
 ## Result
-(to be filled in)
+Run 1 Dec 2026 on copies of the two saved files (no node used). All checks passed. Full outputs: `experiments/R08/water.json` and `experiments/R08/organic.json`.
+
+**1. Averages with a direction.**
+
+Temperature, model minus truth:
+
+| | True temperature | At 96 fs | At 192 fs (95% interval) | Later |
+|---|---|---|---|---|
+| Water, whole box | 300 K | -0.4 K | -0.5 K (-1.1 to +0.2) | between -3.9 and +0.8 K up to 512 fs |
+| Organic, seen molecules | about 750 K | -10.9 K | -35.6 K (-55 to -17) | not run further |
+| Organic, unseen molecules | about 790 K | -7.2 K | -10.0 K (-23 to +7) | not run further |
+
+- Water is within 1 K of the truth for the first 192 fs and about 1 K low on average afterwards (the interval excludes zero at 12 of the 32 steps).
+- The organic model's molecules get colder: on seen molecules by about 21 K on average over the last 100 fs (the interval excludes zero at 14 of 24 steps). On unseen molecules the average is -14 K with intervals that mostly include zero.
+- The controls go the other way. With the model's own mistakes kept or reversed at random the seen molecules are 21 K hotter than the truth at 192 fs; with mistakes turned at random, 46 K hotter. Mistakes with no consistent direction add energy. The model's rollout loses energy, so its momentum mistakes have a consistent direction: towards smaller momenta.
+
+Bond length, model minus truth: water within 0.0004 Å at every step. Organic: all bonds within 0.001 Å, bonds to a hydrogen within 0.002 Å, with intervals that include zero at nearly every step. Bonds are neither longer nor shorter.
+
+**2. Total momentum, as the speed the model gives the whole system.** The truth keeps its total momentum (largest change 0.0000015 Å per picosecond).
+
+| | At 96 fs | At 192 fs (95% interval) |
+|---|---|---|
+| Water, whole box of 64 molecules | 0.027 | 0.044 (0.084 at 512 fs) |
+| Organic, seen molecules | 0.25 | 0.43 (0.36 to 0.52) |
+| Organic, unseen molecules | 0.36 | 0.65 (0.53 to 0.79) |
+| Organic, seen, control with mistakes kept or reversed at random | 0.18 | 0.24 |
+
+In Å per picosecond. For scale, a whole molecule of this size travels at roughly 3 to 4 Å per picosecond at this temperature, and a single water molecule at about 6. The model's line grows steadily and is above the control from 32 fs on: the pushes on the whole molecule point the same way step after step.
+
+**3. Which atoms.** Of every 100 hydrogens at 160 fs, the number at each distance from the truth:
+
+| Distance | Water | Organic, seen | Organic, unseen |
+|---|---|---|---|
+| under 0.025 Å | 42 | 5 | 2 |
+| 0.025 to 0.05 Å | 43 | 16 | 14 |
+| 0.05 to 0.1 Å | 12 | 33 | 31 |
+| 0.1 to 0.2 Å | 2.5 | 29 | 31 |
+| 0.2 to 0.4 Å | 0.6 | 13 | 15 |
+| 0.4 Å or more | 0.2 | 4 | 8 |
+
+- Water: 85 of 100 hydrogens are within 0.05 Å. The average (0.058 Å) is set by the 3 in 100 that are beyond 0.1 Å.
+- Organic: the errors are larger and wider spread. Median 0.092 Å against a root mean square of 0.229 Å (seen), 0.105 against 0.229 Å (unseen).
+- Organic, by molecule: the hydrogen error at 160 fs ranges from 0.07 to 0.46 Å between the seen molecules (median molecule 0.17 Å) and from 0.08 to 0.39 Å between the unseen ones (median 0.21 Å). The three worst molecules carry 54% of the squared error in the seen group and 44% in the unseen group.
+
+**Predictions:** 1 held for the seen molecules (-36 K); for the unseen ones the value is -10 K but the interval includes zero. 2 held (largest difference 0.0009 Å). 3 held (0.43 and 0.65). 4 held (0.40 and 0.46). 5 failed (44%, and it is the seen group where three molecules carry more than half).
+
+## Assumptions check
+- "Temperature" here is kinetic energy per atom pooled over a group, so large molecules count for more.
+- 192 fs for the organic molecules and 512 fs for water. Whether the cooling and the drift continue at the same rate is not known; that is the purpose of R07.
+- The bins, medians and per-molecule values have no interval.
+- The second conserved quantity, total energy, is missing. It needs the force field of each data set.
+
+## Next
+With Lauren's permission: total energy of the saved rollouts (a short run on a node for each data set), R06 and R07. Which molecules are the worst ones, and what they have in common, has not been looked at.
