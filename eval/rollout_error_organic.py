@@ -120,6 +120,7 @@ class Exact:
         for i in range(0, len(states), self.chunk):
             jobs.put(list(range(i, min(i + self.chunk, len(states)))))
         outq, outp, errors, spc = [None] * len(states), [None] * len(states), [], []
+        oute = [float("nan")] * len(states)             # potential energy (eV) of each end state, kept in self.last_energies
 
         def run(proc):
             try:
@@ -139,10 +140,12 @@ class Exact:
                                n_steps=np.array([n_raw] * len(st)))
                     r = _read_msg(proc.stdout)
                     off = 0
-                    for i, (s, _, _) in zip(idx, st):
+                    for j, (i, (s, _, _)) in enumerate(zip(idx, st)):
                         n = len(s["numbers"])
                         outq[i], outp[i] = r["positions"][off:off + n], r["momenta"][off:off + n]
                         off += n
+                        if "energies" in r:
+                            oute[i] = float(r["energies"][j])
                     spc.append(float(r["seconds_per_force_call"]))
             except BaseException as e:          # noqa: BLE001  (reported in the main thread)
                 errors.append(e)
@@ -162,6 +165,7 @@ class Exact:
         assert all(x is not None for x in outq)
         if spc:
             self.seconds_per_call = float(np.mean(spc))
+        self.last_energies = oute
         return outq, outp
 
     def close(self):

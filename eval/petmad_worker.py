@@ -12,7 +12,7 @@ print goes to standard error.
 
 A job is one state of one molecule: atomic numbers, positions (A), momenta (ASE units), masses
 (amu), the box, and the number of 0.25 fs steps to take. The reply is the positions and momenta at
-the end. Masses sent as NaN mean "ASE's standard masses in this environment": the organic data were
+the end, and the potential energy (eV) of the end state (with 0 steps: of the state that was sent). Masses sent as NaN mean "ASE's standard masses in this environment": the organic data were
 made with those (H 1.008, O 15.999; data/organic8/manifest.json records the difference from the
 training config's masses), and this environment is the one that reproduced the published frames.
 
@@ -68,6 +68,12 @@ def stub_forces(q):
     return (coef[:, :, None] * d).sum(1)
 
 
+def stub_energy(q):
+    """The potential of stub_forces: sum over pairs of (r - 1.5)^2 (eV)."""
+    i, j = np.triu_indices(len(q), 1)
+    return float(((np.linalg.norm(q[i] - q[j], axis=-1) - 1.5) ** 2).sum())
+
+
 def verlet(force, q, p, masses, n_steps, dt):
     """Velocity Verlet: n_steps of dt (ASE time units). force(q) returns eV/A."""
     m = masses[:, None]
@@ -112,6 +118,7 @@ def main():
         counts = msg["counts"]
         offs = np.concatenate([[0], np.cumsum(counts)])
         Q, P = np.empty_like(msg["positions"]), np.empty_like(msg["momenta"])
+        E = np.full(len(counts), np.nan)
         for j in range(len(counts)):
             a, b = offs[j], offs[j + 1]
             numbers, masses = msg["numbers"][a:b], msg["masses"][a:b]
@@ -132,7 +139,12 @@ def main():
             t0 = time.time()
             Q[a:b], P[a:b] = verlet(force, q, p, masses, n_steps, dt)
             t_calls += time.time() - t0; n_calls += n_steps + 1
-        write_msg(out, positions=Q, momenta=P, seconds_per_force_call=np.array(t_calls / max(n_calls, 1)))
+            if args.stub:
+                E[j] = stub_energy(Q[a:b].astype(np.float64))
+            else:
+                atoms.set_positions(Q[a:b])           # the positions of verlet's last force call: no new calculation
+                E[j] = atoms.get_potential_energy()
+        write_msg(out, positions=Q, momenta=P, energies=E, seconds_per_force_call=np.array(t_calls / max(n_calls, 1)))
 
 
 if __name__ == "__main__":
