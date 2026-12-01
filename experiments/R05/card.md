@@ -53,7 +53,7 @@ Run 1 Dec 2026 on a copy of `results/eval/r02/trajectories.npz` (no node used). 
 
 | Time | Root mean square | Median | 9 in 10 below | Root mean square over median |
 |---|---|---|---|---|
-| 16 fs | 0.0044 Å | 0.0036 Å | 0.0069 Å | 1.22 |
+| 16 fs | 0.0044 Å | 0.0036 Å | 0.0066 Å | 1.22 |
 | 160 fs | 0.058 Å | 0.028 Å | 0.061 Å | 2.04 |
 | 320 fs | 0.221 Å | 0.104 Å | 0.278 Å | 2.13 |
 | 512 fs | 0.560 Å | 0.339 Å | 0.840 Å | 1.65 |
