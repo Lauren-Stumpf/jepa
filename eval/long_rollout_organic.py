@@ -177,7 +177,7 @@ def run(z, cells, F, exact, out_dir, n_steps=625, every_first=32, block=2, block
         if k == 0 and "model_dq" in z:
             first = max(float(np.abs((Fq[j] - xq[1, s, :n_at[s]]) - z["model_dq"][1, s, :n_at[s]]).max()) for j, s in enumerate(idx)) \
                 if all(fin) else float("inf")
-            checks["first_model_step_against_saved_rollout_largest_gap_A"] = first
+            checks["first_model_step_against_saved_rollout_largest_gap_A"] = float(first) if np.isfinite(first) else None
             checks["first_model_step_equals_saved_rollout"] = bool(first < 1e-4)
             log(f"check 1: the model's first step against the saved rollout, largest gap {first:.1e} A  {'PASS' if first < 1e-4 else 'FAIL'}", flush=True)
         # the exact step from the same state, and the model's mistake there
@@ -185,7 +185,7 @@ def run(z, cells, F, exact, out_dir, n_steps=625, every_first=32, block=2, block
             Gq, Gp = exact([(starts[s], Q[s], P[s]) for s in idx], RAW_PER_STEP)
             if k == 0:
                 gap = max(float(np.linalg.norm(Gq[j] - xq[1, s, :n_at[s]], axis=-1).max()) for j, s in enumerate(idx))
-                checks["exact_step_against_saved_truth_largest_distance_A"] = gap
+                checks["exact_step_against_saved_truth_largest_distance_A"] = float(gap) if np.isfinite(gap) else None
                 checks["exact_step_reproduces_saved_truth"] = bool(gap < 1e-4)
                 log(f"check 2: one exact step against the saved truth, largest distance {gap:.1e} A  {'PASS' if gap < 1e-4 else 'FAIL'}", flush=True)
             hist[k] = {}

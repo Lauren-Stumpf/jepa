@@ -89,6 +89,10 @@ def describe(Q, P, masses, cell):
         return out
 
 
+def finite_or_none(x):
+    return float(x) if np.isfinite(x) else None
+
+
 def kinetic(P, masses):
     return ((P ** 2).sum(-1) / (2 * masses)).sum(-1)
 
@@ -111,13 +115,13 @@ def run(z, F, exact, out_dir, start_fs=0.0, n_steps=1250, every_first=64, block=
     ref.update({k: v.reshape(T0, S) for k, v in d.items()})
     e_ref = ref["potential_eV"] + ref["kinetic_eV"]
     drift = float(np.abs(e_ref - e_ref[0]).max() / unit)
-    checks["truth_total_energy_largest_change_K"] = drift
+    checks["truth_total_energy_largest_change_K"] = finite_or_none(drift)
     checks["truth_keeps_its_total_energy"] = bool(np.isfinite(drift) and drift < 0.5)
     log(f"check 3: the saved truth keeps its total energy, largest change {drift:.3f} K per atom  "
         f"{'PASS' if checks['truth_keeps_its_total_energy'] else 'FAIL'}", flush=True)
     gq, gp, ok = exact.step(xq[0], xp[0])
     gap = float(np.linalg.norm(gq - xq[1], axis=-1).max()) if ok.all() else float("inf")
-    checks["exact_step_against_saved_truth_largest_distance_A"] = gap
+    checks["exact_step_against_saved_truth_largest_distance_A"] = finite_or_none(gap)
     checks["exact_step_reproduces_saved_truth"] = bool(gap < 1e-6)
     log(f"check 2: one exact step against the saved truth, largest distance {gap:.1e} A  {'PASS' if gap < 1e-6 else 'FAIL'}", flush=True)
 
@@ -134,6 +138,16 @@ def run(z, F, exact, out_dir, start_fs=0.0, n_steps=1250, every_first=64, block=
     hist = {}                                                                    # step -> (e_q, e_p), (S, N, 3) with NaN rows
     Q, P = xq[0].copy(), xp[0].copy()
     t0 = time.time()
+
+    def with_retry(fn, *a):
+        """exact.energy or exact.step. If the pool reached its time limit, every state of the call came back as failed
+        whatever its own condition: repeat the call once with the fresh pool. Returns (result, limit reached twice)."""
+        before = getattr(exact, "timeouts", 0)
+        out = fn(*a)
+        if getattr(exact, "timeouts", 0) > before:
+            log("the exact-dynamics processes gave no answer within the time limit; the call is repeated once", flush=True)
+            out = fn(*a)
+        return out, getattr(exact, "timeouts", 0) > before + 1
 
     def kill(rows, k, why):
         for s in rows:
@@ -175,8 +189,9 @@ def run(z, F, exact, out_dir, start_fs=0.0, n_steps=1250, every_first=64, block=
             log(f"step {k}: no start is followed any more", flush=True)
             break
         # the state
-        pot = exact.energy(Q[idx])
-        kill(idx[~np.isfinite(pot)], k, "the force field gives no energy for the model's state")
+        pot, limit = with_retry(exact.energy, Q[idx])
+        kill(idx[~np.isfinite(pot)], k, "no answer from the exact-dynamics processes within the time limit (not a property of the state)"
+             if limit else "the force field gives no energy for the model's state")
         idx, pot = idx[np.isfinite(pot)], pot[np.isfinite(pot)]
         if len(idx) == 0:
             break
@@ -204,13 +219,13 @@ def run(z, F, exact, out_dir, start_fs=0.0, n_steps=1250, every_first=64, block=
         fin = np.isfinite(Q1).all((1, 2)) & np.isfinite(P1).all((1, 2))
         if k == 0 and "model_dq" in z:
             first = float(np.abs((Q1 - xq[1][idx]) - z["model_dq"][1][sel][idx]).max()) if fin.all() else float("inf")
-            checks["first_model_step_against_saved_rollout_largest_gap_A"] = first
+            checks["first_model_step_against_saved_rollout_largest_gap_A"] = finite_or_none(first)
             checks["first_model_step_equals_saved_rollout"] = bool(first < 1e-4)
             log(f"check 1: the model's first step against the saved rollout, largest gap {first:.1e} A  "
                 f"{'PASS' if first < 1e-4 else 'FAIL (expected if this is not the model of the saved rollout)'}", flush=True)
         # the exact step from the same state, and the model's mistake there
         if is_measured(k, every_first, block, block_every):
-            Gq, Gp, ok = exact.step(Q[idx], P[idx])
+            (Gq, Gp, ok), limit = with_retry(exact.step, Q[idx], P[idx])
             use = ok & fin
             eq, ep = np.full((S, N, 3), np.nan), np.full((S, N, 3), np.nan)
             eq[idx[use]], ep[idx[use]] = (Q1 - Gq)[use], (P1 - Gp)[use]
@@ -232,7 +247,8 @@ def run(z, F, exact, out_dir, start_fs=0.0, n_steps=1250, every_first=64, block=
             hist[k] = (eq, ep)
             for old in [j for j in hist if j < k - max(LAGS)]:
                 del hist[old]
-            kill(idx[~ok & fin], k, "exact dynamics fails from the model's state")
+            kill(idx[~ok & fin], k, "no answer from the exact-dynamics processes within the time limit (not a property of the state)"
+                 if limit else "exact dynamics fails from the model's state")
         kill(idx[~fin], k, "the model returned a value that is not a number")
         live = alive[idx]
         Q[idx[live]], P[idx[live]] = Q1[live], P1[live]
@@ -281,7 +297,9 @@ def main():
     model = load_flashmd(args.model, STRIDE_FS, device)
     masses_z = config_masses(args.config)
     assert np.allclose(z["masses"], [masses_z[int(v)] for v in z["numbers"]]), "the masses of the config differ from those of the saved file"
-    if os.path.abspath(args.model) != os.path.abspath(saved_model) and os.path.basename(os.path.dirname(args.model)) != os.path.basename(os.path.dirname(saved_model)):
+    same = lambda a, b: os.path.basename(a) == os.path.basename(b) and \
+        os.path.basename(os.path.dirname(os.path.abspath(a))) == os.path.basename(os.path.dirname(os.path.abspath(b)))   # noqa: E731
+    if not same(args.model, saved_model):
         z.pop("model_dq")                                                        # check 1 only applies to the model of the saved rollout
         print(f"check 1 skipped: the saved rollout is of {saved_model}", flush=True)
     F = make_F(model, z["numbers"], z["cell"], z["masses"], device)
