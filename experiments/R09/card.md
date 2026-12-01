@@ -31,7 +31,6 @@ There is no true trajectory of 5 ps to compare with (it would take over an hour)
 ## Checks of the code
 1. The model's first step equals the first step saved by R04.
 2. One exact step from each start equals the saved truth at step 1.
-3. The energy of the start equals the energy computed for the same state in the energy part of R08.
 
 **Cost:** about 40 minutes on node 15: one graphics card for the model, seven for the 21 processes that run PET-MAD.
 

@@ -98,11 +98,12 @@ def run(z, cells, F, exact, out_dir, n_steps=625, every_first=32, block=2, block
             log(f"step {k} ({k * STRIDE_FS:.0f} fs): start {s} ({z['split'][s]} {z['molecule'][s]}) stops: {why}", flush=True)
 
     def save(k_done):
-        np.savez_compressed(os.path.join(out_dir, "rollout.npz"), steps_done=k_done, stride_fs=STRIDE_FS, numbers=numbers,
+        np.savez_compressed(os.path.join(out_dir, "rollout.tmp.npz"), steps_done=k_done, stride_fs=STRIDE_FS, numbers=numbers,
                             split=z["split"], molecule=z["molecule"], alive_at=alive_at, broke_step=broke_step,
                             broke_why=np.array(broke_why), stretched_step=stretched_step, snap_steps=np.array(snap_steps),
                             snap_q=np.array(snap_q, np.float32).reshape(-1, S, nmax, 3), snap_p=np.array(snap_p, np.float32).reshape(-1, S, nmax, 3),
                             **{f"state_{k}": v for k, v in D.items()}, **M, **O)
+        os.replace(os.path.join(out_dir, "rollout.tmp.npz"), os.path.join(out_dir, "rollout.npz"))
 
         def mean(a):                                                             # mean over the starts that have a value
             fin = np.isfinite(a)
@@ -134,94 +135,98 @@ def run(z, cells, F, exact, out_dir, n_steps=625, every_first=32, block=2, block
                     **{f"{k}_{c}": mean(v[:, g, j]) for k, v in M.items() for j, c in enumerate(CLASSES)},
                     **{f"{k}_{c}_lag{lag}": mean(v[:, g, i, j]) for k, v in O.items() for i, lag in enumerate(LAGS)
                        for j, c in enumerate(CLASSES)}}}
-        with open(os.path.join(out_dir, "summary.json"), "w") as f:
+        with open(os.path.join(out_dir, "summary.tmp.json"), "w") as f:
             json.dump(summary, f, allow_nan=False)
+        os.replace(os.path.join(out_dir, "summary.tmp.json"), os.path.join(out_dir, "summary.json"))
 
-    for k in range(n_steps + 1):
-        idx = [s for s in range(S) if alive[s]]
-        if not idx:
-            log(f"step {k}: no molecule is followed any more", flush=True)
-            break
-        # the state
-        exact([(starts[s], Q[s], P[s]) for s in idx], 0)
-        pot = np.array(exact.last_energies, float)
-        kill([s for s, v in zip(idx, pot) if not np.isfinite(v)], k, "no energy for the model's state")
-        for s, v in zip(idx, pot):
-            if not alive[s]:
-                continue
-            alive_at[k, s] = True
-            D["potential_eV"][k, s] = v
-            D["kinetic_eV"][k, s] = ((P[s] ** 2).sum(-1) / (2 * mass[s])).sum()
-            D["speed_A_per_ps"][k, s] = np.linalg.norm(P[s].sum(0) - P0[s]) / mass[s].sum() * FS * 1000.0
-            i, j = bonds[s]
-            if len(i):                                                           # a molecule without a bond has no bond values
-                ratio = np.linalg.norm(Q[s][i] - Q[s][j], axis=-1) / L0[s]
-                D["bond_ratio_mean"][k, s], D["bond_ratio_longest"][k, s], D["bond_ratio_shortest"][k, s] = ratio.mean(), ratio.max(), ratio.min()
-                if stretched_step[s] < 0 and ratio.max() > 1.5:
-                    stretched_step[s] = k
-            d = np.linalg.norm(Q[s][:, None] - Q[s][None], axis=-1)
-            D["closest_pair_A"][k, s] = d[np.triu_indices(len(d), 1)].min()
-        kill([s for s in idx if alive[s] and D["bond_ratio_longest"][k, s] > 2.0], k, "a bond is more than twice its starting length")
-        kill([s for s in idx if alive[s] and D["closest_pair_A"][k, s] < 0.5], k, "two atoms are closer than 0.5 A")
-        idx = [s for s in idx if alive[s]]
-        if k % snap_every == 0:
-            sq, sp = np.full((S, nmax, 3), np.nan, np.float32), np.full((S, nmax, 3), np.nan, np.float32)
-            for s in idx:
-                sq[s, :n_at[s]], sp[s, :n_at[s]] = Q[s], P[s]
-            snap_q.append(sq); snap_p.append(sp); snap_steps.append(k)
-        if k == n_steps or not idx:
-            break
-        # the model's step
-        Fq, Fp = F([(starts[s], Q[s], P[s]) for s in idx])
-        fin = [bool(np.isfinite(a).all() and np.isfinite(b).all()) for a, b in zip(Fq, Fp)]
-        if k == 0 and "model_dq" in z:
-            first = max(float(np.abs((Fq[j] - xq[1, s, :n_at[s]]) - z["model_dq"][1, s, :n_at[s]]).max()) for j, s in enumerate(idx)) \
-                if all(fin) else float("inf")
-            checks["first_model_step_against_saved_rollout_largest_gap_A"] = float(first) if np.isfinite(first) else None
-            checks["first_model_step_equals_saved_rollout"] = bool(first < 1e-4)
-            log(f"check 1: the model's first step against the saved rollout, largest gap {first:.1e} A  {'PASS' if first < 1e-4 else 'FAIL'}", flush=True)
-        # the exact step from the same state, and the model's mistake there
-        if is_measured(k, every_first, block, block_every):
-            Gq, Gp = exact([(starts[s], Q[s], P[s]) for s in idx], RAW_PER_STEP)
-            if k == 0:
-                gap = max(float(np.linalg.norm(Gq[j] - xq[1, s, :n_at[s]], axis=-1).max()) for j, s in enumerate(idx))
-                checks["exact_step_against_saved_truth_largest_distance_A"] = float(gap) if np.isfinite(gap) else None
-                checks["exact_step_reproduces_saved_truth"] = bool(gap < 1e-4)
-                log(f"check 2: one exact step against the saved truth, largest distance {gap:.1e} A  {'PASS' if gap < 1e-4 else 'FAIL'}", flush=True)
-            hist[k] = {}
-            for j, s in enumerate(idx):
-                if not (fin[j] and np.isfinite(Gq[j]).all() and np.isfinite(Gp[j]).all()):
+    k = 0
+    try:
+        for k in range(n_steps + 1):
+            idx = [s for s in range(S) if alive[s]]
+            if not idx:
+                log(f"step {k}: no molecule is followed any more", flush=True)
+                break
+            # the state
+            exact([(starts[s], Q[s], P[s]) for s in idx], 0)
+            pot = np.array(exact.last_energies, float)
+            kill([s for s, v in zip(idx, pot) if not np.isfinite(v)], k, "no energy for the model's state")
+            for s, v in zip(idx, pot):
+                if not alive[s]:
                     continue
-                eq, ep = Fq[j] - Gq[j], Fp[j] - Gp[j]
-                hist[k][s] = (eq, ep)
-                for c, mask in enumerate(cls[s]):
-                    if not mask.any():
+                alive_at[k, s] = True
+                D["potential_eV"][k, s] = v
+                D["kinetic_eV"][k, s] = ((P[s] ** 2).sum(-1) / (2 * mass[s])).sum()
+                D["speed_A_per_ps"][k, s] = np.linalg.norm(P[s].sum(0) - P0[s]) / mass[s].sum() * FS * 1000.0
+                i, j = bonds[s]
+                if len(i):                                                           # a molecule without a bond has no bond values
+                    ratio = np.linalg.norm(Q[s][i] - Q[s][j], axis=-1) / L0[s]
+                    D["bond_ratio_mean"][k, s], D["bond_ratio_longest"][k, s], D["bond_ratio_shortest"][k, s] = ratio.mean(), ratio.max(), ratio.min()
+                    if stretched_step[s] < 0 and ratio.max() > 1.5:
+                        stretched_step[s] = k
+                d = np.linalg.norm(Q[s][:, None] - Q[s][None], axis=-1)
+                D["closest_pair_A"][k, s] = d[np.triu_indices(len(d), 1)].min()
+            kill([s for s in idx if alive[s] and D["bond_ratio_longest"][k, s] > 2.0], k, "a bond is more than twice its starting length")
+            kill([s for s in idx if alive[s] and D["closest_pair_A"][k, s] < 0.5], k, "two atoms are closer than 0.5 A")
+            idx = [s for s in idx if alive[s]]
+            if k % snap_every == 0:
+                sq, sp = np.full((S, nmax, 3), np.nan, np.float32), np.full((S, nmax, 3), np.nan, np.float32)
+                for s in idx:
+                    sq[s, :n_at[s]], sp[s, :n_at[s]] = Q[s], P[s]
+                snap_q.append(sq); snap_p.append(sp); snap_steps.append(k)
+            if k == n_steps or not idx:
+                break
+            # the model's step
+            Fq, Fp = F([(starts[s], Q[s], P[s]) for s in idx])
+            fin = [bool(np.isfinite(a).all() and np.isfinite(b).all()) for a, b in zip(Fq, Fp)]
+            if k == 0 and "model_dq" in z:
+                first = float(np.max(np.array([np.abs((Fq[j] - xq[1, s, :n_at[s]]) - z["model_dq"][1, s, :n_at[s]]).max()
+                                               for j, s in enumerate(idx)]))) if all(fin) else float("inf")
+                checks["first_model_step_against_saved_rollout_largest_gap_A"] = float(first) if np.isfinite(first) else None
+                checks["first_model_step_equals_saved_rollout"] = bool(np.isfinite(first) and first < 1e-4)
+                log(f"check 1: the model's first step against the saved rollout, largest gap {first:.1e} A  {'PASS' if first < 1e-4 else 'FAIL'}", flush=True)
+            # the exact step from the same state, and the model's mistake there
+            if is_measured(k, every_first, block, block_every):
+                Gq, Gp = exact([(starts[s], Q[s], P[s]) for s in idx], RAW_PER_STEP)
+                if k == 0:
+                    gap = float(np.max(np.array([np.linalg.norm(Gq[j] - xq[1, s, :n_at[s]], axis=-1).max() for j, s in enumerate(idx)])))
+                    checks["exact_step_against_saved_truth_largest_distance_A"] = float(gap) if np.isfinite(gap) else None
+                    checks["exact_step_reproduces_saved_truth"] = bool(np.isfinite(gap) and gap < 1e-4)
+                    log(f"check 2: one exact step against the saved truth, largest distance {gap:.1e} A  {'PASS' if gap < 1e-4 else 'FAIL'}", flush=True)
+                hist[k] = {}
+                for j, s in enumerate(idx):
+                    if not (fin[j] and np.isfinite(Gq[j]).all() and np.isfinite(Gp[j]).all()):
                         continue
-                    a, b = eq[mask], ep[mask]
-                    M["mistake_position_A"][k, s, c] = np.sqrt((a ** 2).sum(-1).mean())
-                    M["mistake_momentum"][k, s, c] = np.sqrt((b ** 2).sum(-1).mean())
-                    M["share_of_true_momentum"][k, s, c] = (Fp[j][mask] * Gp[j][mask]).sum() / (Gp[j][mask] ** 2).sum()
-                    gd, fd = (Gq[j] - Q[s])[mask], (Fq[j] - Q[s])[mask]
-                    M["share_of_true_displacement"][k, s, c] = (fd * gd).sum() / (gd ** 2).sum()
-                    for li, lag in enumerate(LAGS):
-                        if k - lag in hist and s in hist[k - lag]:
-                            pq, pp = hist[k - lag][s][0][mask], hist[k - lag][s][1][mask]
-                            O["alike_position"][k, s, li, c] = (a * pq).sum() / np.sqrt((a ** 2).sum() * (pq ** 2).sum())
-                            O["alike_momentum"][k, s, li, c] = (b * pp).sum() / np.sqrt((b ** 2).sum() * (pp ** 2).sum())
-            for old in [j for j in hist if j < k - max(LAGS)]:
-                del hist[old]
-        kill([s for j, s in enumerate(idx) if not fin[j]], k, "the model returned a value that is not a number")
-        for j, s in enumerate(idx):
-            if alive[s]:
-                Q[s], P[s] = Fq[j], Fp[j]
-        if (k + 1) % save_every == 0:
-            save(k + 1)
-            now = np.isfinite(D["kinetic_eV"][k])
-            e_now = ((D["potential_eV"][k] + D["kinetic_eV"][k] - D["potential_eV"][0] - D["kinetic_eV"][0])[now]).sum() / unit[now].sum()
-            log(f"step {k + 1} ({(k + 1) * STRIDE_FS / 1000:.2f} ps): {int(alive.sum())} of {S} molecules followed; temperature "
-                f"{D['kinetic_eV'][k][now].sum() / unit[now].sum():.0f} K; total energy change {e_now:+.1f} K per atom; "
-                f"{time.time() - t0:.0f} s", flush=True)
-    save(min(k, n_steps))
+                    eq, ep = Fq[j] - Gq[j], Fp[j] - Gp[j]
+                    hist[k][s] = (eq, ep)
+                    for c, mask in enumerate(cls[s]):
+                        if not mask.any():
+                            continue
+                        a, b = eq[mask], ep[mask]
+                        M["mistake_position_A"][k, s, c] = np.sqrt((a ** 2).sum(-1).mean())
+                        M["mistake_momentum"][k, s, c] = np.sqrt((b ** 2).sum(-1).mean())
+                        M["share_of_true_momentum"][k, s, c] = (Fp[j][mask] * Gp[j][mask]).sum() / (Gp[j][mask] ** 2).sum()
+                        gd, fd = (Gq[j] - Q[s])[mask], (Fq[j] - Q[s])[mask]
+                        M["share_of_true_displacement"][k, s, c] = (fd * gd).sum() / (gd ** 2).sum()
+                        for li, lag in enumerate(LAGS):
+                            if k - lag in hist and s in hist[k - lag]:
+                                pq, pp = hist[k - lag][s][0][mask], hist[k - lag][s][1][mask]
+                                O["alike_position"][k, s, li, c] = (a * pq).sum() / np.sqrt((a ** 2).sum() * (pq ** 2).sum())
+                                O["alike_momentum"][k, s, li, c] = (b * pp).sum() / np.sqrt((b ** 2).sum() * (pp ** 2).sum())
+                for old in [j for j in hist if j < k - max(LAGS)]:
+                    del hist[old]
+            kill([s for j, s in enumerate(idx) if not fin[j]], k, "the model returned a value that is not a number")
+            for j, s in enumerate(idx):
+                if alive[s]:
+                    Q[s], P[s] = Fq[j], Fp[j]
+            if (k + 1) % save_every == 0:
+                save(k + 1)
+                now = np.isfinite(D["kinetic_eV"][k])
+                e_now = ((D["potential_eV"][k] + D["kinetic_eV"][k] - D["potential_eV"][0] - D["kinetic_eV"][0])[now]).sum() / unit[now].sum()
+                log(f"step {k + 1} ({(k + 1) * STRIDE_FS / 1000:.2f} ps): {int(alive.sum())} of {S} molecules followed; temperature "
+                    f"{D['kinetic_eV'][k][now].sum() / unit[now].sum():.0f} K; total energy change {e_now:+.1f} K per atom; "
+                    f"{time.time() - t0:.0f} s", flush=True)
+    finally:                                                                     # also after a failure: keep what there is
+        save(min(k, n_steps))
     log(f"finished: {int(alive.sum())} of {S} molecules followed to the end; {time.time() - t0:.0f} s", flush=True)
     return checks
 
@@ -252,7 +257,7 @@ def main():
     cells = read_cells(z, args.train_xyz, args.test_xyz)
     print(f"boxes read for {len(cells)} starts", flush=True)
     gpus = [int(g) for g in args.worker_gpus.split(",")] if args.worker_gpus else [None]
-    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir)
+    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir, chunk=1, timeout=300.0)
     try:
         import torch
         F, _ = make_F(args.model, args.config, "cuda" if torch.cuda.is_available() else "cpu")
