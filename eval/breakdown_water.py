@@ -227,8 +227,10 @@ def analyse(z, chains, n_boot, seed, log=print):
         dp = z[f"{c}_dp"][:, :S].astype(float)
         # "one" and "half" are saved as NaN at step 0 (they are defined from step 1); every chain starts on the truth
         assert np.isfinite(dq[1:]).all() and np.isfinite(dp[1:]).all(), f"{c}: non-finite values after step 0"
-        if not (np.isfinite(dq[0]).all() and np.isfinite(dp[0]).all()):
+        if np.isnan(dq[0]).all() and np.isnan(dp[0]).all():
+            log(f"{c}: undefined at step 0 in the file, read as starting on the truth")
             dq[0], dp[0] = 0.0, 0.0
+        assert (dq[0] == 0).all() and (dp[0] == 0).all(), f"{c}: does not start on the truth"
         dist = np.linalg.norm(dq, axis=-1)                                       # [T, S, N]
 
         # 1. spread over atoms
