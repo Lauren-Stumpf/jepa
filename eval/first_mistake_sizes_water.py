@@ -14,9 +14,9 @@ s = 0.5 is its "half" curve; s = 0 is the truth itself.
 Checks, printed with PASS or FAIL:
   1. size 0 stays on the saved truth (largest distance below 1e-6 A): exact dynamics here is the same
      as in the run that saved the file;
-  2. sizes 1 and 0.5 reproduce the saved "one" and "half" curves: root mean square error within 1% at
-     every step. (The start differs from the saved chain by the rounding of the saved difference,
-     about 1e-9 A, which the liquid magnifies.)
+  2. sizes 1 and 0.5 reproduce the saved "one" and "half" curves: root mean square error within 0.1%
+     at steps 1 to 8. (The start differs from the saved chain by the rounding of the saved difference,
+     about 1e-9 A, which the liquid magnifies; the gap at every step is written to the summary.)
 
 Output: summary.json (per size, element and step: root mean square and median distance from the truth,
 root mean square momentum difference, 95% interval from resampling the runs) and trajectories.npz
@@ -95,15 +95,18 @@ def run(z, sizes, exact, out_dir, n_boot=1000, seed=0, save_every=4, log=print):
         if s in sizes and f"{name}_dq" in z:
             a = int(np.flatnonzero(sizes == s)[0])
             saved = z[f"{name}_dq"][1:].astype(float)                           # step 0 of these chains is undefined in the file
-            rel = 0.0
+            gaps = []                                                            # per element: relative gap at steps 1, 2, ...
             for mask in (is_h, ~is_h):
                 here = np.sqrt((np.linalg.norm(dq[1:, a][:, :, mask].astype(float), axis=-1) ** 2).mean((-1, -2)))
                 ref = np.sqrt((np.linalg.norm(saved[:, :, mask], axis=-1) ** 2).mean((-1, -2)))
-                rel = max(rel, float(np.max(np.abs(here - ref) / ref)))
-            checks[f"size_{s:g}_against_saved_{name}_largest_relative_gap"] = rel
-            checks[f"size_{s:g}_reproduces_saved_{name}"] = bool(alive[a].all() and rel < 0.01)
-            log(f"check 2: size {s:g} against the saved '{name}' curve, largest relative gap of the root mean square error "
-                f"{rel:.1e}  {'PASS' if rel < 0.01 else 'FAIL'}")
+                gaps.append(np.abs(here - ref) / ref)
+            gaps = np.max(gaps, 0)                                               # NaN where a chain of this size failed
+            early = gaps[:8]                                                     # judged on steps 1 to 8: later, the liquid magnifies
+            passed = bool(alive[a].all() and np.isfinite(early).all() and early.max() < 1e-3)    # the rounding of the saved start
+            checks[f"size_{s:g}_against_saved_{name}_relative_gap_by_step"] = [None if not np.isfinite(g) else float(g) for g in gaps]
+            checks[f"size_{s:g}_reproduces_saved_{name}"] = passed
+            log(f"check 2: size {s:g} against the saved '{name}' curve, relative gap of the root mean square error: largest in steps "
+                f"1 to 8 {np.nanmax(early):.1e} (limit 1e-3), largest in all steps {np.nanmax(gaps):.1e}  {'PASS' if passed else 'FAIL'}")
     summary["checks"] = checks
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, allow_nan=False)

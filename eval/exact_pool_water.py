@@ -39,10 +39,23 @@ def _init():
 def _fresh():
     """After a failure the driver or its socket may be in an unknown state: replace both."""
     global _calc
+    old = _calc
     try:
-        _calc.close()
+        old.close()
     except Exception:  # noqa: BLE001
         pass
+    finally:                                       # if close() failed half way: stop the old driver, remove its socket file
+        try:
+            if old.proc.poll() is None:
+                old.proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            path = f"/tmp/ipi_{old.socket_name}"
+            if os.path.exists(path):
+                os.unlink(path)
+        except Exception:  # noqa: BLE001
+            pass
     _calc = QTIP4PF()
 
 
@@ -77,14 +90,30 @@ class ExactWater:
     """exact.step(Q, P) -> (Q1, P1, ok): 16 fs of exact dynamics for each state; rows of failed states are NaN and
     ok is False for them. exact.energy(Q) -> potential energies (eV), NaN for failed states. Q, P: (S, N, 3)."""
 
-    def __init__(self, workers, numbers, cell, masses):
+    def __init__(self, workers, numbers, cell, masses, timeout=900.0):
+        self.workers, self.timeout, self.timeouts = workers, timeout, 0
         self.pool = Pool(workers, initializer=_init)
         self.numbers, self.cell, self.masses = numbers, cell, masses
+
+    def _map(self, fn, jobs, chunksize, failed):
+        """pool.map with a time limit. A worker that was killed, or a driver that stops answering, would otherwise
+        block for ever. If the limit is reached every job of this call counts as failed and the pool is replaced."""
+        from multiprocessing import TimeoutError as PoolTimeout
+        try:
+            return self.pool.map_async(fn, jobs, chunksize=chunksize).get(timeout=self.timeout)
+        except PoolTimeout:
+            self.timeouts += 1
+            print(f"exact dynamics: no answer within {self.timeout:.0f} s for a call with {len(jobs)} states; "
+                  f"all of them count as failed and the worker processes are replaced", flush=True)
+            self.pool.terminate()
+            self.pool.join()
+            self.pool = Pool(self.workers, initializer=_init)
+            return [failed] * len(jobs)
 
     def step(self, Q, P, n_raw=RAW_PER_STEP):
         if len(Q) == 0:
             return Q.copy(), P.copy(), np.zeros(0, bool)
-        out = self.pool.map(_step, [(self.numbers, self.cell, self.masses, Q[i], P[i], n_raw) for i in range(len(Q))], chunksize=1)
+        out = self._map(_step, [(self.numbers, self.cell, self.masses, Q[i], P[i], n_raw) for i in range(len(Q))], 1, None)
         ok = np.array([o is not None for o in out])
         Q1, P1 = np.full(Q.shape, np.nan), np.full(P.shape, np.nan)
         for i, o in enumerate(out):
@@ -95,7 +124,7 @@ class ExactWater:
     def energy(self, Q):
         if len(Q) == 0:
             return np.zeros(0)
-        return np.array(self.pool.map(_energy, [(self.numbers, self.cell, self.masses, Q[i]) for i in range(len(Q))], chunksize=4))
+        return np.array(self._map(_energy, [(self.numbers, self.cell, self.masses, Q[i]) for i in range(len(Q))], 4, float("nan")))
 
     def close(self):
         self.pool.close()
