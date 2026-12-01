@@ -22,8 +22,13 @@ For every group, chain and step:
                        size of (chain's total momentum - true total momentum) / molecule's mass, in
                        A per picosecond: how fast the model has set the whole molecule travelling.
                        Check: the truth's own total momentum does not change.
+       spin            a molecule alone in space also keeps its angular momentum about its centre
+                       of mass. Reported as a spin rate in degrees per picosecond: the change of
+                       the angular momentum since the start, turned into a rate of turning of the
+                       whole molecule with the moment of inertia of its current shape. Given for
+                       every chain and for the exact trajectory itself (which should stay at zero).
   3. which atoms carry the error
-       per element class (hydrogens; heavier atoms): root mean square, median and 90th percentile
+       per element class (hydrogens; heavier atoms; carbons, which are part of the heavier atoms): root mean square, median and 90th percentile
        of the distance from the true position over atoms and starts; of every 100 atoms how many
        lie in each of six bins of that distance; and the root mean square per molecule.
 
@@ -68,6 +73,27 @@ def bond_lengths(q, i, j):
     return np.linalg.norm(q[:, i] - q[:, j], axis=-1)
 
 
+def spin_change(q, p, m, q0, p0):
+    """q, p [T, n, 3]: positions (A) and momenta (ASE units) of one molecule at T times; m [n] masses; q0, p0 [n, 3]
+    the state the change is counted from. Returns [T], degrees per picosecond: the size of
+    (angular momentum about the centre of mass now - the same at the start), turned into a spin rate of the whole
+    molecule by the moment of inertia of the shape it has now. A molecule moving as a whole in a straight line has no
+    angular momentum about its own centre of mass, so a push on every atom alike does not count.
+    A straight (linear) molecule has no inertia about its own axis; the pseudo-inverse then leaves that axis out."""
+    M = m.sum()
+
+    def about_centre(x, mom):
+        r = x - (x * m[:, None]).sum(-2, keepdims=True) / M
+        rel = mom - m[:, None] * (mom.sum(-2, keepdims=True) / M)
+        return r, np.cross(r, rel).sum(-2)
+
+    r, L = about_centre(q, p)                                                    # [T, n, 3], [T, 3]
+    _, L0 = about_centre(q0, p0)
+    inertia = np.einsum("a,ta,ij->tij", m, (r ** 2).sum(-1), np.eye(3)) - np.einsum("a,tai,taj->tij", m, r, r)
+    w = np.einsum("tij,tj->ti", np.linalg.pinv(inertia, hermitian=True), L - L0)  # radians per ASE time unit
+    return np.degrees(np.linalg.norm(w, axis=-1)) * FS * 1000.0
+
+
 def analyse(z, chains, n_boot, seed, log=print):
     numbers = z["numbers"]
     S, nmax = numbers.shape
@@ -88,7 +114,7 @@ def analyse(z, chains, n_boot, seed, log=print):
     safe_mass = np.where(present, mass, 1.0)
     split, molecule = z["split"], z["molecule"]
     is_h, heavy = numbers == 1, present & (numbers != 1)
-    classes = {"hydrogens": is_h, "heavier atoms": heavy}
+    classes = {"hydrogens": is_h, "heavier atoms": heavy, "carbons": numbers == 6}
     M = mass.sum(1)
     checks = {}
 
@@ -137,6 +163,14 @@ def analyse(z, chains, n_boot, seed, log=print):
              "atoms": {k: int(v[g].sum()) for k, v in classes.items()},
              "bonds": {k: int(v[0].sum()) for k, v in nb.items()},
              "true_temperature_K": runs.ratio(ke_t[:, g].sum(-1), dof), "chains": {}}
+        # the exact trajectory's own spin: its size at the start, and how much it changes (it should not)
+        zero_p = [np.zeros((n_atoms[s], 3)) for s in g]
+        G["true_spin_at_the_start_deg_per_ps"] = float(np.mean([
+            spin_change(xq0[:1, s, :n_atoms[s]], xp0[:1, s, :n_atoms[s]], mass[s, :n_atoms[s]], xq0[0, s, :n_atoms[s]], zero_p[c])[0]
+            for c, s in enumerate(g)]))
+        G["truth_spin_change_deg_per_ps"] = runs.mean(np.stack([
+            spin_change(xq0[:, s, :n_atoms[s]], xp0[:, s, :n_atoms[s]], mass[s, :n_atoms[s]], xq0[0, s, :n_atoms[s]], xp0[0, s, :n_atoms[s]])
+            for s in g], axis=1))
         for c in chains:
             dq, dp = chain_arrays[c]
             assert np.isfinite(dq).all() and np.isfinite(dp).all(), f"{c}: non-finite values"
@@ -159,6 +193,10 @@ def analyse(z, chains, n_boot, seed, log=print):
             # 2. total momentum the chain has gained, as the speed of the whole molecule
             speed = np.linalg.norm(dp.sum(2), axis=-1) / M * FS * 1000.0                                 # [T, S]
             C["speed_of_the_whole_molecule_A_per_ps"] = runs.mean(speed[:, g])
+            # 2b. angular momentum the chain has gained since the start, as a spin rate of the whole molecule
+            C["spin_change_of_the_whole_molecule_deg_per_ps"] = runs.mean(np.stack([
+                spin_change((xq0 + dq)[:, s, :n_atoms[s]], (xp0 + dp)[:, s, :n_atoms[s]], mass[s, :n_atoms[s]],
+                            xq0[0, s, :n_atoms[s]], xp0[0, s, :n_atoms[s]]) for s in g], axis=1))
             # 3. which atoms carry the error
             dist = np.linalg.norm(dq, axis=-1)                                                           # [T, S, nmax]
             C["spread"], C["per_molecule_root_mean_square_A"], C["per_molecule_atoms"] = {}, {}, {}
@@ -239,10 +277,18 @@ def selftest():
     for zn, mm in MASS.items():
         mass[numbers == zn] = mm
     push[1:, :, :, 0] = (2.0 / (FS * 1000.0)) * mass[None]                        # 2 A per ps along x for every atom
-    for name, dq, dp in (("same", zero, zero), ("hot", zero, hot), ("stretch", stretch, zero), ("push", zero, push)):
+    # "turn": every molecule is given an extra rigid turning of 50 degrees per ps about the z axis from step 1
+    w_extra = np.array([0.0, 0.0, np.radians(50.0) / (FS * 1000.0)])               # radians per ASE time unit
+    turn = zero.copy()
+    for s, mi in enumerate(order):
+        n = len(mols[mi][0])
+        ms = mass[s, :n]
+        r = xq[1:, s, :n] - (xq[1:, s, :n] * ms[:, None]).sum(-2, keepdims=True) / ms.sum()
+        turn[1:, s, :n] = ms[:, None] * np.cross(w_extra, r)
+    for name, dq, dp in (("same", zero, zero), ("hot", zero, hot), ("stretch", stretch, zero), ("push", zero, push), ("turn", zero, turn)):
         z[f"{name}_dq"], z[f"{name}_dp"] = nanpad(np.tile(dq, (1, 2, 1, 1))), nanpad(np.tile(dp, (1, 2, 1, 1)))
         z[f"{name}_dq"][:, S:] += 9.0                                             # the second copy must not be read
-    out = analyse(z, ["same", "hot", "stretch", "push"], 50, 0, log=lambda *a: None)
+    out = analyse(z, ["same", "hot", "stretch", "push", "turn"], 50, 0, log=lambda *a: None)
     json.dumps(out, allow_nan=False)
     for gname, mi in (("seen molecules (new states)", 0), ("unseen molecules", 1)):
         G = out["groups"][gname]
@@ -273,12 +319,34 @@ def selftest():
                                0.06 / np.sqrt(4 if mi == 0 else 1), atol=1e-6))
         report(f"{gname}: every atom given 2 A per ps is reported as 2 A per ps",
                np.allclose(np.array(Cs["push"]["speed_of_the_whole_molecule_A_per_ps"]["value"])[1:], 2.0, rtol=1e-5))
+        spin = lambda c: np.array(Cs[c]["spin_change_of_the_whole_molecule_deg_per_ps"]["value"])    # noqa: E731
+        truth_spin = np.array(G["truth_spin_change_deg_per_ps"]["value"])
+        report(f"{gname}: an extra rigid turning of 50 degrees per ps is reported as 50 on top of the truth's own change; "
+               "a push on every atom alike and a chain equal to the truth add nothing",
+               np.allclose(spin("same"), truth_spin, atol=1e-9) and np.allclose(spin("push"), truth_spin, atol=1e-6)
+               and truth_spin[0] == 0.0 and G["true_spin_at_the_start_deg_per_ps"] > 0.0
+               and np.all(np.abs(spin("turn")[1:] - 50.0) <= truth_spin[1:] + 1e-6)
+               and "carbons" in Cs["stretch"]["spread"] and max(Cs["stretch"]["spread"]["carbons"]["root_mean_square_A"]) == 0.0)
         h = np.array(Cs["stretch"]["spread"]["hydrogens"]["atoms_per_100_in_bins"])[1]
         expect = [75, 0, 25, 0, 0, 0] if mi == 0 else [0, 0, 100, 0, 0, 0]
         report(f"{gname}: bins of the stretched hydrogens", np.allclose(h, expect, atol=1e-6))
         pm = Cs["stretch"]["per_molecule_root_mean_square_A"]["hydrogens"]
         report(f"{gname}: per-molecule values are keyed by the molecule", list(pm) == (["m1"] if mi == 0 else ["m2"]))
     report("checks on the made-up file", out["checks"]["bonds_sensible"] and out["checks"]["truth_keeps_its_total_momentum"])
+    # spin_change on its own: a rigid body turning at 30 degrees per ps, starting from rest
+    xr = rng.normal(size=(6, 3))
+    mr = rng.uniform(1.0, 16.0, size=6)
+    w30 = np.radians(30.0) / (FS * 1000.0) * np.array([1.0, 2.0, -2.0]) / 3.0
+    rr = xr - (xr * mr[:, None]).sum(0) / mr.sum()
+    pr = mr[:, None] * (np.cross(w30, rr) + np.array([0.3, -0.1, 0.2]))             # turning plus travel of the whole body
+    got = spin_change(xr[None], pr[None], mr, xr, np.zeros_like(pr))[0]
+    line = np.array([[0.0, 0, 0], [1.2, 0, 0], [2.3, 0, 0]])                       # a straight molecule turning about z
+    ml = np.array([15.999, 12.011, 15.999])
+    rl = line - (line * ml[:, None]).sum(0) / ml.sum()
+    wl = np.array([0.0, 0.0, np.radians(30.0) / (FS * 1000.0)])
+    got_line = spin_change(line[None], (ml[:, None] * np.cross(wl, rl))[None], ml, line, np.zeros_like(line))[0]
+    report("a rigid body turning at 30 degrees per ps is reported as 30, with or without travel, also when the molecule is straight",
+           abs(got - 30.0) < 1e-9 and abs(got_line - 30.0) < 1e-9)
     # temperature: many atoms with random momenta at 600 K
     n = 200000
     m = np.full(n, MASS[6])

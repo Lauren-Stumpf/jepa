@@ -120,5 +120,6 @@ On 30 Nov 2026 Lauren set aside every experiment result above. The code, the dat
 | R07 | Water: the four models rolled out for 20 ps with no corrections | done: nothing breaks; energy, the balance between kinds of motion and total momentum drift steadily |
 | R08 | Saved rollouts of R02 and R04: three simple signals (hotter or colder, total momentum, which atoms) for water and organic molecules | done: the model loses total energy steadily (water 3 K per atom in 512 fs, organic 47 K in 192 fs) while mistakes with no repeatable part add energy; the organic molecules also gain net speed |
 | R09 | Organic molecules: the model rolled out for 5 ps with no corrections | done: each rollout drains or runs away; 8 of 126 break a bond; the whole molecule starts to travel |
+| R10 | The published FlashMD model (8 fs) through the organic test of R04, with no corrections | card written, code under review |
 
 Note (16 Nov 2026): in E01, E04, E05, E06, E11 and E12 the pretrained arm was pretrained on all training frames and the baseline saw 10% of them, so those comparisons are confounded with extra data. See notes/decisions.md and experiments/INSTRUCTIONS_E13_E15.md.
