@@ -10,6 +10,6 @@ TRAJ=results/eval/r02/trajectories.npz
 [ -f "$TRAJ" ] || { echo "missing $TRAJ"; exit 1; }
 mkdir -p results/eval/r06 results/eval/r08
 python eval/energy_saved_water.py --traj $TRAJ --workers "${WORKERS:-48}" --out results/eval/r08/energy_water.json > results/eval/r08/energy_water.log 2>&1
-echo "$(date '+%F %T') total energy, water: exit code $?"
+rc=$?; echo "$(date '+%F %T') total energy, water: exit code $rc"
 python eval/first_mistake_sizes_water.py --traj $TRAJ --workers "${WORKERS:-48}" --out_dir results/eval/r06 > results/eval/r06/run.log 2>&1
-echo "$(date '+%F %T') R06: exit code $?"
+rc=$?; echo "$(date '+%F %T') R06: exit code $rc"

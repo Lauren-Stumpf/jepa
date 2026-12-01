@@ -14,5 +14,5 @@ done
 mkdir -p results/eval/r08/organic_workers
 CUDA_VISIBLE_DEVICES="" python eval/energy_saved_organic.py --traj results/eval/r04/trajectories.npz --out_dir results/eval/r08/organic_workers \
     --worker_python $WORKER_PY --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3 > results/eval/r08/energy_organic.log 2>&1
-echo "$(date '+%F %T') total energy, organic: exit code $?"
+rc=$?; echo "$(date '+%F %T') total energy, organic: exit code $rc"
 cp results/eval/r08/organic_workers/energy_organic.json results/eval/r08/energy_organic.json 2>/dev/null

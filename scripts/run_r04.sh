@@ -15,4 +15,4 @@ done
 mkdir -p $OUT
 CUDA_VISIBLE_DEVICES=${MAIN_GPU:-0} python eval/rollout_error_organic.py results/runs/flashmd_organic8_scratch/model.pt configs/flashmd_organic8_scratch.yaml \
     --out_dir $OUT --worker_python $WORKER_PY --worker_gpus "${WORKER_GPUS:-1,2,3,4,5,6,7}" --workers_per_gpu 3 > $OUT/run.log 2>&1
-echo "$(date '+%F %T') exit code $?" >> $OUT/run.log
+rc=$?; echo "$(date '+%F %T') exit code $rc" >> $OUT/run.log

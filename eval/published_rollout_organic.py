@@ -24,11 +24,14 @@ loads. Our own model does not load there, which is why its rollout is copied fro
 
 Checks (printed, and saved in summary.json):
   1. wiring: after one step from a true state, the published model is much closer to the true next
-     state than the molecule moved during that step (typical mistake below 0.3 x typical movement).
-     A wrong unit or a wrong mass would make the two about equal.
-  2. the same state stepped twice gives the same answer.
+     state than the molecule moved during that step: for hydrogens and for heavier atoms separately,
+     the typical position mistake is below 0.3 x the typical movement, and the typical momentum
+     mistake is below 0.3 x the typical size of the true momentum. A wrong unit or a wrong mass
+     would make the two about equal. (A model that is simply poor could also fail this check; the
+     file is saved all the same, so that it can be looked at.)
+  2. the same state stepped twice gives the same positions and momenta.
   3. the masses ASE gives the atoms are the masses the analysis scripts use.
-  4. the chains copied from R04's file are unchanged.
+  4. the saved file, read back, holds R04's truth and R04's chains unchanged.
 A start whose rollout returns a value that is not a number is not followed further; its later entries
 are NaN, it is named in summary.json, and the exit code is 2 (the analysis scripts need finite values).
 
@@ -37,6 +40,7 @@ are NaN, it is named in summary.json, and the exit code is 2 (the analysis scrip
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -152,22 +156,42 @@ def run(z, cells, roll, log=print):
     if "model_dq" in z:
         summary["distance_from_true_position_A"]["model"] = distance_table(z["model_dq"][:, :S])
 
-    # check 1: one step from a true state against how far the molecule moved in that step
-    mistake = np.array([np.sqrt((dq[1, s, :n_atoms[s]].astype(float) ** 2).sum(-1).mean()) for s in range(S) if s not in stopped])
-    moved = np.array([np.sqrt(((xq[1, s, :n_atoms[s]] - xq[0, s, :n_atoms[s]]) ** 2).sum(-1).mean()) for s in range(S) if s not in stopped])
-    ok1 = bool(len(mistake) > 0 and np.median(mistake) < 0.3 * np.median(moved))
-    log(f"check 1, wiring: typical one-step mistake {np.median(mistake):.4f} A, typical movement in one step {np.median(moved):.4f} A "
-        f"(limit: mistake below 0.3 x movement): {'PASS' if ok1 else 'FAIL'}")
-    summary["checks"] = {"one_step_mistake_typical_A": float(np.median(mistake)) if len(mistake) else None,
-                         "one_step_movement_typical_A": float(np.median(moved)) if len(moved) else None,
-                         "one_step_mistake_is_small": ok1}
-    # check 2: the same state twice
-    n = n_atoms[0]
-    Qa, Pa = roll(numbers[0, :n], xq[0, 0, :n], xp[0, 0, :n], np.asarray(cells[0], float), 1)
-    again = float(np.abs(Qa[1] - (xq[1, 0, :n] + dq[1, 0, :n])).max()) if 0 not in stopped else float("nan")
-    ok2 = bool(again < 1e-4)
-    log(f"check 2, the same state stepped twice: largest difference {again:.1e} A (limit 1e-4): {'PASS' if ok2 else 'FAIL'}")
-    summary["checks"].update({"same_state_twice_largest_difference_A": again, "same_state_twice_agrees": ok2})
+    # check 1: one step from a true state against how far the molecule moved in that step, per class of atom,
+    # for positions (against the movement) and for momenta (against the size of the true momentum)
+    followed = [s for s in range(S) if s not in stopped]
+    rms = lambda a: float(np.sqrt((a.astype(float) ** 2).sum(-1).mean())) if a.size else float("nan")   # noqa: E731
+    check1, ok1 = {}, len(followed) > 0
+    for cname in ("hydrogens", "heavier atoms"):
+        pick = ELEMENT_CLASSES[cname]
+        rows = [(s, pick(numbers[s, :n_atoms[s]])) for s in followed]
+        rows = [(s, a) for s, a in rows if a.any()]
+        q_mistake = np.median([rms(dq[1, s, :n_atoms[s]][a]) for s, a in rows])
+        q_moved = np.median([rms((xq[1, s, :n_atoms[s]] - xq[0, s, :n_atoms[s]])[a]) for s, a in rows])
+        p_mistake = np.median([rms(dp[1, s, :n_atoms[s]][a]) for s, a in rows])
+        p_size = np.median([rms(xp[1, s, :n_atoms[s]][a]) for s, a in rows])
+        good = bool(q_mistake < 0.3 * q_moved and p_mistake < 0.3 * p_size)
+        ok1 = ok1 and good
+        check1[cname] = {"position_mistake_typical_A": float(q_mistake), "movement_in_one_step_typical_A": float(q_moved),
+                         "momentum_mistake_typical": float(p_mistake), "true_momentum_typical": float(p_size)}
+        log(f"check 1, wiring, {cname}: typical one-step position mistake {q_mistake:.4f} A against a movement of {q_moved:.4f} A; "
+            f"momentum mistake {p_mistake:.3f} against a momentum of {p_size:.3f} (limit: each below 0.3 x): {'PASS' if good else 'FAIL'}")
+    summary["checks"] = {"one_step": check1, "one_step_mistake_is_small": bool(ok1)}
+    # check 2: the same state twice (the first start that was followed to the end)
+    if followed:
+        s2 = followed[0]
+        n = n_atoms[s2]
+        Qa, Pa = roll(numbers[s2, :n], xq[0, s2, :n], xp[0, s2, :n], np.asarray(cells[s2], float), 1)
+        again_q = float(np.abs(Qa[1] - xq[1, s2, :n] - dq[1, s2, :n]).max())
+        again_p = float(np.abs(Pa[1] - xp[1, s2, :n] - dp[1, s2, :n]).max() / np.abs(xp[1, s2, :n]).max())
+        ok2 = bool(again_q < 1e-4 and again_p < 1e-4)
+        log(f"check 2, the same state stepped twice (start {s2}): largest difference {again_q:.1e} A in positions and {again_p:.1e} "
+            f"of the largest momentum (limit 1e-4 each): {'PASS' if ok2 else 'FAIL'}")
+    else:
+        again_q = again_p = float("nan")
+        ok2 = False
+        log("check 2, the same state stepped twice: no start was followed to the end, not tested: FAIL")
+    summary["checks"].update({"same_state_twice_largest_position_difference_A": again_q,
+                              "same_state_twice_largest_momentum_difference_relative": again_p, "same_state_twice_agrees": ok2})
     return out, summary
 
 
@@ -238,6 +262,62 @@ def selftest():
            and tab["unseen molecules"]["hydrogens"][-1] > tab["unseen molecules"]["hydrogens"][2] > 0.0
            and tab["seen molecules (new states)"]["starts"] == 2 and summ["stopped_at_step"] == {})
     report("check 2 passes for a stepper that always gives the same answer", summ["checks"]["same_state_twice_agrees"])
+
+    # the distance table against a plain calculation, for a chain that puts every carbon 0.03 A, every oxygen 0.04 A and
+    # every hydrogen 0.05 A or 0.12 A (alternating) from its true position
+    def shifted(numbers_, q0, p0, cell, n_steps):
+        Q, P = stub_roller(numbers_, q0, p0, cell, n_steps)
+        h_seen = 0
+        for i, zn in enumerate(numbers_):
+            if zn == 1:
+                size = 0.05 if h_seen % 2 == 0 else 0.12
+                h_seen += 1
+            else:
+                size = 0.03 if zn == 6 else 0.04
+            for k_ in range(1, len(Q)):
+                Q[k_][i, 0] = Q[0][i, 0] + k_ * STRIDE_FS * FS * p0[i, 0] / MASS[int(zn)] + size      # the truth plus the shift
+                Q[k_][i, 1:] = Q[0][i, 1:] + k_ * STRIDE_FS * FS * p0[i, 1:] / MASS[int(zn)]
+        return Q, P
+    _, summ_s = run(z, cells, shifted, log=quiet)
+    tab_s = summ_s["distance_from_true_position_A"]["published"]
+    seen_t, unseen_t = tab_s["seen molecules (new states)"], tab_s["unseen molecules"]
+    root = lambda *v: float(np.sqrt(np.mean(np.square(v))))                      # noqa: E731
+    report("the distance table is a root mean square, per class of atom: methane (C, 4 H) and C-O-H give the values worked out by hand",
+           abs(seen_t["hydrogens"][2] - root(0.05, 0.12, 0.05, 0.12)) < 1e-6 and abs(seen_t["carbons"][2] - 0.03) < 1e-6
+           and abs(seen_t["heavier atoms"][2] - 0.03) < 1e-6 and abs(unseen_t["hydrogens"][2] - 0.05) < 1e-6
+           and abs(unseen_t["carbons"][2] - 0.03) < 1e-6 and abs(unseen_t["heavier atoms"][2] - root(0.03, 0.04)) < 1e-6)
+    c1 = summ_s["checks"]["one_step"]
+    report("check 1 reports the mistake and the true movement of each class separately",
+           # typical = the median over the four starts of each start's root mean square (two methanes, two C-O-H)
+           abs(c1["heavier atoms"]["position_mistake_typical_A"] - 0.5 * (0.03 + root(0.03, 0.04))) < 1e-6
+           and abs(c1["hydrogens"]["position_mistake_typical_A"] - 0.5 * (root(0.05, 0.12, 0.05, 0.12) + 0.05)) < 1e-6
+           and abs(c1["hydrogens"]["movement_in_one_step_typical_A"]
+                   - np.median([np.sqrt(((xq[1, s_, :5][numbers[s_, :5] == 1] - xq[0, s_, :5][numbers[s_, :5] == 1]) ** 2).sum(-1).mean())
+                                for s_ in range(S)])) < 1e-9)
+
+    # check 2 must fail for a stepper that gives a different answer each time, in positions or in momenta alone
+    calls = {"n": 0}
+
+    def unsteady(numbers_, q0, p0, cell, n_steps, what="q"):
+        Q, P = stub_roller(numbers_, q0, p0, cell, n_steps)
+        calls["n"] += 1
+        for k_ in range(1, len(Q)):
+            if what == "q":
+                Q[k_] = Q[k_] + 1e-3 * calls["n"]
+            else:
+                P[k_] = P[k_] * (1.0 + 1e-3 * calls["n"])
+        return Q, P
+    _, summ_u = run(z, cells, unsteady, log=quiet)
+    _, summ_v = run(z, cells, lambda *a: unsteady(*a, what="p"), log=quiet)
+    report("check 2 fails when the second answer differs from the first, in positions or in momenta",
+           summ_u["checks"]["same_state_twice_agrees"] is False and summ_v["checks"]["same_state_twice_agrees"] is False)
+    # check 1 must fail when only the momenta are wrong (positions right)
+    def wrong_momenta(numbers_, q0, p0, cell, n_steps):
+        Q, P = stub_roller(numbers_, q0, p0, cell, n_steps)
+        return Q, [P[0]] + [0.5 * x for x in P[1:]]
+    _, summ_w = run(z, cells, wrong_momenta, log=quiet)
+    report("check 1 fails when the positions are right and the momenta are half what they should be",
+           summ_w["checks"]["one_step_mistake_is_small"] is False)
     res = analyse(out, ["published", "model"], 20, 0, log=quiet)
     cool = res["groups"]["unseen molecules"]["chains"]["published"]["temperature_minus_truth_K"]["value"]
     true_t = res["groups"]["unseen molecules"]["true_temperature_K"]["value"]
@@ -294,18 +374,29 @@ def main():
     import torch
     device = "cuda" if torch.cuda.is_available() else "cpu"
     roll, info = published_roller(args.model, device)
+    with open(args.model, "rb") as f:
+        info["sha256"] = hashlib.sha256(f.read()).hexdigest()
     print("model:", info, flush=True)
     out, summary = run(z, cells, roll)
-    ok4 = all(np.array_equal(out[f"{c}_d{x}"], z[f"{c}_d{x}"], equal_nan=True) for c in COPIED for x in "qp" if f"{c}_dq" in z)
-    print(f"check 4, the chains copied from R04's file are unchanged: {'PASS' if ok4 else 'FAIL'}")
+    # saved by rename, so that a reader never sees a half-written file
+    tmp = os.path.join(args.out_dir, "trajectories.tmp.npz")
+    final = os.path.join(args.out_dir, "trajectories.npz")
+    np.savez_compressed(tmp, **out)
+    os.replace(tmp, final)
+    # check 4: the saved file, read back, against R04's file read again from disk
+    ok4 = True
+    with np.load(final, allow_pickle=False) as new, np.load(args.traj, allow_pickle=False) as old:
+        for k in ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in COPIED for x in "qp"]:
+            if k in old.files:
+                a, b = new[k], old[k]
+                same = a.shape == b.shape and (np.array_equal(a, b, equal_nan=True) if a.dtype.kind == "f" else np.array_equal(a, b))
+                ok4 = ok4 and bool(same)
+        ok4 = ok4 and np.array_equal(new["published_dq"], out["published_dq"], equal_nan=True)
+    print(f"check 4, the saved file read back holds R04's truth and chains unchanged: {'PASS' if ok4 else 'FAIL'}")
     summary["checks"].update({"built_in_test": bool(passed), "masses_largest_difference_amu": worst, "masses_agree": ok3,
                               "copied_chains_unchanged": bool(ok4)})
     summary["model"] = info
     summary["source"] = os.path.abspath(args.traj)
-    # saved by rename, so that a reader never sees a half-written file
-    tmp = os.path.join(args.out_dir, "trajectories.tmp.npz")
-    np.savez_compressed(tmp, **out)
-    os.replace(tmp, os.path.join(args.out_dir, "trajectories.npz"))
     with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
         json.dump(summary, f)
     for gname, tab in summary["distance_from_true_position_A"]["published"].items():
@@ -315,8 +406,10 @@ def main():
                 print(f"{gname}, {cname}: distance from the true position at step 1 and at the last step: published "
                       f"{tab[cname][1]:.4f} A, {tab[cname][-1]:.3f} A" + (f"; our model {ours[cname][1]:.4f} A, {ours[cname][-1]:.3f} A" if ours.get(cname) else ""))
     good = passed and ok3 and ok4 and summary["checks"]["one_step_mistake_is_small"] and summary["checks"]["same_state_twice_agrees"]
-    print("wrote", os.path.join(args.out_dir, "trajectories.npz"), "| all checks passed" if good else "| A CHECK FAILED")
-    sys.exit(2 if summary["stopped_at_step"] else (0 if good else 1))
+    n_stopped = len(summary["stopped_at_step"])
+    verdict = f"| {n_stopped} START(S) NOT FOLLOWED TO THE END" if n_stopped else ("| all checks passed" if good else "| A CHECK FAILED")
+    print("wrote", final, verdict)
+    sys.exit(2 if n_stopped else (0 if good else 1))
 
 
 if __name__ == "__main__":

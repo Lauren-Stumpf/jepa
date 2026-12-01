@@ -26,6 +26,6 @@ for i in 0 1 2 3; do
   echo "$(date '+%F %T') started ${NAMES[$i]} on graphics card ${CARDS[$i]}, output ${OUTS[$i]}"
 done
 for i in 0 1 2 3; do
-  wait "${PIDS[$i]}"; echo "$(date '+%F %T') ${NAMES[$i]}: exit code $?"
+  wait "${PIDS[$i]}"; rc=$?; echo "$(date '+%F %T') ${NAMES[$i]}: exit code $rc"
 done
 echo "$(date '+%F %T') done"
