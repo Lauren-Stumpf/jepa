@@ -19,6 +19,10 @@ Check: the truth keeps its total energy (for every start, the largest change fro
 below 0.5 K in these units).
 Chains saved with several copies per start are read at their first copy.
 
+Several saved files can be given at once (--traj a.npz b.npz --out_dir A B): the worker processes, which take minutes
+to start, are then started once and each file gets its own result in its own folder. The exit code is 1 if the
+truth's energy check fails for any of the files.
+
   python eval/energy_saved_organic.py --traj results/eval/r04/trajectories.npz --out_dir results/eval/r08 \
       --worker_gpus 0,1,2,3,4,5,6,7
 """
@@ -129,7 +133,7 @@ def run(z, cells, exact, chains, n_boot=1000, seed=0, log=print):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--traj", required=True)
+    ap.add_argument("--traj", required=True, nargs="+", help="one saved file, or several that share one pool of workers")
     ap.add_argument("--train_xyz", default="data/organic8/train.xyz")
     ap.add_argument("--test_xyz", default="data/organic8/test.xyz")
     ap.add_argument("--chains", default="model,random,flip,one")
@@ -138,28 +142,37 @@ def main():
     ap.add_argument("--workers_per_gpu", type=int, default=3)
     ap.add_argument("--n_boot", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out_dir", required=True)
+    ap.add_argument("--out_dir", required=True, nargs="+", help="one folder per saved file, in the same order")
     args = ap.parse_args()
+    assert len(args.traj) == len(args.out_dir), "one output folder for every saved file"
+    assert len({os.path.abspath(o) for o in args.out_dir}) == len(args.out_dir), "two saved files share an output folder"
     from eval.rollout_error_organic import Exact
-    os.makedirs(args.out_dir, exist_ok=True)
-    with np.load(args.traj, allow_pickle=False) as f:
-        chains = [c for c in args.chains.split(",") if f"{c}_dq" in f.files]
-        keys = ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in chains for x in "qp"]
-        z = {k: f[k] for k in keys}
-    cells = read_cells(z, args.train_xyz, args.test_xyz)
-    print(f"boxes read for {len(cells)} starts", flush=True)
+    # every file is read before the workers are started, so that a missing file or chain is noticed at once
+    jobs = []
+    for traj, out_dir in zip(args.traj, args.out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+        with np.load(traj, allow_pickle=False) as f:
+            chains = [c for c in args.chains.split(",") if f"{c}_dq" in f.files]
+            keys = ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in chains for x in "qp"]
+            z = {k: f[k] for k in keys}
+        cells = read_cells(z, args.train_xyz, args.test_xyz)
+        print(f"{traj}: boxes read for {len(cells)} starts, chains {chains}", flush=True)
+        jobs.append((traj, out_dir, z, cells, chains))
     gpus = [int(g) for g in args.worker_gpus.split(",")] if args.worker_gpus else [None]
-    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir)
+    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir[0])      # the workers' own logs go to the first folder
+    kept = True
     try:
-        out = run(z, cells, exact, chains, args.n_boot, args.seed)
+        for traj, out_dir, z, cells, chains in jobs:
+            out = run(z, cells, exact, chains, args.n_boot, args.seed)
+            out["source"] = traj
+            path = os.path.join(out_dir, "energy_organic.json")
+            with open(path, "w") as f:
+                json.dump(out, f, allow_nan=False)
+            print("wrote", path, flush=True)
+            kept = kept and out["checks"]["truth_keeps_its_total_energy"]
     finally:
         exact.close()
-    out["source"] = args.traj
-    path = os.path.join(args.out_dir, "energy_organic.json")
-    with open(path, "w") as f:
-        json.dump(out, f, allow_nan=False)
-    print("wrote", path)
-    sys.exit(0 if out["checks"]["truth_keeps_its_total_energy"] else 1)
+    sys.exit(0 if kept else 1)
 
 
 if __name__ == "__main__":

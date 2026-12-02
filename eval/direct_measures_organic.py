@@ -30,9 +30,16 @@ E. Start temperature against temperature at 5 ps for the rollouts that neither r
 
 Units: energies per atom are divided by 1.5 kB and given in kelvin, as everywhere in this series.
 
+A second use (R11): --bonds_of reads any file in R04's layout (the exact trajectory and chains stored as differences
+from it) and gives, for the exact trajectory and for each chain named in --chains, the longest any bond gets in each
+rollout against its length at the start, and which rollouts reach 1.5 and 2 times. Bonds are looked at only at the
+times the file holds (for a 64 fs model: 3 times after the start).
+
   python eval/direct_measures_organic.py --selftest
   python eval/direct_measures_organic.py --r04 results/eval/r04/trajectories.npz --r09 results/eval/r09/rollout.npz \
       --out results/eval/r09/direct_organic.json
+  python eval/direct_measures_organic.py --bonds_of results/eval/r11/64fs/trajectories.npz --chains published,model \
+      --out results/eval/r11/64fs/bonds.json
 """
 
 import argparse
@@ -146,6 +153,43 @@ def longest_bond(q, numbers):
     r = d / d[0]
     t, b = np.unravel_index(int(np.argmax(r)), r.shape)
     return float(r[t, b]), int(t), int(i[b]), int(j[b]), float(d[0, b]), float(d[t, b])
+
+
+def bonds_in_chains(z, chains):
+    """z: a file in R04's layout. For "truth" and every chain: per start, the longest any bond gets over the times of
+    the file, against its length at the start (bonds are found in the first time of the exact trajectory, where every
+    chain starts). A rollout with a value that is not a number gets NaN and is counted separately."""
+    numbers, split = z["numbers"], z["split"]
+    present = numbers > 0
+    S = numbers.shape[0]
+    xq = z["truth_q"]
+    out = {"times_looked_at_after_the_start": int(xq.shape[0] - 1), "time_between_them_fs": float(z["stride_fs"]), "chains": {}}
+    for c in ["truth"] + list(chains):
+        ratio = np.full(S, np.nan)
+        no_bond = []
+        for s in range(S):
+            n = int(present[s].sum())
+            q = xq[:, s, :n].astype(float)
+            if c != "truth":
+                d = z[f"{c}_dq"][:, s, :n].astype(float)
+                assert (d[0] == 0).all(), f"{c}: start {s} does not start on the exact trajectory"
+                q = q + d
+            if not np.isfinite(q).all():
+                continue
+            r = longest_bond(q, numbers[s, :n])
+            if r is None:
+                no_bond.append(s)
+            else:
+                ratio[s] = r[0]
+        groups = {}
+        for g in ("train", "test"):
+            i = np.flatnonzero(split == g)
+            got = i[np.isfinite(ratio[i])]
+            groups[g] = {"starts": int(len(i)), "starts_with_a_ratio": int(len(got)),
+                         "largest": float(ratio[got].max()) if len(got) else None, "median": float(np.median(ratio[got])) if len(got) else None,
+                         "starts_at_1.5_or_more": [int(v) for v in got[ratio[got] >= 1.5]], "starts_at_2_or_more": [int(v) for v in got[ratio[got] >= 2.0]]}
+        out["chains"][c] = {"groups": groups, "per_start": [float(v) for v in ratio], "starts_without_a_bond": no_bond}
+    return out
 
 
 def formula(numbers_row):
@@ -415,6 +459,29 @@ def selftest():
            len(hh) == len(snap_steps) and hh[0]["rest"]["rollouts"] == 2 and hh[0]["runaway"]["rollouts"] == 3
            and hh[-1]["runaway"]["hydrogens_expected_K"] > hh[-1]["runaway"]["heavier_expected_K"])
     json.dumps(out, allow_nan=True)
+
+    # bonds in the chains of a file in R04's layout: methane twice (starts 0, 1; "train") and C-O-H twice ("test"), 3 times
+    t = 1.09 / np.sqrt(3)
+    methane = np.array([[0, 0, 0], [t, t, t], [t, -t, -t], [-t, t, -t], [-t, -t, t]], float)
+    coh = np.array([[0, 0, 0], [1.43, 0, 0], [1.75, 0.9, 0]], float)
+    nb = np.zeros((4, 5), int)
+    nb[:2] = [6, 1, 1, 1, 1]
+    nb[2:, :3] = [6, 8, 1]
+    tq = np.full((3, 4, 5, 3), np.nan)
+    tq[:, :2] = methane
+    tq[:, 2:, :3] = coh
+    dq = np.where((nb > 0)[None, :, :, None], 0.0, np.nan) * np.ones((3, 1, 1, 3))
+    dq[2, 0, 1] = 1.2 * methane[1]                                                # start 0: one C-H bond at 2.2 times its length at the last time
+    dq[1, 3, 0, 0] = -0.8                                                         # start 3: the C-O bond at (1.43 + 0.8) / 1.43 = 1.56 times at the middle time
+    dq[2, 2] = np.nan                                                             # start 2: not a number at the last time
+    zb = {"numbers": nb, "split": np.array(["train", "train", "test", "test"]), "truth_q": tq, "stride_fs": np.array(64.0), "published_dq": dq}
+    bo = bonds_in_chains(zb, ["published"])
+    pg, tg = bo["chains"]["published"]["groups"], bo["chains"]["truth"]["groups"]
+    report("bonds in a chain: start 0 at 2.2 times, start 3 at 1.56 times, the start with a value that is not a number left out, the truth at 1.0",
+           pg["train"]["starts_at_2_or_more"] == [0] and abs(pg["train"]["largest"] - 2.2) < 1e-9 and pg["test"]["starts_at_1.5_or_more"] == [3]
+           and pg["test"]["starts_at_2_or_more"] == [] and abs(pg["test"]["largest"] - 2.23 / 1.43) < 1e-9 and pg["test"]["starts_with_a_ratio"] == 1
+           and tg["train"]["largest"] == 1.0 and tg["test"]["starts_with_a_ratio"] == 2 and bo["times_looked_at_after_the_start"] == 2)
+    json.dumps(bo, allow_nan=True)
     print("selftest:", "PASS" if ok else "FAIL")
     return ok
 
@@ -424,12 +491,31 @@ def main():
     ap.add_argument("--r04")
     ap.add_argument("--r09")
     ap.add_argument("--out")
+    ap.add_argument("--bonds_of", help="a file in R04's layout: only the longest bonds of its chains are computed")
+    ap.add_argument("--chains", default="published,model")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
         sys.exit(0 if selftest() else 1)
     assert not os.path.exists(args.out), f"{args.out} exists; nothing is overwritten"
+    if args.bonds_of:
+        with np.load(args.bonds_of, allow_pickle=True) as f:
+            chains = [c for c in args.chains.split(",") if f"{c}_dq" in f.files]
+            zb = {k: f[k] for k in ["numbers", "split", "truth_q", "stride_fs"] + [f"{c}_dq" for c in chains]}
+        S = zb["numbers"].shape[0]
+        for c in chains:
+            zb[f"{c}_dq"] = zb[f"{c}_dq"][:, :S]                                  # chains saved with several copies per start: the first copy
+        out = bonds_in_chains(zb, chains)
+        out["source"] = os.path.abspath(args.bonds_of)
+        with open(args.out, "w") as f:
+            json.dump(out, f, indent=1)
+        for c, v in out["chains"].items():
+            for g, w in v["groups"].items():
+                print(f"{c}, {g}: longest bond against its starting length, largest over {w['starts_with_a_ratio']} of {w['starts']} starts "
+                      f"{w['largest']}, starts at 1.5 times or more {w['starts_at_1.5_or_more']}, at 2 times or more {w['starts_at_2_or_more']}")
+        print("wrote", args.out)
+        return
     rng = np.random.default_rng(args.seed)
     with np.load(args.r04, allow_pickle=True) as f:
         z4 = {k: f[k] for k in ("numbers", "split", "molecule", "stride_fs", "truth_q", "truth_p")}

@@ -1,6 +1,8 @@
 # R11: the published FlashMD models at every step length, on our organic test
 
-Status: prepared, not yet run (2 Dec 2026). Lauren, 2 Dec 2026: "okay can we train different step sizes and also look at different published models". The code is reviewed by an independent agent before it runs. It could not be run on 2 Dec because the link to Lauren's computer was down.
+Status: prepared, not yet run (2 Dec 2026). Lauren, 2 Dec 2026: "okay can we train different step sizes and also look at different published models". It could not be run on 2 Dec because the link to Lauren's computer was down; she is asked for a written yes to the run with the costs below.
+
+Code review: a first independent review (2 Dec) found nothing blocking and four things to fix, all fixed: a rollout that returned a value that is not a number in the middle of several short steps kept being stepped; a failed check 1 was accepted for every step length instead of only for the long ones; one failing step length stopped all the later ones; the total-energy stage started its worker processes six times and recomputed our own model's energy. Its smaller suggestions are also in (the model files are fetched at one fixed version and each is compared with its expected sha256; the comparison with R10 can no longer pass without comparing anything; the longest bond of every rollout is now computed). A second review follows the fixes, as agreed.
 
 **Why this exists:** R10 put the published 8 fs model through our organic test with its corrections switched off. It left the true path, lost energy and changed the spin of the molecule, all more strongly than our own model. This card asks how those behaviours depend on the length of the step. The authors publish the same kind of model for six step lengths, so no training is needed.
 
@@ -33,24 +35,30 @@ The direct measures of R10, each on its own, at every compared time: distance fr
 
 For reference, the 8 fs model in R10 at 192 fs: hydrogens 0.61 Å (seen) and 0.47 Å (unseen) from the true position; total energy −212 K and −284 K per atom; spin changed by 51 and 52 degrees per ps; mistake after one step 0.017 and 0.015 Å for hydrogens.
 
-1. After 8 fs, eight steps of the 1 fs model leave hydrogens closer to the true position than one step of the 8 fs model (below 0.015 Å in both groups): 65%.
+1. After 8 fs, eight steps of the 1 fs model leave hydrogens closer to the true position than one step of the 8 fs model did in R10 (below 0.0169 Å on the seen molecules and below 0.0152 Å on the unseen ones): 65%.
 2. At 192 fs the 64 fs model's hydrogens are further from the true position than the 8 fs model's, in both groups: 70%.
 3. At 192 fs the 1 fs model's hydrogens are closer to the true position than the 8 fs model's, in both groups: 60%.
 4. All six models lose total energy: more than 10 K per atom below the start at 192 fs, in both groups: 55%.
 5. The 1 fs model loses less total energy by 192 fs than the 8 fs model, in both groups: 65%.
 6. All six keep the molecule as a whole at rest (below 0.001 Å per ps at 192 fs): 90%. They share the design that removes this motion inside the model.
 7. All six change the spin by more than the exact trajectory does (above 4.4 degrees per ps for the middle start at 192 fs): 80%.
-8. With the 32 fs or the 64 fs model at least one rollout has a bond at twice its starting length within 192 fs: 60%.
+8. With the 32 fs or the 64 fs model at least one rollout has a bond at twice its starting length at one of the compared times: 60%. (A long step is looked at only at its own steps: 6 times for 32 fs, 3 times for 64 fs. The longest bond of every rollout is written to bonds.json by eval/direct_measures_organic.py.)
 
 ## Checks of the code
 
-1. to 5. The checks of R10 (size of the first mistake, the same state stepped twice, masses, saved file read back, built-in tests), for every model. Check 1 can fail for a long step without a fault in the wiring; this is reported and does not stop the measures.
-6. Each model file's own step length, read from the file, equals the step length it is run with. Each file's sha256 is recorded.
-7. The 8 fs run uses the file R10 used (same sha256) and has to reproduce R10: distances from the true position within 0.01 Å at every step.
-8. Built-in tests of the new bookkeeping: which saved times are compared for each step length, that the truth is taken at those times, and that several model steps between two compared times are counted correctly.
-9. The exact trajectory keeps its total energy (as in R08 and R10: 0.43 K for the typical start, 3.7 K for the worst).
+1. to 5. The checks of R10 (size of the first mistake, the same state stepped twice, masses, saved file read back, built-in tests), for every model. Check 1 compares the state at the first compared time with how far the molecule moved by then (after 8 model steps for the 1 fs model, after one step of 64 fs for the 64 fs model). For a step longer than 8 fs it can fail without a fault in the wiring; this is reported and does not stop the measures. For 1, 4 and 8 fs a failure stops the run: there it would point at a fault, for example a wrong number of model steps between two compared times.
+6. Each model file's own step length, read from the file, equals the step length it is run with. Each file has to have the sha256 recorded in scripts/run_r11.sh (the authors' repository at its version of 27 May 2026).
+7. The 8 fs run uses the file R10 used (same sha256) and has to reproduce R10: all 150 distances from the true position (2 groups, 3 classes of atom, 25 times) within 0.01 Å.
+8. Built-in tests of the new bookkeeping: which saved times are compared for each step length, that the truth, its momenta and the copied chains are taken at those times, that several model steps between two compared times are counted correctly, and that no model step is taken on a state that is not a number.
+9. The exact trajectory keeps its total energy (as in R08 and R10: 0.43 K for the typical start, 3.7 K for the worst). In the files of the 16, 32 and 64 fs models this is looked at on fewer times.
+10. After the run: the number of bonds found by the analysis is compared across the six files. Bonds are found from the times each file holds, so a pair close to the limit could count in one file and not in another.
 
-**Cost:** five model files of 50 MB fetched to the cache on torrnode7. Rollouts on one graphics card of torrnode7, about 15 minutes. Total energy on torrnode15 with PET-MAD in worker processes, about 20 minutes.
+**What stops what.** A failed check of the bookkeeping, or an 8 fs result that does not reproduce R10, stops everything. A rollout in which a start returns a value that is not a number is reported and gets no measures and no energy; the other step lengths are still run.
+
+**Cost:**
+- Five model files of 50 MB each fetched to the cache on torrnode7.
+- Rollouts on one graphics card of torrnode7: about 15 minutes (R10's 24 steps for 126 starts took 63 seconds; the 1 fs model takes 8 times as many steps).
+- Total energy on torrnode15, all 8 cards, with PET-MAD in worker processes that are started once: 24,948 evaluations of PET-MAD against R10's 9,450. My estimate is 15 to 40 minutes. R10's measured time is in its log on the cluster, which I could not read while the link was down; I will check it before the run and say so if the estimate is wrong.
 
 ## Result
 

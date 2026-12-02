@@ -92,6 +92,7 @@ def thin(z, every):
     assert every >= 1 and all(k in z for k in ("numbers", "stride_fs", "truth_q", "truth_p"))
     T = z["truth_q"].shape[0]
     assert (T - 1) // every >= 1, "fewer than two compared times"
+    assert (T - 1) % every == 0, "the compared times would not end on the last saved time"
     out = {}
     for k in keep:
         if k not in z:
@@ -108,13 +109,17 @@ def thin(z, every):
 
 def record(step, state, q0, p0, n_frames, sub):
     """step(): one model step. state(): (positions, momenta) now. Returns the lists of positions and momenta at the
-    start and after sub, 2 sub, ... model steps (n_frames entries after the start). Stops after the first entry that
-    is not a number."""
+    start and after sub, 2 sub, ... model steps (n_frames entries after the start). The state is looked at after
+    every model step: as soon as it holds a value that is not a number, no further model step is taken, that state
+    is the last entry of the lists, and the lists end there."""
+    assert n_frames >= 1 and sub >= 1
     Q, P = [np.array(q0, float)], [np.array(p0, float)]
     for _ in range(n_frames):
         for _ in range(sub):
             step()
-        q, p = state()
+            q, p = state()
+            if not (np.isfinite(q).all() and np.isfinite(p).all()):
+                break                                   # no model step is taken on a state that is not a number
         Q.append(np.array(q, float))
         P.append(np.array(p, float))
         if not (np.isfinite(Q[-1]).all() and np.isfinite(P[-1]).all()):
@@ -442,6 +447,54 @@ def selftest():
     Qn, _ = record(one_more, lambda: (np.full((2, 3), np.nan if count["n"] >= 2 else 1.0), np.ones((2, 3))),
                    np.zeros((2, 3)), np.zeros((2, 3)), 5, 1)
     report("record stops after the first entry that is not a number", len(Qn) == 3 and count["n"] == 2)
+    count["n"] = 0
+    Qm, Pm = record(one_more, lambda: (np.full((2, 3), np.nan if count["n"] >= 13 else float(count["n"])), np.ones((2, 3))),
+                    np.zeros((2, 3)), np.zeros((2, 3)), 5, 8)
+    report("record with 8 model steps between entries: a state that is not a number at model step 13 ends the rollout there, "
+           "with no model step taken on it",
+           count["n"] == 13 and len(Qm) == 3 and len(Pm) == 3 and Qm[1][0, 0] == 8.0 and np.isnan(Qm[2]).all())
+
+    def refuses_thin(every_):
+        try:
+            thin(z, every_)
+        except AssertionError:
+            return True
+        return False
+    report("thin refuses a spacing that would not end on the last saved time (5 saved times, every 3rd)", refuses_thin(3) and not refuses_thin(4))
+    # a truth that changes in time and chains that carry their time: 9 saved times, every 4th kept
+    T9 = 9
+    tq9 = np.arange(T9, dtype=float)[:, None, None, None] * np.ones((1, S, nmax, 3))
+    z9 = {"numbers": numbers, "split": z["split"], "molecule": z["molecule"], "frame": z["frame"], "stride_fs": np.array(8.0),
+          "truth_q": tq9, "truth_p": 10.0 * tq9, "model_dq": 100.0 * tq9, "model_dp": 1000.0 * tq9,
+          "flip_dq": 7.0 * np.concatenate([tq9, tq9], axis=1), "flip_dp": 70.0 * np.concatenate([tq9, tq9], axis=1),
+          "signs": np.zeros((T9 - 1, 2 * S)), "half_dq": tq9}
+    z9t = thin(z9, 4)
+    at = lambda a_: a_[:, 0, 0, 0].tolist()                                      # noqa: E731
+    report("thin, time-coded arrays: the truth, its momenta and every copied chain are taken at saved times 0, 4 and 8; "
+           "arrays this script does not use are left out",
+           at(z9t["truth_q"]) == [0.0, 4.0, 8.0] and at(z9t["truth_p"]) == [0.0, 40.0, 80.0] and at(z9t["model_dq"]) == [0.0, 400.0, 800.0]
+           and at(z9t["model_dp"]) == [0.0, 4000.0, 8000.0] and at(z9t["flip_dq"]) == [0.0, 28.0, 56.0] and at(z9t["flip_dp"]) == [0.0, 280.0, 560.0]
+           and z9t["flip_dq"].shape[1] == 2 * S and float(z9t["stride_fs"]) == 32.0 and "signs" not in z9t and "half_dq" not in z9t)
+    # a truth whose positions and momenta change in time, and a stepper that returns that truth plus a known offset:
+    # the stored differences are the offsets only if each state is compared with the truth of the same time
+    xq_v = xq * 1.0
+    xp_v = xp * (1.0 + 0.25 * np.arange(T))[:, None, None, None]
+    z_v = dict(z, truth_q=xq_v, truth_p=xp_v)
+    for ev_ in (1, 2):
+        zt_v = thin(z_v, ev_)
+
+        def truth_plus(numbers_, q0, p0, cell, n_frames, zt_=zt_v):
+            n_ = len(numbers_)
+            s_ = [s__ for s__ in range(S) if np.array_equal(zt_["truth_q"][0, s__, :n_], q0) and (numbers[s__, :n_] == numbers_).all()]
+            assert len(s_) == 1
+            return ([np.array(q0, float)] + [zt_["truth_q"][k_, s_[0], :n_] + 0.02 for k_ in range(1, n_frames + 1)],
+                    [np.array(p0, float)] + [zt_["truth_p"][k_, s_[0], :n_] * 1.01 for k_ in range(1, n_frames + 1)])
+        out_v, _ = run(zt_v, cells, truth_plus, log=quiet)
+        tp = zt_v["truth_p"]
+        report(f"a truth that changes in time, compared at every {ev_} saved time(s): positions and momenta are stored against the truth of the same time",
+               np.allclose(out_v["published_dq"][1:][:, present], 0.02, atol=1e-6)
+               and np.allclose(out_v["published_dp"][1:][:, present], 0.01 * tp[1:][:, present], rtol=1e-4, atol=1e-7)
+               and not np.allclose(0.01 * tp[1][present], 0.01 * tp[2][present], rtol=1e-2))
 
     def stub_with(step_fs_, sub_):
         """straight flight for step_fs_ per model step, every momentum times 0.999 per model step; sub_ model steps per entry"""
