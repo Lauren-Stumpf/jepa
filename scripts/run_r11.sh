@@ -21,24 +21,30 @@
 # What stops what, rollout stage. A failed check of the bookkeeping (exit code 1 of the rollout program), a failed
 # check 1 for a step of 8 fs or less (exit code 3: there it would point at a fault), or an 8 fs result that does not
 # reproduce R10 (different distances, or a start that was not followed to the end: R10 had none) stops the stage at
-# once. For another step length, a rollout in which a start returned a value that is not a number (exit code 2) is
-# reported and gets no measures and no energy; the longest bonds of its other starts are still computed, the other
-# step lengths are still run, and the stage then ends with exit code 2. A failed check 1 for a step longer than 8 fs
-# is reported and accepted (a long step can make a large first mistake).
+# once. So does a failure of the measures program, or of the longest-bonds program for a step length in which every
+# start was followed. For a step length other than 8 fs, a rollout in which a start returned a value that is not a
+# number (exit code 2) is reported and gets no measures and no energy; the longest bonds of its other starts are still
+# computed, the other step lengths are still run, and the stage then ends with exit code 2. A failed check 1 for a
+# step longer than 8 fs is reported and accepted (a long step can make a large first mistake).
 # Nothing is overwritten or deleted: a step length whose folder exists in results/eval/r11 is refused by the rollout
 # stage; STEPS="16 32" (for example) runs only those step lengths.
 #
-# Energy stage. A step length that already has results/eval/r11/<step>fs/energy.json is left as it is; every other
-# eligible one is computed, so the stage can simply be run again after a failure. Each attempt has its own time stamp
-# in the names of its log (results/eval/r11/energy_<stamp>.log) and of its folders (<step>fs/energy_workers_<stamp>).
-# Exit codes of the energy stage:
+# Energy stage. A step length that already has results/eval/r11/<step>fs/energy.json is left as it is. A finished
+# result that an earlier attempt left in its own folder without copying it (the attempt was stopped before its end, or
+# the copy failed) is taken and not computed again. Every other eligible step length is computed, so the stage can
+# simply be run again after a failure. Each attempt has its own time stamp in the names of its log
+# (results/eval/r11/energy_<stamp>.log) and of its folders (<step>fs/energy_workers_<stamp>). Do not run two energy
+# stages at the same time (the fixed tmux session name above prevents it).
+# Exit codes of the energy stage (0 and 5 describe every step length of STEPS that has a result at the end):
 #   0  every result that was to be computed is written, and the exact trajectory keeps its total energy within the
 #      limit in every file (a step length with a start that was not followed to the end is named and gets no energy)
 #   5  every result written, and the exact trajectory's own energy check is above its limit of 0.5 K per atom in at
 #      least one file. THIS IS THE EXPECTED ENDING ON THE REAL DATA: the same exact trajectory gave 3.7 K for its
 #      worst start in R08 and R10 (0.4 K for the typical start). It is not a failure of this run.
-#   4  at least one result is missing (see the log named on the line "NO RESULT WAS WRITTEN")
+#   4  at least one result is missing or could not be copied (see the lines "NO RESULT" and "could not be copied")
 #   1  nothing was computed: a missing file, or a rollout with a failed check of the bookkeeping
+#   any other code: the energy program or the short program that prints the check ended in a way not foreseen here;
+#      read the attempt's log
 # Every line "exit code N" printed here is the exit code of the command named on that line.
 STAGE="${1:-}"
 OUT=results/eval/r11
@@ -61,7 +67,9 @@ done
 for S in $STEPS; do
   [ -n "${SHA[$S]:-}" ] || { echo "no published model with a step of '$S' fs is known to this script (1, 4, 8, 16, 32, 64)"; exit 1; }
 done
-echo "== $(date '+%F %T') run_r11.sh ${STAGE:-(no stage)}, step lengths: $STEPS, code version $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+CODE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
+echo "== $(date '+%F %T') run_r11.sh ${STAGE:-(no stage)}, step lengths: $STEPS, code version $CODE"
 
 # the one model file for a step length: it has to exist and to have the expected sha256. The cache may hold it under
 # several snapshot folders that point at one stored file; those count as one.
@@ -90,6 +98,9 @@ longest_bonds() {
   echo "$(date '+%F %T') ${1} fs longest bonds: exit code $rc"
   return $rc
 }
+
+# a result file is copied under a temporary name and then renamed, so an energy.json that exists is complete
+put_result() { cp "$1" "$2.tmp" && mv "$2.tmp" "$2"; }
 
 if [ "$STAGE" = "download" ]; then
   [ -d "$HF_HOME" ] || { echo "the cache $HF_HOME is not on this node"; exit 1; }
@@ -208,6 +219,15 @@ elif [ "$STAGE" = "energy" ]; then
     if [ -e "$O/energy.json" ]; then
       echo "${S} fs: $O/energy.json exists: left as it is, not computed again"; continue
     fi
+    # a finished result of an earlier attempt that was not copied: it is complete (the program renames it into place),
+    # so it is taken and not computed again. The newest one, if there are several.
+    PREV="$(ls "$O"/energy_workers_*/energy_organic.json 2>/dev/null | sort | tail -n 1)"
+    if [ -n "$PREV" ]; then
+      if put_result "$PREV" "$O/energy.json"; then
+        echo "${S} fs: the finished result of an earlier attempt, $PREV, is taken as $O/energy.json: not computed again"; continue
+      fi
+      echo "${S} fs: $PREV could not be copied to $O/energy.json; nothing is computed"; exit 4
+    fi
     # only for a rollout in which every start was followed to the end and every check of the bookkeeping passed
     # (check 1, the size of the first mistake, is allowed to fail for a step longer than 8 fs only: see the rollout stage)
     "$FLASH_PY" - "$O/summary.json" "$S" <<'EOF'
@@ -229,34 +249,40 @@ EOF
     DIRS+=("$O/energy_workers_$STAMP")
     TODO="$TODO $S"
   done
-  if [ "${#TRAJ[@]}" -eq 0 ]; then
-    echo "nothing to compute: every step length in STEPS already has its result or has a start that was not followed to the end"; exit 0
-  fi
-  echo "total energy for the step lengths:$TODO (log: $LOG)"
-  source env_train.sh >/dev/null 2>&1
-  export OMP_NUM_THREADS=2
-  # our own model's energy is not computed again: its states are the same in every file and its energy is in results/eval/r10/energy.json
-  CUDA_VISIBLE_DEVICES="" python eval/energy_saved_organic.py --traj "${TRAJ[@]}" --chains published \
-      --out_dir "${DIRS[@]}" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3 > "$LOG" 2>&1
-  rc=$?
-  # exit code 1 of the program: every result written, the exact trajectory's own energy check above its limit in at least one file
-  # exit code 3 of the program: at least one file has no result. The lines below say which.
-  echo "$(date '+%F %T') total energy: exit code $rc"
   MISSING=0
-  DONE=()
-  for S in $TODO; do
-    O="$OUT/${S}fs"
-    if [ -e "$O/energy_workers_$STAMP/energy_organic.json" ]; then
-      # copied under a temporary name and then renamed, so an energy.json that exists is complete
-      cp "$O/energy_workers_$STAMP/energy_organic.json" "$O/energy.json.tmp" && mv "$O/energy.json.tmp" "$O/energy.json" \
-        && echo "${S} fs: result written to $O/energy.json" && DONE+=("$O/energy.json")
-    else
-      echo "${S} fs: NO RESULT WAS WRITTEN (see $LOG); running this stage again computes it"; MISSING=1
-    fi
+  rc=0
+  if [ "${#TRAJ[@]}" -eq 0 ]; then
+    echo "nothing to compute: every step length in STEPS already has its result or has a start that was not followed to the end"
+  else
+    echo "total energy for the step lengths:$TODO (log: $LOG)"
+    source env_train.sh >/dev/null 2>&1
+    export OMP_NUM_THREADS=2
+    # our own model's energy is not computed again: its states are the same in every file and its energy is in results/eval/r10/energy.json
+    CUDA_VISIBLE_DEVICES="" python eval/energy_saved_organic.py --traj "${TRAJ[@]}" --chains published \
+        --out_dir "${DIRS[@]}" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3 >> "$LOG" 2>&1
+    rc=$?
+    # exit code 1 of the program: every result written, the exact trajectory's own energy check above its limit in at least one file
+    # exit code 3 of the program: at least one file has no result. The lines below say which.
+    echo "$(date '+%F %T') total energy: exit code $rc"
+    for S in $TODO; do
+      O="$OUT/${S}fs"
+      if [ ! -e "$O/energy_workers_$STAMP/energy_organic.json" ]; then
+        echo "${S} fs: NO RESULT WAS WRITTEN (see $LOG); running this stage again computes it"; MISSING=1
+      elif put_result "$O/energy_workers_$STAMP/energy_organic.json" "$O/energy.json"; then
+        echo "${S} fs: result written to $O/energy.json"
+      else
+        echo "${S} fs: the result is in $O/energy_workers_$STAMP/energy_organic.json but could not be copied to $O/energy.json; running this stage again takes it from there"; MISSING=1
+      fi
+    done
+  fi
+  # the exact trajectory's own check, for every step length of STEPS that has a result now
+  HAVE=()
+  for S in $STEPS; do
+    [ -e "$OUT/${S}fs/energy.json" ] && HAVE+=("$OUT/${S}fs/energy.json")
   done
   ABOVE=0
-  if [ "${#DONE[@]}" -gt 0 ]; then
-    python - "${DONE[@]}" <<'EOF'
+  if [ "${#HAVE[@]}" -gt 0 ]; then
+    "$FLASH_PY" - "${HAVE[@]}" <<'EOF'
 import json
 import sys
 above = 0

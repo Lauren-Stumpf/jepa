@@ -41,8 +41,10 @@ D. Runaways: how many, how they are spread over molecules (each molecule has 3 s
 E. Start temperature against temperature at 5 ps for the set "neither" (temperatures averaged over the first 192 fs
    and over the last 0.5 ps, to reduce the noise of a single instant). Given twice: with the travel of the whole
    molecule in the temperature (as in R09's own numbers), and with the travel removed (the motion inside the
-   molecule only). The travel is taken from the saved speed of the whole molecule, which is the change of that speed
-   since the start; the starts are at rest (see A, truth), so the two are the same.
+   molecule only). "Travel removed" here is (energy of motion inside the molecule) / (1.5 kB N) for N atoms: the
+   "temperature of all atoms" of A, not its T, which is larger by 1 / (1 - 1/N). Start and end are treated alike.
+   The travel is taken from the saved speed of the whole molecule, which is the change of that speed since the
+   start; the starts are at rest, so the two are the same (the program stops if a start of R04 is not at rest).
 
 Units: energies per atom are divided by 1.5 kB and given in kelvin, as everywhere in this series.
 
@@ -65,6 +67,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -76,6 +79,7 @@ from breakdown_water import FS, KB  # noqa: E402
 
 RUNAWAY_K = 500.0            # a rollout "runs away" if its total energy ends more than this far above its start (K per atom)
 FAST = 2.0                   # "very fast": faster than this many times the typical hydrogen speed of the molecule
+AT_REST = 1e-3               # A per ps: a start of the exact trajectories counts as at rest below this speed of the whole molecule
 SYMBOL = {1: "H", 6: "C", 7: "N", 8: "O"}
 
 
@@ -175,13 +179,24 @@ def clean(o):
     """The same structure with every number that does not exist (NaN, infinite) replaced by None, for strict JSON."""
     if isinstance(o, dict):
         return {k: clean(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [clean(v) for v in o]
+    if isinstance(o, (list, tuple, np.ndarray)):
+        return [clean(v) for v in (o.tolist() if isinstance(o, np.ndarray) else o)]
+    if isinstance(o, (bool, np.bool_)):
+        return bool(o)
     if isinstance(o, (float, np.floating)):
         return float(o) if math.isfinite(o) else None
     if isinstance(o, np.integer):
         return int(o)
+    if isinstance(o, np.str_):
+        return str(o)
     return o
+
+
+def write_json(out, path):
+    """Strict JSON under a temporary name, then renamed: a file that exists under its final name is complete."""
+    with open(path + ".tmp", "w") as f:
+        json.dump(clean(out), f, indent=1, allow_nan=False)
+    os.replace(path + ".tmp", path)
 
 
 def read_bond_file(path, chains):
@@ -263,7 +278,8 @@ def truth_part(z4):
     fh, fx, fa = expected_factors(numbers)
     tb = ta / fa                                                                         # temperature of the motion that is left
     nh, nx = (numbers == 1).sum(1), (numbers > 1).sum(1)
-    out = {"whole_molecule_speed_A_per_ps": {"median": float(np.median(speed)), "largest": float(speed.max())}, "groups": {}}
+    out = {"whole_molecule_speed_A_per_ps": {"median": float(np.median(speed)), "largest": float(speed.max()),
+                                             "largest_at_the_start": float(speed[0].max())}, "groups": {}}
     for g in ("train", "test"):
         i = np.flatnonzero((split == g) & (nh > 0) & (nx > 0))
         gap, exp = th[i] - tx[i], tb[i] * (fh[i] - fx[i])
@@ -310,6 +326,11 @@ def rollout_part(z9, truth_ratio, rng):
     # the part of the energy of motion that is the travel of the whole molecule: 0.5 M v^2, v from A per ps to the file's units
     K_travel = 0.5 * masses_of(numbers).sum(1)[None] * (z9["state_speed_A_per_ps"][:done + 1] / (FS * 1000.0)) ** 2
     dE, T, T_inner = (E - E[0]) / unit, K / unit, (K - K_travel) / unit
+    n0 = int(round(192.0 / stride))                                                      # steps in the first 192 fs
+    n1 = int(round(500.0 / stride))                                                      # steps in the last 0.5 ps
+    assert alive[0].all(), "a rollout is not followed even at its start"
+    assert done >= max(n0, n1), "the rollouts are shorter than the 0.5 ps over which the end temperature is averaged"
+    assert len(z9["snap_steps"]) and int(z9["snap_steps"][0]) <= done, "the file holds no saved state"
     last = np.array([np.flatnonzero(alive[:, s])[-1] for s in range(S)])                 # the last followed step of every rollout
     fin = dE[last, np.arange(S)]
     assert np.isfinite(fin).all(), "a rollout has no energy at its last followed step"
@@ -402,9 +423,6 @@ def rollout_part(z9, truth_ratio, rng):
                        "first_mistake_hydrogens_median_A": {"runaway": med(mp0, run), "not_runaway": med(mp0, ~run)}}
 
     # E: start temperature against temperature at the end, for the set "neither" (followed to the end, so every value exists)
-    n0 = int(round(192.0 / stride))
-    n1 = int(round(500.0 / stride))
-
     def start_against_end(Tm):
         t0, te = Tm[:n0 + 1].mean(0), Tm[done - n1:done + 1].mean(0)
         bands = []
@@ -492,9 +510,11 @@ def selftest():
            by_molecule(np.array([1.0, 3.0, 10.0]), np.array(["a", "a", "b"])) == (6.0, 4.0, 2))
 
     report("pooled: the atom-weighted mean of 100 K (1 atom) and 300 K (3 atoms) is 250 K", pooled(np.array([100.0, 300.0]), np.array([1, 3])) == 250.0)
-    c = clean({"a": float("nan"), "b": [1.0, np.float64("inf"), np.int64(3)], "c": (2.5, None), "d": "x"})
-    report("clean: a number that does not exist becomes null, the rest is kept",
-           c == {"a": None, "b": [1.0, None, 3], "c": [2.5, None], "d": "x"} and json.dumps(c, allow_nan=False) is not None)
+    c = clean({"a": float("nan"), "b": [1.0, np.float64("inf"), np.int64(3)], "c": (2.5, None), "d": "x", "e": np.bool_(True),
+               "f": np.array([1.5, np.nan]), "g": np.str_("y")})
+    report("clean: a number that does not exist becomes null, numpy values become plain ones, the rest is kept",
+           c == {"a": None, "b": [1.0, None, 3], "c": [2.5, None], "d": "x", "e": True, "f": [1.5, None], "g": "y"}
+           and json.dumps(c, allow_nan=False) is not None)
 
     # the exact trajectories (R04's layout). The momentum of 1 amu moving at 1 A per ps, in the file's units, is worked
     # out here from the energy of motion in SI units, not from the constant FS the script uses.
@@ -509,12 +529,14 @@ def selftest():
     tq[:, :, :5] = methane
     tq[2, 1, 1] = 1.6 * methane[1]                                                # start 1: one C-H bond at 1.6 times its length at the third time
     tp[:, :, :5] = 0.0
-    tp[:, 0, :5, 0] = m5 * 2.0 * p_unit                                           # start 0: the whole molecule moves at 2 A per ps
+    tp[1:, 0, :5, 0] = m5 * 2.0 * p_unit                                          # start 0: the whole molecule moves at 2 A per ps from the second time on
     z4 = {"numbers": nq, "split": np.array(["train", "test"]), "molecule": np.array(["a", "b"]), "stride_fs": np.array(8.0), "truth_q": tq, "truth_p": tp}
     with np.errstate(invalid="ignore"):                                           # start 1 has no motion at all: its temperatures are 0 / 0
         tr = truth_part(z4)
-    report(f"exact trajectories: a molecule moving at 2 A per ps is reported at 2 A per ps (got {tr['whole_molecule_speed_A_per_ps']['largest']:.4f})",
-           abs(tr["whole_molecule_speed_A_per_ps"]["largest"] - 2.0) < 1e-4 and tr["whole_molecule_speed_A_per_ps"]["median"] < 1.01)
+    sp4 = tr["whole_molecule_speed_A_per_ps"]
+    report(f"exact trajectories: a molecule moving at 2 A per ps is reported at 2 A per ps (got {sp4['largest']:.4f}); every time is looked at "
+           "(at the start it is at rest); the median over the 8 values (three of them 2) is 0",
+           abs(sp4["largest"] - 2.0) < 1e-4 and sp4["largest_at_the_start"] == 0.0 and sp4["median"] == 0.0)
     lb = tr["longest_bond_ratio_in_192_fs"]
     report("exact trajectories: the stretched bond is found (1.6 times, a C-H bond of start 1, at 16 fs) and the other start reads 1.0",
            abs(lb["largest"] - 1.6) < 1e-9 and len(lb["above_1.45"]) == 1 and lb["above_1.45"][0]["start"] == 1 and lb["above_1.45"][0]["at_fs"] == 16.0
@@ -561,6 +583,7 @@ def selftest():
     T0 = np.array([200.0, 800.0, 1400.0, 300.0, 900.0, 1300.0, 500.0, 650.0, 700.0])
     kin = np.tile(T0 * unit, (steps + 1, 1))
     kin[:, 1] *= 1 - 0.5 * k_ / steps
+    kin[:, 6] *= 1 + 0.4 * k_ / steps                                             # start 6: its motion grows from 500 K to 580 K by step 40
     pot = np.zeros((steps + 1, S))
     pot[:, 3:6] = (k_ / steps)[:, None] * (700.0 * unit[3:6])[None]
     pot[:, 6] = k_ / 40.0 * 900.0 * unit[6]
@@ -573,6 +596,8 @@ def selftest():
         pot[at + 1:, s_] = np.nan
     speed = np.zeros((steps + 1, S))
     speed[:, 7] = 5.0 * k_ / steps
+    speed[:, 0] = 1.0 * k_ / steps                                                # starts 0 and 8 travel too, more slowly (1 and 3 A per ps at the end)
+    speed[:, 8] = 3.0 * k_ / steps
     snap_steps = np.arange(0, steps + 1, 10)
     mm9 = masses_of(num)
     uh = lambda temp: np.sqrt(3 * KB * temp / MASS[1])                             # noqa: E731  speed of a hydrogen whose m v^2 / (3 kB) is temp
@@ -587,6 +612,7 @@ def selftest():
     snap_p = np.tile(one, (len(snap_steps), 1, 1, 1))
     snap_p[-1, 4, 3, 0] *= 10.0                                                   # start 4, last saved state: one hydrogen ten times faster,
     snap_p[-1, 4, 2, 0] = -9.0 * MASS[1] * uh(600.0)                              # the oxygen takes the opposite momentum (the molecule stays at rest)
+    snap_p[7, [0, 1, 7, 8]] *= 2.0                                                # the saved state at 560 fs: the four "neither" rollouts move twice as fast
     snap_p[:, num == 0] = np.nan
     snap_p[3:, 2] = np.nan
     snap_p[4:, 6] = np.nan
@@ -613,10 +639,12 @@ def selftest():
            and abs(g["test"]["start_temperature_median_K"]["runaway"] - 900.0) < 1e-6 and abs(g["train"]["start_temperature_median_K"]["not_runaway"] - 700.0) < 1e-6
            and abs(out["runaways"]["first_100_K_above_start_ps"]["earliest"] - 0.04) < 1e-9 and abs(out["runaways"]["first_100_K_above_start_ps"]["median"] - 0.12) < 1e-9)
     st = {v["start"]: v for v in out["stopped_rollouts"]}
-    report("the stopped rollouts: start 2 at 240 fs with no energy change, start 6 at 320 fs after gaining 900 K, each with its start temperature",
+    report("the stopped rollouts: start 2 at 240 fs with no energy change, start 6 at 320 fs after gaining 980 K (900 K given to it and 80 K of motion), "
+           "each with its start temperature and its energy of motion at the start and at the last followed step",
            sorted(st) == [2, 6] and st[2]["stopped_at_fs"] == 240.0 and abs(st[2]["energy_change_at_last_followed_step_K"]) < 1e-6 and not st[2]["also_a_runaway"]
-           and st[6]["stopped_at_fs"] == 320.0 and abs(st[6]["energy_change_at_last_followed_step_K"] - 900.0) < 1e-6 and st[6]["also_a_runaway"]
-           and abs(st[2]["start_temperature_K"] - 1400.0) < 1e-6 and len(st[6]["longest_bond_ratio_last_5_followed_steps"]) == 5)
+           and st[6]["stopped_at_fs"] == 320.0 and abs(st[6]["energy_change_at_last_followed_step_K"] - 980.0) < 1e-6 and st[6]["also_a_runaway"]
+           and abs(st[2]["start_temperature_K"] - 1400.0) < 1e-6 and len(st[6]["longest_bond_ratio_last_5_followed_steps"]) == 5
+           and abs(st[6]["motion_energy_start_eV"] - 500.0 * unit[6]) < 1e-12 and abs(st[6]["motion_energy_at_last_followed_step_eV"] - 580.0 * unit[6]) < 1e-12)
     hh = out["hydrogens_and_heavier"]
     # runaways while start 6 is followed (saved states at 0 to 240 fs): 3 x C2H6O (6 hydrogens at 600 K, 3 heavier at 900 K) and 1 methane
     # (4 hydrogens at 300 K, 1 carbon at 0 K): pooled over atoms (18 x 600 + 4 x 300) / 22 = 545.45 K and (9 x 900 + 0) / 10 = 810 K
@@ -626,6 +654,15 @@ def selftest():
            and abs(hh[4]["runaway"]["hydrogens_K"] - 600.0) < 1e-6 and abs(hh[4]["runaway"]["heavier_K"] - 900.0) < 1e-6
            and abs(hh[9]["neither"]["hydrogens_K"] - 300.0) < 1e-6 and abs(hh[9]["neither"]["heavier_K"]) < 1e-9
            and hh[9]["runaway"]["hydrogens_expected_K"] > hh[9]["runaway"]["heavier_expected_K"] and hh[10]["t_ps"] == 0.8)
+    # methane with its hydrogens at 300 K and its carbon still: all atoms read 4 x 300 / 5 = 240 K, the motion that is left is at
+    # 240 / (1 - 1/5) = 300 K, so the expected values are 300 K x (1 - m/M) for a hydrogen and for the carbon
+    M5 = MASS[6] + 4 * MASS[1]
+    report("each row is taken from its own saved state (at 560 fs the four move twice as fast: 1,200 K), and the expected values are "
+           "300 K x (1 - m/M): 281 K for the hydrogens and 75 K for the carbon",
+           abs(hh[7]["neither"]["hydrogens_K"] - 1200.0) < 1e-6 and abs(hh[6]["neither"]["hydrogens_K"] - 300.0) < 1e-6 and abs(hh[8]["neither"]["hydrogens_K"] - 300.0) < 1e-6
+           and abs(hh[9]["neither"]["hydrogens_expected_K"] - 300.0 * (1 - MASS[1] / M5)) < 1e-6
+           and abs(hh[9]["neither"]["heavier_expected_K"] - 300.0 * (1 - MASS[6] / M5)) < 1e-6
+           and abs(hh[7]["neither"]["hydrogens_expected_K"] - 1200.0 * (1 - MASS[1] / M5)) < 1e-6)
     fw = out["fast_hydrogens"]["windows"]
     ref6 = out["fast_hydrogens"]["expected_in_100_by_number_of_hydrogens"]["6"]
     # 11 saved states: windows of 5 and 6 (the last saved state joins the last window). The one fast hydrogen sits in the last saved state.
@@ -641,17 +678,31 @@ def selftest():
     se = out["start_against_end_temperature"]
     wt = {b_["start_from_K"]: b_ for b_ in se["with_the_travel_of_the_molecule"]["bands"]}
     nt_ = {b_["start_from_K"]: b_ for b_ in se["travel_removed"]["bands"]}
-    # start 1 cools in a straight line from 800 K to 400 K over 100 steps: its first 192 fs (steps 0 to 24) average 800 x (1 - 0.5 x 12/100) = 752 K,
-    # its last 0.5 ps (steps 38 to 100) average 800 x (1 - 0.5 x 69/100) = 524 K. Start 7 reads 650 K throughout with its travel; the travel is worth
-    # 0.5 M v^2 / (1.5 kB N), worked out here in SI units, averaged over the same steps.
+    # The four "neither" rollouts are starts 0, 1, 7 and 8. With the travel in the temperature they read, averaged over the first 192 fs
+    # (steps 0 to 24) and over the last 0.5 ps (steps 38 to 100):
+    #   start 0: 200 K and 200 K;  start 1 (cools in a straight line from 800 K to 400 K): 800 x (1 - 0.5 x 12/100) = 752 K and
+    #   800 x (1 - 0.5 x 69/100) = 524 K;  start 7: 650 K and 650 K;  start 8: 700 K and 700 K.
+    # The travel of a methane at 5 A per ps x step/100 is worth 0.5 M v^2 / (1.5 kB N), worked out here in SI units; starts 0, 7 and 8
+    # travel at 1, 5 and 3 A per ps at the end, so their travel is 1/25, 1 and 9/25 of that.
     travel_K = (0.5 * m5.sum() * AMU * (5.0 * k_ / steps * 100.0) ** 2 / EV / (1.5 * KB * 5))
-    report(f"start against end temperature, 4 rollouts: 200 K stays 200 K; the band from 600 to 900 K starts at 700 K (middle of 752, 650, 700) and ends at 650 K "
-           f"with the travel and at 650 - {travel_K[38:].mean():.1f} K with the travel removed",
+    x0, x1 = travel_K[:25].mean(), travel_K[38:].mean()
+    t0_w, te_w = np.array([200.0, 752.0, 650.0, 700.0]), np.array([200.0, 524.0, 650.0, 700.0])
+    share = np.array([1 / 25, 0.0, 1.0, 9 / 25])
+    t0_n, te_n = t0_w - share * x0, te_w - share * x1
+    report(f"start against end temperature, 4 rollouts, with the travel: 200 K stays 200 K; the band from 600 to 900 K starts at 700 K (middle of 752, 650, 700), "
+           f"ends at 650 K with quarter point 587 K, and its middle energy change is 0 (-400, 0, 0); slope of the line through the four points {np.polyfit(t0_w, te_w, 1)[0]:.3f}",
            se["rollouts"] == 4 and se["averaged_over_steps"] == {"start": [0, 24], "end": [38, 100]}
            and abs(wt[0]["end_median_K"] - 200.0) < 1e-6 and wt[0]["rollouts"] == 1 and wt[600]["rollouts"] == 3 and abs(wt[600]["start_median_K"] - 700.0) < 1e-6
-           and abs(wt[600]["end_median_K"] - 650.0) < 1e-6 and abs(nt_[600]["end_median_K"] - (650.0 - travel_K[38:].mean())) < 1e-3
-           and abs(nt_[600]["start_median_K"] - 700.0) < 1e-6 and abs(nt_[0]["end_median_K"] - 200.0) < 1e-6
-           and abs(wt[600]["end_quarter_K"][0] - (524.0 + 650.0) / 2) < 1e-6 and 10.0 < travel_K[38:].mean() < 20.0)
+           and abs(wt[600]["end_median_K"] - 650.0) < 1e-6 and abs(wt[600]["end_quarter_K"][0] - (524.0 + 650.0) / 2) < 1e-6
+           and abs(wt[600]["energy_change_median_K"]) < 1e-6
+           and abs(se["with_the_travel_of_the_molecule"]["line_slope"] - np.polyfit(t0_w, te_w, 1)[0]) < 1e-6
+           and abs(se["with_the_travel_of_the_molecule"]["correlation"] - np.corrcoef(t0_w, te_w)[0, 1]) < 1e-6)
+    report(f"the same with the travel removed: the band ends at 650 - {x1:.1f} K, the start at 200 K ends at 200 - {x1 / 25:.2f} K, "
+           f"the middle travel at the end is {x1 / 5:.2f} K per atom (between {x1 / 25:.2f} and {9 * x1 / 25:.2f}), slope {np.polyfit(t0_n, te_n, 1)[0]:.3f}",
+           abs(nt_[600]["end_median_K"] - (650.0 - x1)) < 1e-4 and abs(nt_[0]["end_median_K"] - (200.0 - x1 / 25)) < 1e-4
+           and abs(nt_[600]["start_median_K"] - (700.0 - 9 * x0 / 25)) < 1e-4 and 10.0 < x1 < 20.0
+           and abs(se["travel_at_the_end_as_K_per_atom_median"] - x1 / 5) < 1e-4
+           and abs(se["travel_removed"]["line_slope"] - np.polyfit(t0_n, te_n, 1)[0]) < 1e-5)
     json.dumps(clean(out), allow_nan=False)
 
     # bonds in the chains of a file in R04's layout: methane twice (starts 0, 1; "train") and C-O-H twice ("test"), 3 times
@@ -686,6 +737,43 @@ def selftest():
     report("bonds from a file: only the chains the file holds, and of a chain with two copies per start the first copy",
            found == ["published"] and zf["published_dq"].shape[1] == 4 and abs(bf["chains"]["published"]["groups"]["train"]["largest"] - 2.2) < 1e-6
            and bf["chains"]["published"]["groups"]["train"]["starts_at_2_or_more"] == [0])
+    # the command line, on temporary files: the made-up rollout file above and exact trajectories for the same 9 starts
+    with tempfile.TemporaryDirectory() as tmp:
+        f4, f9, fo, fb = (os.path.join(tmp, n) for n in ("r04.npz", "r09.npz", "out.json", "bonds.json"))
+        q9 = np.full((3, S, 10, 3), np.nan)
+        q9[:, :, :5] = methane
+        q9[:, 3:6, :9] = 1.2 * np.arange(9)[:, None] * np.array([1.0, 0.0, 0.0])      # the C2H6O starts: a row of atoms 1.2 A apart
+        p9 = np.where((num > 0)[:, :, None], rng.normal(size=(3, S, 10, 3)) * np.sqrt(np.where(num > 0, mm9, 1.0) * KB * 700.0)[None, :, :, None], 0.0)
+        p9 = p9 - (mm9 / mm9.sum(1, keepdims=True))[None, :, :, None] * p9.sum(2, keepdims=True)
+        p9[:, num == 0] = np.nan
+        np.savez(f4, numbers=num, split=z9["split"], molecule=z9["molecule"], stride_fs=np.array(8.0), truth_q=q9, truth_p=p9,
+                 model_dq=np.where((num > 0)[None, :, :, None], 0.0, np.nan) * np.ones((3, 1, 1, 3)))
+        np.savez(f9, **z9)
+        call = lambda *a: subprocess.run([sys.executable, os.path.abspath(__file__)] + list(a), capture_output=True, text=True)   # noqa: E731
+        r1 = call("--r04", f4, "--r09", f9, "--out", fo)
+        strict = lambda path: json.load(open(path), parse_constant=lambda c_: 1 / 0)                                           # noqa: E731  refuses NaN
+        o1 = strict(fo) if r1.returncode == 0 else {}
+        r2 = call("--r04", f4, "--r09", f9, "--out", fo)
+        r3 = call("--bonds_of", f4, "--chains", "published,model", "--out", fb)
+        b3 = strict(fb) if r3.returncode == 0 else {}
+        r4 = call("--r04", f4, "--out", os.path.join(tmp, "x.json"))
+        np.savez(os.path.join(tmp, "other.npz"), **{**dict(np.load(f4)), "molecule": np.array(["z"] * S)})
+        r5 = call("--r04", os.path.join(tmp, "other.npz"), "--r09", f9, "--out", os.path.join(tmp, "y.json"))
+        moving = p9.copy()
+        moving[0, 0, :5, 0] += m5 * 0.5 * p_unit                                      # start 0 of the exact trajectories travels at 0.5 A per ps
+        np.savez(os.path.join(tmp, "moving.npz"), **{**dict(np.load(f4)), "truth_p": moving})
+        r6 = call("--r04", os.path.join(tmp, "moving.npz"), "--r09", f9, "--out", os.path.join(tmp, "w.json"))
+        left = sorted(os.listdir(tmp))
+    report("the command line: both files give strict JSON with the same counts as above; a second call refuses to replace the file; "
+           "--bonds_of gives the chains the file holds",
+           r1.returncode == 0 and o1.get("rollouts_5_ps", {}).get("runaway") == 4 and o1["rollouts_5_ps"]["neither"] == 4
+           and o1["truth_192_fs"]["whole_molecule_speed_A_per_ps"]["largest"] < 1e-9
+           and r2.returncode != 0 and "nothing is overwritten" in r2.stderr
+           and r3.returncode == 0 and sorted(b3.get("chains", {})) == ["model", "truth"] and b3["chains"]["model"]["groups"]["train"]["largest"] == 1.0)
+    report("the command line refuses: a missing --r09; two files that do not hold the same starts; exact trajectories with a start that is not at rest. "
+           "Nothing is written in these cases and no temporary file is left",
+           r4.returncode != 0 and r5.returncode != 0 and "do not hold the same starts" in r5.stderr and r6.returncode != 0 and "not at rest" in r6.stderr
+           and left == ["bonds.json", "moving.npz", "other.npz", "out.json", "r04.npz", "r09.npz"])
     print("selftest:", "PASS" if ok else "FAIL")
     return ok
 
@@ -710,8 +798,7 @@ def main():
         zb, chains = read_bond_file(args.bonds_of, args.chains.split(","))
         out = bonds_in_chains(zb, chains)
         out["source"] = os.path.abspath(args.bonds_of)
-        with open(args.out, "w") as f:
-            json.dump(clean(out), f, indent=1, allow_nan=False)
+        write_json(out, args.out)
         for c, v in out["chains"].items():
             for g, w in v["groups"].items():
                 print(f"{c}, {g}: longest bond against its starting length, largest over {w['starts_with_a_ratio']} of {w['starts']} starts "
@@ -726,10 +813,12 @@ def main():
                                 "state_potential_eV", "state_kinetic_eV", "state_speed_A_per_ps", "state_bond_ratio_longest", "mistake_position_A")}
     assert np.array_equal(z4["numbers"], z9["numbers"]) and np.array_equal(z4["molecule"], z9["molecule"]), "the two files do not hold the same starts"
     truth = truth_part(z4)
+    at_start = truth["whole_molecule_speed_A_per_ps"]["largest_at_the_start"]
+    assert at_start < AT_REST, (f"a start of the exact trajectories is not at rest ({at_start:.2e} A per ps): the travel of section E, "
+                                "which is the change of speed since the start, would not be the speed")
     out = {"truth_192_fs": truth, "rollouts_5_ps": rollout_part(z9, truth["longest_bond_ratio_in_192_fs"]["per_start"], rng),
            "sources": {"r04": os.path.abspath(args.r04), "r09": os.path.abspath(args.r09)}}
-    with open(args.out, "w") as f:
-        json.dump(clean(out), f, indent=1, allow_nan=False)
+    write_json(out, args.out)
     sp_ = truth["whole_molecule_speed_A_per_ps"]
     print(f"truth: speed of the whole molecule, median {sp_['median']:.1e} A per ps, largest {sp_['largest']:.1e} A per ps")
     t = truth["groups"]

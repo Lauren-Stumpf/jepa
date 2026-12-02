@@ -29,7 +29,8 @@ A folder is created only when its result is written (the first folder also earli
 If one file fails, the failure is printed and the next file is tried, unless the pool of workers itself failed.
 
 Exit code: 0 = every result written and the truth keeps its total energy in every file; 1 = every result written, the
-truth's energy check failed for at least one file; 3 = at least one file has no result.
+truth's energy check failed for at least one file; 3 = at least one file has no result (this includes a failure
+before the first file: a file that cannot be read, worker processes that do not start); 2 = wrong arguments.
 
   python eval/energy_saved_organic.py --traj results/eval/r04/trajectories.npz --out_dir results/eval/r08 \
       --worker_gpus 0,1,2,3,4,5,6,7
@@ -169,22 +170,29 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out_dir", required=True, nargs="+", help="one folder per saved file, in the same order")
     args = ap.parse_args()
-    assert len(args.traj) == len(args.out_dir), "one output folder for every saved file"
-    assert len({os.path.abspath(o) for o in args.out_dir}) == len(args.out_dir), "two saved files share an output folder"
+    if len(args.traj) != len(args.out_dir):
+        ap.error("one output folder for every saved file")
+    if len({os.path.abspath(o) for o in args.out_dir}) != len(args.out_dir):
+        ap.error("two saved files share an output folder")
     from eval.rollout_error_organic import Exact
-    # every file is read before the workers are started, so that a missing file or chain is noticed at once
-    jobs = []
-    for traj, out_dir in zip(args.traj, args.out_dir):
-        with np.load(traj, allow_pickle=False) as f:
-            chains = [c for c in args.chains.split(",") if f"{c}_dq" in f.files]
-            keys = ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in chains for x in "qp"]
-            z = {k: f[k] for k in keys}
-        cells = read_cells(z, args.train_xyz, args.test_xyz)
-        print(f"{traj}: boxes read for {len(cells)} starts, chains {chains}", flush=True)
-        jobs.append((traj, out_dir, z, cells, chains))
-    gpus = [int(g) for g in args.worker_gpus.split(",")] if args.worker_gpus else [None]
-    os.makedirs(args.out_dir[0], exist_ok=True)                                         # the workers' own logs go to the first folder
-    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir[0])
+    try:
+        # every file is read before the workers are started, so that a missing file or chain is noticed at once
+        jobs = []
+        for traj, out_dir in zip(args.traj, args.out_dir):
+            with np.load(traj, allow_pickle=False) as f:
+                chains = [c for c in args.chains.split(",") if f"{c}_dq" in f.files]
+                keys = ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in chains for x in "qp"]
+                z = {k: f[k] for k in keys}
+            cells = read_cells(z, args.train_xyz, args.test_xyz)
+            print(f"{traj}: boxes read for {len(cells)} starts, chains {chains}", flush=True)
+            jobs.append((traj, out_dir, z, cells, chains))
+        gpus = [int(g) for g in args.worker_gpus.split(",")] if args.worker_gpus else [None]
+        os.makedirs(args.out_dir[0], exist_ok=True)                                     # the workers' own logs go to the first folder
+        exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir[0])
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        print("FAILED before the first file (reading the files or starting the worker processes): no result was written", flush=True)
+        sys.exit(3)
     kept, failed, known = True, [], {}
     try:
         for n, (traj, out_dir, z, cells, chains) in enumerate(jobs):
