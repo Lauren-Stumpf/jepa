@@ -74,7 +74,7 @@ The exact trajectory's own change of spin over 192 fs is 3.5 (seen) and 4.4 (uns
 5. Carbons further from the true position than ours on the seen molecules: held (0.31 against 0.105 Å).
 6. No value that is not a number and no bond at twice its length: **failed** on the bond (one rollout, 2.2 times).
 
-**What I got wrong.** I wrote that nothing in the published model's design keeps total momentum. Something does: the total momentum is kept to rounding error. I have not looked at how. Our model, trained with metatrain, does not have it.
+**What I got wrong.** I wrote that nothing in the published model's design keeps total momentum. Something does: the total momentum is kept to rounding error. Checked on 2 Dec by reading the code stored inside the model file (flashmd_8fs.pt, module metatrain/experimental/nanopet/model.py): after the network's prediction, the model subtracts the new velocity of the centre of mass and adds back the old one, and does the same for the displacement of the centre of mass (it moves at the old velocity times the time step). It is an explicit correction inside the model, not something learned. Our model (metatrain experimental.flashmd) has no such step. The file also shows that the published model is built on the NanoPET architecture.
 
 **What this means for the question.** Leaving the true path, losing energy and changing the spin are not products of our training: the authors' own model does all three, more strongly, when their corrections are switched off. Gaining total momentum is specific to our model.
 
