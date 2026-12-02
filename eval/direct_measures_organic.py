@@ -282,6 +282,8 @@ def truth_part(z4):
                                              "largest_at_the_start": float(speed[0].max())}, "groups": {}}
     for g in ("train", "test"):
         i = np.flatnonzero((split == g) & (nh > 0) & (nx > 0))
+        if len(i) == 0:                                                                  # no start of this group has both kinds of atom
+            continue
         gap, exp = th[i] - tx[i], tb[i] * (fh[i] - fx[i])
         out["groups"][g] = {
             "starts": int(len(i)), "molecules": by_molecule(gap, molecule[i])[2],
@@ -609,6 +611,19 @@ def selftest():
             one[s_, 3:9] = MASS[1] * uh(600.0) * np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
             w = np.sqrt(900.0 * 9 * KB / (2 * MASS[6]))
             one[s_, 0], one[s_, 1] = [MASS[6] * w, 0, 0], [-MASS[6] * w, 0, 0]
+    # the same hand-made momenta as exact trajectories of two starts in one group: a methane (4 hydrogens at 300 K, the carbon still)
+    # and a C2H6O (6 hydrogens at 600 K, 3 heavier atoms at 900 K). Pooled over atoms: (4 x 300 + 6 x 600) / 10 = 480 K and
+    # (1 x 0 + 3 x 900) / 4 = 675 K; the means over the two starts would be 450 K and 450 K.
+    q2 = np.full((2, 2, 10, 3), np.nan)
+    q2[:, 0, :5] = methane
+    q2[:, 1, :9] = 1.2 * np.arange(9)[:, None] * np.array([1.0, 0.0, 0.0])
+    p2 = np.tile(one[[0, 3]], (2, 1, 1, 1))
+    p2[:, num[[0, 3]] == 0] = np.nan
+    tr2 = truth_part({"numbers": num[[0, 3]], "split": np.array(["train", "train"]), "molecule": np.array(["a", "b"]), "stride_fs": np.array(8.0),
+                      "truth_q": q2, "truth_p": p2})["groups"]["train"]
+    report("exact trajectories: the pooled temperatures weight each start by its atoms (480 K for hydrogens, 675 K for heavier atoms; the plain means are 450 K)",
+           abs(tr2["pooled_K"]["hydrogens"] - 480.0) < 1e-6 and abs(tr2["pooled_K"]["heavier"] - 675.0) < 1e-6
+           and abs(tr2["mean_over_starts_K"]["hydrogens"] - 450.0) < 1e-6 and abs(tr2["mean_over_starts_K"]["heavier"] - 450.0) < 1e-6)
     snap_p = np.tile(one, (len(snap_steps), 1, 1, 1))
     snap_p[-1, 4, 3, 0] *= 10.0                                                   # start 4, last saved state: one hydrogen ten times faster,
     snap_p[-1, 4, 2, 0] = -9.0 * MASS[1] * uh(600.0)                              # the oxygen takes the opposite momentum (the molecule stays at rest)
