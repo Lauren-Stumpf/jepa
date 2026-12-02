@@ -35,8 +35,21 @@ Checks (printed, and saved in summary.json):
 A start whose rollout returns a value that is not a number is not followed further; its later entries
 are NaN, it is named in summary.json, and the exit code is 2 (the analysis scripts need finite values).
 
+R11 uses the same script for the published models with other step lengths (--step_fs 1, 4, 16, 32
+or 64; see experiments/R11/card.md). The truth of R04 is saved every 8 fs for 192 fs. A model with
+shorter steps takes several steps between two saved times (8 steps of 1 fs, 2 steps of 4 fs) and is
+compared at every saved time. A model with longer steps takes one step between two compared times
+and is compared at every 2nd, 4th or 8th saved time (16, 32, 64 fs). The new file then holds the
+truth and R04's chains at the compared times only, and its "stride_fs" is the time between them.
+With --step_fs 8 (the default) the file is the one R10 made.
+
+Exit codes: 0 all checks passed; 1 a check of the bookkeeping failed (built-in test, checks 2 to 4);
+2 a start was not followed to the end; 3 only check 1 failed (the file is complete; a model with a
+long step can make a one-step mistake above the limit of check 1 without any fault in the wiring).
+
   python eval/published_rollout_organic.py --selftest
   python eval/published_rollout_organic.py --traj results/eval/r04/trajectories.npz --model <flashmd_8fs.pt> --out_dir results/eval/r10
+  python eval/published_rollout_organic.py --traj results/eval/r04/trajectories.npz --model <flashmd_32fs.pt> --step_fs 32 --out_dir results/eval/r11/32fs
 """
 
 import argparse
@@ -52,14 +65,67 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from breakdown_organic import GROUPS, MASS  # noqa: E402
 from breakdown_water import FS  # noqa: E402
 
-STRIDE_FS = 8.0
+STRIDE_FS = 8.0                                   # the time between two saved times of R04's file
 COPIED = ("model", "flip", "random", "one")       # chains of R04 kept in the new file
+TIME_KEYS = ("truth_q", "truth_p") + tuple(f"{c}_d{x}" for c in COPIED for x in "qp")     # arrays whose first axis is time
 ELEMENT_CLASSES = {"hydrogens": lambda z: z == 1, "carbons": lambda z: z == 6, "heavier atoms": lambda z: z > 1}
 
 
-def published_roller(model_path, device):
-    """Returns (roll, info). roll(numbers, q0, p0, cell, n_steps) -> lists of positions and momenta, the start first.
-    One step = one call of the authors' integrator with rescale_energy=False."""
+def plan(step_fs, saved_fs):
+    """How a model that steps step_fs is compared with a truth saved every saved_fs. Returns (every, sub): the rollout
+    is compared at every `every`-th saved time and takes `sub` model steps between two compared times. One of the two
+    lengths has to be a whole multiple of the other."""
+    a, b = round(step_fs * 1000), round(saved_fs * 1000)
+    if a <= 0 or b <= 0 or abs(a - step_fs * 1000) > 1e-6 or abs(b - saved_fs * 1000) > 1e-6:
+        raise ValueError(f"step {step_fs} fs and saved spacing {saved_fs} fs have to be positive multiples of 0.001 fs")
+    if b % a == 0:
+        return 1, b // a
+    if a % b == 0:
+        return a // b, 1
+    raise ValueError(f"a step of {step_fs} fs cannot be compared with a truth saved every {saved_fs} fs")
+
+
+def thin(z, every):
+    """The arrays of R04's file that this script uses, at every `every`-th saved time (the start is kept). "stride_fs"
+    becomes the time between two kept times."""
+    keep = ("numbers", "split", "molecule", "frame", "stride_fs") + TIME_KEYS
+    assert every >= 1 and all(k in z for k in ("numbers", "stride_fs", "truth_q", "truth_p"))
+    T = z["truth_q"].shape[0]
+    assert (T - 1) // every >= 1, "fewer than two compared times"
+    out = {}
+    for k in keep:
+        if k not in z:
+            continue
+        if k in TIME_KEYS:
+            assert z[k].shape[0] == T, f"{k} does not have one entry per saved time"
+            out[k] = z[k] if every == 1 else z[k][::every]
+        elif k == "stride_fs":
+            out[k] = np.array(float(z[k]) * every)
+        else:
+            out[k] = z[k]
+    return out
+
+
+def record(step, state, q0, p0, n_frames, sub):
+    """step(): one model step. state(): (positions, momenta) now. Returns the lists of positions and momenta at the
+    start and after sub, 2 sub, ... model steps (n_frames entries after the start). Stops after the first entry that
+    is not a number."""
+    Q, P = [np.array(q0, float)], [np.array(p0, float)]
+    for _ in range(n_frames):
+        for _ in range(sub):
+            step()
+        q, p = state()
+        Q.append(np.array(q, float))
+        P.append(np.array(p, float))
+        if not (np.isfinite(Q[-1]).all() and np.isfinite(P[-1]).all()):
+            break
+    return Q, P
+
+
+def published_roller(model_path, device, step_fs=STRIDE_FS, sub=1):
+    """Returns (roll, info). roll(numbers, q0, p0, cell, n_frames) -> lists of positions and momenta, the start first,
+    then one entry after every `sub` model steps. One model step = one call of the authors' integrator with
+    rescale_energy=False and a time step of step_fs."""
     import ase
     import ase.units
     from flashmd.ase.velocity_verlet import VelocityVerlet
@@ -70,22 +136,16 @@ def published_roller(model_path, device):
     assert len(names) == 1, f"expected one position output, found {names}"
     n_base = int(names[0].split("_")[1])
     base_fs = float(model.module.base_time_step)
-    assert abs(n_base * base_fs - STRIDE_FS) < 1e-9, f"this model steps {n_base} x {base_fs} fs, not {STRIDE_FS} fs"
+    assert abs(n_base * base_fs - step_fs) < 1e-9, f"this model steps {n_base} x {base_fs} fs, not {step_fs} fs"
     info = {"model_file": os.path.abspath(model_path), "base_time_step_fs": base_fs, "base_steps_per_model_step": n_base,
+            "step_fs": float(step_fs), "model_steps_between_compared_times": int(sub),
             "dtype": str(model.capabilities().dtype), "device": str(device)}
 
-    def roll(numbers, q0, p0, cell, n_steps):
+    def roll(numbers, q0, p0, cell, n_frames):
         atoms = ase.Atoms(numbers=numbers, positions=q0, cell=cell, pbc=True)
         atoms.set_momenta(p0, apply_constraint=False)
-        dyn = VelocityVerlet(atoms, timestep=STRIDE_FS * ase.units.fs, model=model, device=device, rescale_energy=False)
-        Q, P = [np.array(q0, float)], [np.array(p0, float)]
-        for _ in range(n_steps):
-            dyn.step()
-            Q.append(atoms.get_positions().copy())
-            P.append(atoms.get_momenta().copy())
-            if not (np.isfinite(Q[-1]).all() and np.isfinite(P[-1]).all()):
-                break
-        return Q, P
+        dyn = VelocityVerlet(atoms, timestep=step_fs * ase.units.fs, model=model, device=device, rescale_energy=False)
+        return record(dyn.step, lambda: (atoms.get_positions().copy(), atoms.get_momenta().copy()), q0, p0, n_frames, sub)
     return roll, info
 
 
@@ -100,7 +160,9 @@ def stub_roller(numbers, q0, p0, cell, n_steps):
 
 
 def run(z, cells, roll, log=print):
-    """z: the arrays of R04's file. cells: the box of every start. Returns (arrays for the new file, summary)."""
+    """z: the arrays of R04's file (as they are, or thinned by thin()). cells: the box of every start.
+    roll(numbers, q0, p0, cell, K) returns the states at the start and at the K following compared times.
+    Returns (arrays for the new file, summary)."""
     numbers = z["numbers"]
     S, nmax = numbers.shape
     present = numbers > 0
@@ -109,7 +171,8 @@ def run(z, cells, roll, log=print):
     xq, xp = z["truth_q"], z["truth_p"]
     T = xq.shape[0]
     K = T - 1
-    assert abs(float(z["stride_fs"]) - STRIDE_FS) < 1e-12, "the saved trajectories are not 8 fs apart"
+    spacing = float(z["stride_fs"])                                              # time between two compared times (fs)
+    assert spacing > 0
     assert np.isfinite(xq[:, present]).all() and np.isfinite(xp[:, present]).all(), "non-finite true values"
 
     dq = np.full((T, S, nmax, 3), np.nan, np.float32)
@@ -150,13 +213,14 @@ def run(z, cells, roll, log=print):
                 tab[gname][cname] = np.sqrt(dist2[:, g][:, sel].mean(-1)).tolist() if sel.any() else None
         return tab
 
-    summary = {"starts": int(S), "steps": int(K), "time_fs": (np.arange(T) * STRIDE_FS).tolist(),
-               "stopped_at_step": stopped,
+    summary = {"starts": int(S), "steps": int(K), "time_fs": (np.arange(T) * spacing).tolist(),
+               "time_between_compared_times_fs": spacing, "stopped_at_step": stopped,
                "distance_from_true_position_A": {"published": distance_table(dq)}}
     if "model_dq" in z:
         summary["distance_from_true_position_A"]["model"] = distance_table(z["model_dq"][:, :S])
 
-    # check 1: one step from a true state against how far the molecule moved in that step, per class of atom,
+    # check 1: the state at the first compared time (one model step from a true state, or several for a model whose
+    # step is shorter than the saved spacing) against how far the molecule moved in that time, per class of atom,
     # for positions (against the movement) and for momenta (against the size of the true momentum)
     followed = [s for s in range(S) if s not in stopped]
     rms = lambda a: float(np.sqrt((a.astype(float) ** 2).sum(-1).mean())) if a.size else float("nan")   # noqa: E731
@@ -173,7 +237,7 @@ def run(z, cells, roll, log=print):
         ok1 = ok1 and good
         check1[cname] = {"position_mistake_typical_A": float(q_mistake), "movement_in_one_step_typical_A": float(q_moved),
                          "momentum_mistake_typical": float(p_mistake), "true_momentum_typical": float(p_size)}
-        log(f"check 1, wiring, {cname}: typical one-step position mistake {q_mistake:.4f} A against a movement of {q_moved:.4f} A; "
+        log(f"check 1, wiring, {cname}: typical position mistake after {spacing:g} fs {q_mistake:.4f} A against a movement of {q_moved:.4f} A; "
             f"momentum mistake {p_mistake:.3f} against a momentum of {p_size:.3f} (limit: each below 0.3 x): {'PASS' if good else 'FAIL'}")
     summary["checks"] = {"one_step": check1, "one_step_mistake_is_small": bool(ok1)}
     # check 2: the same state twice (the first start that was followed to the end)
@@ -346,6 +410,72 @@ def selftest():
     _, summ3 = run(z, cells, wrong_unit, log=quiet)
     report("check 1 fails when the stepper's momenta are 10 times too large, and passes for the made-up stepper",
            summ3["checks"]["one_step_mistake_is_small"] is False and summ["checks"]["one_step_mistake_is_small"] is True)
+
+    # ---- R11: models with other step lengths
+    report("plan: steps of 1, 4 and 8 fs are compared at every saved time with 8, 2 and 1 model steps between; steps of 16, 32 and 64 fs "
+           "at every 2nd, 4th and 8th saved time with one model step between",
+           [plan(s_, 8.0) for s_ in (1, 4, 8, 16, 32, 64)] == [(1, 8), (1, 2), (1, 1), (2, 1), (4, 1), (8, 1)])
+
+    def refuses(*a):
+        try:
+            plan(*a)
+        except ValueError:
+            return True
+        return False
+    report("plan refuses a step that does not fit the saved spacing (3 fs, 12 fs, 0 fs)",
+           refuses(3, 8.0) and refuses(12, 8.0) and refuses(0, 8.0))
+    zt = thin(z, 2)                                                             # 5 saved times -> times 0, 2 and 4
+    report("thin keeps the start and every 2nd saved time of the truth and of the copied chains, doubles the spacing and passes the rest on",
+           zt["truth_q"].shape[0] == 3 and np.array_equal(zt["truth_q"][1], xq[2], equal_nan=True)
+           and np.array_equal(zt["truth_p"][2], xp[4], equal_nan=True) and zt["model_dq"].shape[0] == 3
+           and float(zt["stride_fs"]) == 16.0 and zt["numbers"] is z["numbers"] and zt["split"] is z["split"]
+           and thin(z, 1)["truth_q"] is z["truth_q"] and float(thin(z, 1)["stride_fs"]) == 8.0)
+    count = {"n": 0}
+
+    def one_more():
+        count["n"] += 1
+    Qr, Pr = record(one_more, lambda: (np.full((2, 3), float(count["n"])), np.full((2, 3), -float(count["n"]))),
+                    np.zeros((2, 3)), np.zeros((2, 3)), 2, 3)
+    report("record takes 3 model steps between two entries and returns the start plus one entry per compared time",
+           count["n"] == 6 and len(Qr) == 3 and len(Pr) == 3 and Qr[0][0, 0] == 0.0 and Qr[1][0, 0] == 3.0 and Pr[2][0, 0] == -6.0)
+    count["n"] = 0
+    Qn, _ = record(one_more, lambda: (np.full((2, 3), np.nan if count["n"] >= 2 else 1.0), np.ones((2, 3))),
+                   np.zeros((2, 3)), np.zeros((2, 3)), 5, 1)
+    report("record stops after the first entry that is not a number", len(Qn) == 3 and count["n"] == 2)
+
+    def stub_with(step_fs_, sub_):
+        """straight flight for step_fs_ per model step, every momentum times 0.999 per model step; sub_ model steps per entry"""
+        def roll_(numbers_, q0, p0, cell, n_frames):
+            m_ = np.array([MASS[int(v)] for v in numbers_])[:, None]
+            st = {"q": np.array(q0, float), "p": np.array(p0, float)}
+
+            def step_():
+                st["q"] = st["q"] + step_fs_ * FS * st["p"] / m_
+                st["p"] = 0.999 * st["p"]
+            return record(step_, lambda: (st["q"].copy(), st["p"].copy()), q0, p0, n_frames, sub_)
+        return roll_
+    geo = lambda n_: sum(0.999 ** j for j in range(n_))                          # noqa: E731
+    # a 16 fs model on the thinned file: 2 compared times, one model step between them
+    ev, sb = plan(16.0, float(z["stride_fs"]))
+    out_l, summ_l = run(thin(z, ev), cells, stub_with(16.0, sb), log=quiet)
+    kk = 2
+    report("a model with 16 fs steps: compared at 0, 16 and 32 fs, and its positions and momenta are stored against the truth at the same time",
+           summ_l["time_fs"] == [0.0, 16.0, 32.0] and summ_l["steps"] == 2 and out_l["published_dq"].shape[0] == 3
+           and out_l["truth_q"].shape[0] == 3 and float(out_l["stride_fs"]) == 16.0
+           and np.allclose(out_l["published_dp"][kk][present], ((0.999 ** kk - 1.0) * xp[0])[present], rtol=1e-4, atol=1e-7)
+           and np.allclose(out_l["published_dq"][kk][present], ((geo(kk) - kk) * 16.0 * FS * xp[0] / m_all)[present], rtol=1e-3, atol=1e-7))
+    # a 4 fs model on the full file: every saved time, two model steps between them
+    ev, sb = plan(4.0, float(z["stride_fs"]))
+    out_s, summ_s4 = run(thin(z, ev), cells, stub_with(4.0, sb), log=quiet)
+    kk = 3
+    report("a model with 4 fs steps: compared at every saved time after two model steps each",
+           summ_s4["time_fs"] == [0.0, 8.0, 16.0, 24.0, 32.0] and out_s["published_dq"].shape[0] == T
+           and np.allclose(out_s["published_dp"][kk][present], ((0.999 ** (2 * kk) - 1.0) * xp[0])[present], rtol=1e-4, atol=1e-7)
+           and np.allclose(out_s["published_dq"][kk][present], ((geo(2 * kk) - 2 * kk) * 4.0 * FS * xp[0] / m_all)[present], rtol=1e-3, atol=1e-7))
+    res_l = analyse(out_l, ["published", "model"], 20, 0, log=quiet)
+    cool_l = res_l["groups"]["unseen molecules"]["chains"]["published"]["temperature_minus_truth_K"]["value"]
+    report("the thinned file is read by eval/breakdown_organic.py and its time axis is 0, 16, 32 fs",
+           res_l["time_fs"] == [0.0, 16.0, 32.0] and len(cool_l) == 3 and cool_l[0] == 0.0 and cool_l[-1] < cool_l[1] < 0.0)
     print("selftest:", "PASS" if ok else "FAIL")
     return ok
 
@@ -357,6 +487,7 @@ def main():
     ap.add_argument("--train_xyz", default="data/organic8/train.xyz")
     ap.add_argument("--test_xyz", default="data/organic8/test.xyz")
     ap.add_argument("--out_dir")
+    ap.add_argument("--step_fs", type=float, default=STRIDE_FS, help="the step of the model (fs)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
@@ -366,14 +497,19 @@ def main():
     print("built-in test of the bookkeeping")
     passed = selftest()
     with np.load(args.traj, allow_pickle=False) as f:
-        z = {k: f[k] for k in f.files}
+        z_all = {k: f[k] for k in f.files}
+    assert abs(float(z_all["stride_fs"]) - STRIDE_FS) < 1e-12, "the saved trajectories are not 8 fs apart"
+    every, sub = plan(args.step_fs, float(z_all["stride_fs"]))
+    z = thin(z_all, every)
+    print(f"model step {args.step_fs:g} fs: compared at every {every} saved time(s), {float(z['stride_fs']):g} fs apart, "
+          f"{z['truth_q'].shape[0] - 1} compared times after the start, {sub} model step(s) between two of them", flush=True)
     cells = read_cells(z, args.train_xyz, args.test_xyz)
     print(f"boxes read for {len(cells)} starts", flush=True)
     worst, ok3 = masses_agree()
     print(f"check 3, masses: largest difference between ASE's masses and the analysis table {worst:.1e} amu (limit 1e-3): {'PASS' if ok3 else 'FAIL'}")
     import torch
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    roll, info = published_roller(args.model, device)
+    roll, info = published_roller(args.model, device, args.step_fs, sub)
     with open(args.model, "rb") as f:
         info["sha256"] = hashlib.sha256(f.read()).hexdigest()
     print("model:", info, flush=True)
@@ -383,11 +519,12 @@ def main():
     final = os.path.join(args.out_dir, "trajectories.npz")
     np.savez_compressed(tmp, **out)
     os.replace(tmp, final)
-    # check 4: the saved file, read back, against R04's file read again from disk
+    # check 4: the saved file, read back, against R04's file read again from disk (at the compared times)
     ok4 = True
-    with np.load(final, allow_pickle=False) as new, np.load(args.traj, allow_pickle=False) as old:
+    with np.load(final, allow_pickle=False) as new, np.load(args.traj, allow_pickle=False) as old_f:
+        old = thin({k: old_f[k] for k in old_f.files}, every)
         for k in ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in COPIED for x in "qp"]:
-            if k in old.files:
+            if k in old:
                 a, b = new[k], old[k]
                 same = a.shape == b.shape and (np.array_equal(a, b, equal_nan=True) if a.dtype.kind == "f" else np.array_equal(a, b))
                 ok4 = ok4 and bool(same)
@@ -406,11 +543,19 @@ def main():
             if tab[cname] is not None:
                 print(f"{gname}, {cname}: distance from the true position at step 1 and at the last step: published "
                       f"{tab[cname][1]:.4f} A, {tab[cname][-1]:.3f} A" + (f"; our model {ours[cname][1]:.4f} A, {ours[cname][-1]:.3f} A" if ours.get(cname) else ""))
-    good = passed and ok3 and ok4 and summary["checks"]["one_step_mistake_is_small"] and summary["checks"]["same_state_twice_agrees"]
+    books = passed and ok3 and ok4 and summary["checks"]["same_state_twice_agrees"]       # the bookkeeping and the wiring that does not depend on how good the model is
+    small = summary["checks"]["one_step_mistake_is_small"]
     n_stopped = len(summary["stopped_at_step"])
-    verdict = f"| {n_stopped} START(S) NOT FOLLOWED TO THE END" if n_stopped else ("| all checks passed" if good else "| A CHECK FAILED")
+    if n_stopped:
+        verdict, code = f"| {n_stopped} START(S) NOT FOLLOWED TO THE END", 2
+    elif not books:
+        verdict, code = "| A CHECK FAILED", 1
+    elif not small:
+        verdict, code = "| ONLY CHECK 1 FAILED (the mistake at the first compared time is above its limit)", 3
+    else:
+        verdict, code = "| all checks passed", 0
     print("wrote", final, verdict)
-    sys.exit(2 if n_stopped else (0 if good else 1))
+    sys.exit(code)
 
 
 if __name__ == "__main__":
