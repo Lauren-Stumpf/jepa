@@ -453,6 +453,11 @@ def selftest():
     report("record with 8 model steps between entries: a state that is not a number at model step 13 ends the rollout there, "
            "with no model step taken on it",
            count["n"] == 13 and len(Qm) == 3 and len(Pm) == 3 and Qm[1][0, 0] == 8.0 and np.isnan(Qm[2]).all())
+    count["n"] = 0
+    Qi, Pi = record(one_more, lambda: (np.full((2, 3), float(count["n"])), np.full((2, 3), np.inf if count["n"] >= 13 else 1.0)),
+                    np.zeros((2, 3)), np.zeros((2, 3)), 5, 8)
+    report("the same when only a momentum is not a number (here: infinite) and every position is fine",
+           count["n"] == 13 and len(Qi) == 3 and len(Pi) == 3 and Qi[2][0, 0] == 13.0 and np.isinf(Pi[2]).all() and Pi[1][0, 0] == 1.0)
 
     def refuses_thin(every_):
         try:

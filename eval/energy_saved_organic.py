@@ -20,8 +20,16 @@ below 0.5 K in these units).
 Chains saved with several copies per start are read at their first copy.
 
 Several saved files can be given at once (--traj a.npz b.npz --out_dir A B): the worker processes, which take minutes
-to start, are then started once and each file gets its own result in its own folder. The exit code is 1 if the
-truth's energy check fails for any of the files.
+to start, are then started once and each file gets its own result in its own folder. A state whose energy was already
+computed in the same call (the exact trajectory is the same in every file of R11; every chain starts on it) is not
+computed again: a state is recognised by its atoms, its box and its positions, bit for bit.
+
+A result is written under a temporary name and then renamed, so a file energy_organic.json that exists is complete.
+A folder is created only when its result is written (the first folder also earlier: it holds the workers' own logs).
+If one file fails, the failure is printed and the next file is tried, unless the pool of workers itself failed.
+
+Exit code: 0 = every result written and the truth keeps its total energy in every file; 1 = every result written, the
+truth's energy check failed for at least one file; 3 = at least one file has no result.
 
   python eval/energy_saved_organic.py --traj results/eval/r04/trajectories.npz --out_dir results/eval/r08 \
       --worker_gpus 0,1,2,3,4,5,6,7
@@ -32,6 +40,7 @@ import json
 import os
 import sys
 import time
+import traceback
 
 import numpy as np
 
@@ -64,9 +73,12 @@ def read_cells(z, train_xyz, test_xyz):
     return cells
 
 
-def run(z, cells, exact, chains, n_boot=1000, seed=0, log=print):
+def run(z, cells, exact, chains, n_boot=1000, seed=0, log=print, known=None):
     """exact: called as exact(states, 0) with states = [(start dict, q, p), ...]; afterwards exact.last_energies holds
-    the potential energy (eV) of every state."""
+    the potential energy (eV) of every state.
+    known: a dict that carries potential energies from one call of run to the next. The potential energy depends only
+    on the atoms, the box and the positions, so a state with exactly the same three is not sent to the workers twice."""
+    known = {} if known is None else known
     numbers = z["numbers"]
     S, nmax = numbers.shape
     present = numbers > 0
@@ -82,13 +94,26 @@ def run(z, cells, exact, chains, n_boot=1000, seed=0, log=print):
     pad0 = lambda a: np.where(present[None, :, :, None], a, 0.0)                 # noqa: E731
     unit = 1.5 * KB * n_atoms                                                    # (S,) eV per molecule -> kelvin per atom
 
+    tag = [starts[s]["numbers"].tobytes() + starts[s]["cell"].tobytes() for s in range(S)]   # the atoms and the box of a start
+
     def energies(q, p, what):
         t0 = time.time()
-        states = [(starts[s], q[t, s, :n_atoms[s]], p[t, s, :n_atoms[s]]) for t in range(T) for s in range(S)]
-        exact(states, 0)
-        pot = np.array(exact.last_energies, float).reshape(T, S)
+        keys, fresh = [], {}
+        for t in range(T):
+            for s in range(S):
+                key = (tag[s], np.ascontiguousarray(q[t, s, :n_atoms[s]], dtype=np.float64).tobytes())
+                keys.append(key)
+                if key not in known and key not in fresh:
+                    fresh[key] = (starts[s], q[t, s, :n_atoms[s]], p[t, s, :n_atoms[s]])
+        if fresh:
+            exact(list(fresh.values()), 0)
+            got = [float(e) for e in exact.last_energies]
+            assert len(got) == len(fresh), "the workers returned a different number of energies than states sent"
+            known.update(zip(fresh.keys(), got))
+        pot = np.array([known[k] for k in keys], float).reshape(T, S)
         kin = ((pad0(p) ** 2).sum(-1) / (2 * mass)).sum(-1)
-        log(f"{what}: {len(states)} states, {time.time() - t0:.0f} s", flush=True)
+        log(f"{what}: {len(keys)} states, {len(fresh)} of them evaluated now (the others have the positions of a state "
+            f"evaluated earlier in this call), {time.time() - t0:.0f} s", flush=True)
         return kin, pot
 
     kt, vt = energies(xq, xp, "truth")
@@ -150,7 +175,6 @@ def main():
     # every file is read before the workers are started, so that a missing file or chain is noticed at once
     jobs = []
     for traj, out_dir in zip(args.traj, args.out_dir):
-        os.makedirs(out_dir, exist_ok=True)
         with np.load(traj, allow_pickle=False) as f:
             chains = [c for c in args.chains.split(",") if f"{c}_dq" in f.files]
             keys = ["numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p"] + [f"{c}_d{x}" for c in chains for x in "qp"]
@@ -159,19 +183,36 @@ def main():
         print(f"{traj}: boxes read for {len(cells)} starts, chains {chains}", flush=True)
         jobs.append((traj, out_dir, z, cells, chains))
     gpus = [int(g) for g in args.worker_gpus.split(",")] if args.worker_gpus else [None]
-    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir[0])      # the workers' own logs go to the first folder
-    kept = True
+    os.makedirs(args.out_dir[0], exist_ok=True)                                         # the workers' own logs go to the first folder
+    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.out_dir[0])
+    kept, failed, known = True, [], {}
     try:
-        for traj, out_dir, z, cells, chains in jobs:
-            out = run(z, cells, exact, chains, args.n_boot, args.seed)
-            out["source"] = traj
-            path = os.path.join(out_dir, "energy_organic.json")
-            with open(path, "w") as f:
-                json.dump(out, f, allow_nan=False)
+        for n, (traj, out_dir, z, cells, chains) in enumerate(jobs):
+            try:
+                out = run(z, cells, exact, chains, args.n_boot, args.seed, known=known)
+                out["source"] = traj
+                os.makedirs(out_dir, exist_ok=True)
+                path = os.path.join(out_dir, "energy_organic.json")
+                with open(path + ".tmp", "w") as f:
+                    json.dump(out, f, allow_nan=False)
+                os.replace(path + ".tmp", path)                                         # a result file that exists is complete
+            except Exception as e:  # noqa: BLE001  (reported; the other files are still tried)
+                traceback.print_exc()
+                failed.append(traj)
+                print(f"{traj}: FAILED, no result was written for this file", flush=True)
+                if isinstance(e, RuntimeError) and str(e).startswith("exact dynamics"):
+                    rest = [j[0] for j in jobs[n + 1:]]                                 # the pool of workers itself failed
+                    failed += rest
+                    print(f"the worker processes failed, so the files after it are not tried: {rest}", flush=True)
+                    break
+                continue
             print("wrote", path, flush=True)
             kept = kept and out["checks"]["truth_keeps_its_total_energy"]
     finally:
         exact.close()
+    if failed:
+        print(f"no result for {len(failed)} of {len(jobs)} files: {failed}", flush=True)
+        sys.exit(3)
     sys.exit(0 if kept else 1)
 
 

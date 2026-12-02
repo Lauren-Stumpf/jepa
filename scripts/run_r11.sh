@@ -1,13 +1,14 @@
 #!/bin/bash
 # R11: the published FlashMD models with steps of 1, 4, 8, 16, 32 and 64 fs on our organic test, with no corrections
-# (see experiments/R11/card.md). Three stages, each run from the repository root:
+# (see experiments/R11/card.md). Three stages, each run from the repository root. Each log is added to, never
+# replaced (>>), so a second attempt keeps the record of the first:
 #
 #   on torrnode7 (it has the cache with the 8 fs model; this stage fetches the five other model files, 50 MB each):
-#     tmux new-session -d -s r11d "bash scripts/run_r11.sh download > results/eval/run_r11_download.log 2>&1"
+#     tmux new-session -d -s r11d "bash scripts/run_r11.sh download >> results/eval/run_r11_download.log 2>&1"
 #   then on torrnode7 (one graphics card, about 15 minutes):
-#     tmux new-session -d -s r11 "MAIN_GPU=0 bash scripts/run_r11.sh rollout > results/eval/run_r11_rollout.log 2>&1"
+#     tmux new-session -d -s r11 "MAIN_GPU=0 bash scripts/run_r11.sh rollout >> results/eval/run_r11_rollout.log 2>&1"
 #   then on torrnode15 (PET-MAD 1.0.0, for the total energy, is in the cache on that node's disk):
-#     tmux new-session -d -s r11e "WORKER_GPUS=0,1,2,3,4,5,6,7 bash scripts/run_r11.sh energy > results/eval/run_r11_energy.log 2>&1"
+#     tmux new-session -d -s r11e "WORKER_GPUS=0,1,2,3,4,5,6,7 bash scripts/run_r11.sh energy >> results/eval/run_r11_energy.log 2>&1"
 #
 # Stage "download": the model files flashmd_{1,4,16,32,64}fs.pt from the authors' repository into the cache, at one
 #   fixed version of that repository, each compared with its expected sha256. The 8 fs file already in the cache is
@@ -17,13 +18,27 @@
 #   measures of eval/breakdown_organic.py and the longest bond of every rollout (no graphics card).
 # Stage "energy": the total energy of every rollout, with PET-MAD in worker processes that are started once.
 #
-# What stops what. A failed check of the bookkeeping (exit code 1 of the rollout program), a failed check 1 for a step
-# of 8 fs or less (exit code 3: there it would point at a fault), or an 8 fs result that does not reproduce R10 stops
-# the stage at once. A rollout in which a start returned a value that is not a number (exit code 2) is reported, gets
-# no measures and no energy, and the other step lengths are still run; the stage then ends with exit code 2.
-# A failed check 1 for a step longer than 8 fs is reported and accepted (a long step can make a large first mistake).
+# What stops what, rollout stage. A failed check of the bookkeeping (exit code 1 of the rollout program), a failed
+# check 1 for a step of 8 fs or less (exit code 3: there it would point at a fault), or an 8 fs result that does not
+# reproduce R10 (different distances, or a start that was not followed to the end: R10 had none) stops the stage at
+# once. For another step length, a rollout in which a start returned a value that is not a number (exit code 2) is
+# reported and gets no measures and no energy; the longest bonds of its other starts are still computed, the other
+# step lengths are still run, and the stage then ends with exit code 2. A failed check 1 for a step longer than 8 fs
+# is reported and accepted (a long step can make a large first mistake).
 # Nothing is overwritten or deleted: a step length whose folder exists in results/eval/r11 is refused by the rollout
 # stage; STEPS="16 32" (for example) runs only those step lengths.
+#
+# Energy stage. A step length that already has results/eval/r11/<step>fs/energy.json is left as it is; every other
+# eligible one is computed, so the stage can simply be run again after a failure. Each attempt has its own time stamp
+# in the names of its log (results/eval/r11/energy_<stamp>.log) and of its folders (<step>fs/energy_workers_<stamp>).
+# Exit codes of the energy stage:
+#   0  every result that was to be computed is written, and the exact trajectory keeps its total energy within the
+#      limit in every file (a step length with a start that was not followed to the end is named and gets no energy)
+#   5  every result written, and the exact trajectory's own energy check is above its limit of 0.5 K per atom in at
+#      least one file. THIS IS THE EXPECTED ENDING ON THE REAL DATA: the same exact trajectory gave 3.7 K for its
+#      worst start in R08 and R10 (0.4 K for the typical start). It is not a failure of this run.
+#   4  at least one result is missing (see the log named on the line "NO RESULT WAS WRITTEN")
+#   1  nothing was computed: a missing file, or a rollout with a failed check of the bookkeeping
 # Every line "exit code N" printed here is the exit code of the command named on that line.
 STAGE="${1:-}"
 OUT=results/eval/r11
@@ -46,6 +61,7 @@ done
 for S in $STEPS; do
   [ -n "${SHA[$S]:-}" ] || { echo "no published model with a step of '$S' fs is known to this script (1, 4, 8, 16, 32, 64)"; exit 1; }
 done
+echo "== $(date '+%F %T') run_r11.sh ${STAGE:-(no stage)}, step lengths: $STEPS, code version $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 # the one model file for a step length: it has to exist and to have the expected sha256. The cache may hold it under
 # several snapshot folders that point at one stored file; those count as one.
@@ -62,6 +78,17 @@ model_file() {
     return 1
   fi
   echo "${FOUND[0]}"
+}
+
+# the longest bond of every rollout of one step length (no graphics card); a rollout with a value that is not a number
+# gets no value and is counted out
+longest_bonds() {
+  local O="$OUT/${1}fs" rc
+  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/direct_measures_organic.py --bonds_of "$O/trajectories.npz" --chains published,model \
+      --out "$O/bonds.json" > "$O/bonds.log" 2>&1
+  rc=$?
+  echo "$(date '+%F %T') ${1} fs longest bonds: exit code $rc"
+  return $rc
 }
 
 if [ "$STAGE" = "download" ]; then
@@ -107,7 +134,12 @@ elif [ "$STAGE" = "rollout" ]; then
     rc=$?
     echo "$(date '+%F %T') ${S} fs rollout: exit code $rc"
     if [ $rc -eq 2 ]; then
-      echo "the ${S} fs rollout has a start that was not followed to the end (see $O/run.log): no measures and no energy for this step length; the others are still run"
+      if [ "$S" = "8" ]; then
+        echo "the 8 fs rollout has a start that was not followed to the end (see $O/run.log). R10 had none with the same model file, so R10 is not reproduced; nothing further is run"
+        exit 2
+      fi
+      echo "the ${S} fs rollout has a start that was not followed to the end (see $O/run.log): no measures and no energy for this step length; the longest bonds of its other starts are computed and the other step lengths are still run"
+      longest_bonds "$S" || echo "the longest bonds failed for ${S} fs (see $O/bonds.log)"
       STOPPED="$STOPPED $S"
       continue
     fi
@@ -157,11 +189,7 @@ EOF
     rc=$?
     echo "$(date '+%F %T') ${S} fs measures: exit code $rc"
     [ $rc -eq 0 ] || { echo "the measures failed for ${S} fs (see $O/breakdown.log); nothing further is run"; exit $rc; }
-    CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/direct_measures_organic.py --bonds_of "$O/trajectories.npz" --chains published,model \
-        --out "$O/bonds.json" > "$O/bonds.log" 2>&1
-    rc=$?
-    echo "$(date '+%F %T') ${S} fs longest bonds: exit code $rc"
-    [ $rc -eq 0 ] || { echo "the longest bonds failed for ${S} fs (see $O/bonds.log); nothing further is run"; exit $rc; }
+    longest_bonds "$S" || { echo "the longest bonds failed for ${S} fs (see $O/bonds.log); nothing further is run"; exit 1; }
   done
   if [ -n "$STOPPED" ]; then
     echo "step lengths with a start that was not followed to the end:$STOPPED"; exit 2
@@ -169,14 +197,16 @@ EOF
   exit 0
 
 elif [ "$STAGE" = "energy" ]; then
+  STAMP="$(date '+%Y%m%d_%H%M%S')"                      # one time stamp for this attempt: its log and its folders
+  LOG="$OUT/energy_$STAMP.log"
   TRAJ=()
   DIRS=()
   TODO=""
   for S in $STEPS; do
     O="$OUT/${S}fs"
     [ -e "$O/trajectories.npz" ] && [ -e "$O/summary.json" ] || { echo "run the rollout stage first ($O is not complete)"; exit 1; }
-    if [ -e "$O/energy.json" ] || [ -e "$O/energy_workers" ]; then
-      echo "$O already holds an energy result or the folder of an earlier attempt: left as it is, not computed again"; continue
+    if [ -e "$O/energy.json" ]; then
+      echo "${S} fs: $O/energy.json exists: left as it is, not computed again"; continue
     fi
     # only for a rollout in which every start was followed to the end and every check of the bookkeeping passed
     # (check 1, the size of the first mistake, is allowed to fail for a step longer than 8 fs only: see the rollout stage)
@@ -196,32 +226,54 @@ EOF
     [ $rc -eq 2 ] && continue
     [ $rc -eq 0 ] || exit 1
     TRAJ+=("$O/trajectories.npz")
-    DIRS+=("$O/energy_workers")
+    DIRS+=("$O/energy_workers_$STAMP")
     TODO="$TODO $S"
   done
-  [ "${#TRAJ[@]}" -gt 0 ] || { echo "no step length is left to compute"; exit 1; }
-  echo "total energy for the step lengths:$TODO"
+  if [ "${#TRAJ[@]}" -eq 0 ]; then
+    echo "nothing to compute: every step length in STEPS already has its result or has a start that was not followed to the end"; exit 0
+  fi
+  echo "total energy for the step lengths:$TODO (log: $LOG)"
   source env_train.sh >/dev/null 2>&1
   export OMP_NUM_THREADS=2
   # our own model's energy is not computed again: its states are the same in every file and its energy is in results/eval/r10/energy.json
   CUDA_VISIBLE_DEVICES="" python eval/energy_saved_organic.py --traj "${TRAJ[@]}" --chains published \
-      --out_dir "${DIRS[@]}" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3 > "$OUT/energy_$(date '+%Y%m%d_%H%M%S').log" 2>&1
+      --out_dir "${DIRS[@]}" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3 > "$LOG" 2>&1
   rc=$?
-  # exit code 1 can mean only that the exact trajectory's own energy check was above its limit (as in R08 and R10): the
-  # lines below say for each step length whether its result was written
+  # exit code 1 of the program: every result written, the exact trajectory's own energy check above its limit in at least one file
+  # exit code 3 of the program: at least one file has no result. The lines below say which.
   echo "$(date '+%F %T') total energy: exit code $rc"
   MISSING=0
+  DONE=()
   for S in $TODO; do
     O="$OUT/${S}fs"
-    if [ -e "$O/energy_workers/energy_organic.json" ]; then
-      cp "$O/energy_workers/energy_organic.json" "$O/energy.json"
-      echo "${S} fs: result written to $O/energy.json"
+    if [ -e "$O/energy_workers_$STAMP/energy_organic.json" ]; then
+      # copied under a temporary name and then renamed, so an energy.json that exists is complete
+      cp "$O/energy_workers_$STAMP/energy_organic.json" "$O/energy.json.tmp" && mv "$O/energy.json.tmp" "$O/energy.json" \
+        && echo "${S} fs: result written to $O/energy.json" && DONE+=("$O/energy.json")
     else
-      echo "${S} fs: NO RESULT WAS WRITTEN (the program stopped before it; see the energy log in $OUT)"; MISSING=1
+      echo "${S} fs: NO RESULT WAS WRITTEN (see $LOG); running this stage again computes it"; MISSING=1
     fi
   done
+  ABOVE=0
+  if [ "${#DONE[@]}" -gt 0 ]; then
+    python - "${DONE[@]}" <<'EOF'
+import json
+import sys
+above = 0
+for p in sys.argv[1:]:
+    c = json.load(open(p))["checks"]
+    ok = c["truth_keeps_its_total_energy"]
+    above += not ok
+    print(f"{p}: the exact trajectory's total energy changes by at most {c['truth_largest_change_from_start_K']:.2f} K per atom "
+          f"(typical start {c['truth_typical_largest_change_per_start_K']:.2f} K; limit 0.5 K): "
+          f"{'within the limit' if ok else 'ABOVE THE LIMIT (in R08 and R10 the same exact trajectory gave 3.7 K)'}")
+sys.exit(5 if above else 0)
+EOF
+    ABOVE=$?
+  fi
   [ $MISSING -eq 0 ] || exit 4
-  exit $rc
+  [ $rc -eq 0 ] || [ $rc -eq 1 ] || exit $rc
+  exit $ABOVE
 
 else
   echo "usage: [STEPS=\"8 1 4 16 32 64\"] bash scripts/run_r11.sh download|rollout|energy"; exit 1
