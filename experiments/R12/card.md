@@ -1,6 +1,6 @@
 # R12: our own models at other step lengths
 
-Status: proposed, not agreed (2 Dec 2026). Lauren, 2 Dec 2026: "okay can we train different step sizes and also look at different published models". The list of models and the cost below are for her to agree. Nothing here has been run. New code is reviewed by an independent agent before it runs.
+Status: agreed, code not yet written (3 Dec 2026). Lauren, 3 Dec 2026: "happy with those 7 models and cost - train model and generate the organic data, do the different timesteps and also do it for the sympeltic and original flashmd" and "time is not a problem". So: the seven models of Part B as listed (organic 64 fs included), the organic data up to 64 fs, and Part A. An organic 1 fs model was offered and not asked for; it is not in. New code is reviewed by an independent agent before it runs. The published models (the original family and the newer and symplectic ones) and a symplectic model of our own are separate cards (R11, R13).
 
 **Why this exists:** our organic model steps 8 fs and our main water model 16 fs. Every failure mode found so far (R07 to R10) was measured at one step length. This card trains the same kind of model at other step lengths with one recipe, so that each failure mode can be read against the length of the step. R11 does the same for the published models, which need no training.
 
@@ -59,7 +59,13 @@ What does each arm get that the others do not? Only the step length: the same st
 3. Organic, 5 ps rollout: more rollouts run away (more than 500 K per atom above the start) at 64 fs than at 8 fs: 55%.
 4. Organic: the 64 fs model breaks a bond in more of the 126 rollouts than the 8 fs model's 8: 65%.
 
-## For Lauren to decide
+## A rate measured since the card was written
+
+R10's log (read on 3 Dec): 3,150 single evaluations of PET-MAD took 5 seconds on the 8 cards of torrnode15 once the worker processes were running, about 630 a second. If a step of exact dynamics costs the same as one evaluation, the 13.4 million steps for the organic data take about 6 hours. This is still measured on a small batch before the full run.
+
+A free check comes with the data: the exact state after 8 fs is also saved on the way, and has to agree with the 8 fs target in the authors' file. If it does not, our exact dynamics differs from theirs and nothing is trained on it.
+
+## For Lauren to decide (answered on 3 Dec: the seven models as listed; Part A is included)
 
 1. Are these seven models the right list? An organic 1 fs model would add 13.5 hours on one card and almost no data cost. Leaving out the organic 64 fs model halves the cost of the organic data; the authors' own advice for organic systems is 8 fs (careful) to 16 fs (bold), so 32 fs is already beyond what they recommend.
 2. Part A can run before any training. Do you want it first?
