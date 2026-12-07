@@ -9,10 +9,13 @@
 #     tmux new-session -d -s r11x "WORKER_GPUS=0,1,2,3,4,5,6,7 bash scripts/run_r11_one_step.sh exact >> results/eval/run_r11_one_step.log 2>&1"
 #
 # Stage "model": one step of each model from R04's 126 starts -> results/eval/r11/one_step/model_states.npz
-# Stage "exact": the exact state after 1, 4, 8, 16, 32 and 64 fs (63,000 steps of exact dynamics in all), the
-#                comparison and two checks -> results/eval/r11/one_step/one_step.json. Exit code 0: written and both
-#                checks passed; 1: written and a check failed, or not written (the log says which).
-# Nothing is overwritten: an output that exists stops the stage.
+# Stage "exact": the exact state after 1, 4, 8, 16, 32 and 64 fs (63,000 steps of exact dynamics), the 1 fs and 4 fs
+#                states advanced to 8 fs for a check (5,544 more steps), the potential energy of every model state
+#                (756 evaluations), three checks and the comparison -> results/eval/r11/one_step/exact_states.npz and
+#                one_step.json. Exit code 0: written, every check passed, every start used. 1: written and a check
+#                failed or could not be made (or the built-in tests failed and nothing was run). 2: written, checks
+#                passed, a start was left out for some step length. Anything else: no result (the log says why).
+# Nothing is overwritten: an output that exists stops the stage. Each attempt's worker logs get a folder of their own.
 STAGE="${1:-}"
 OUT=results/eval/r11/one_step
 declare -A SHA=(                                          # as in scripts/run_r11.sh: the files R11 used
@@ -51,7 +54,7 @@ model_file() {
 
 if [ "$STAGE" = "model" ]; then
   [ -e "$OUT/model_states.npz" ] && { echo "$OUT/model_states.npz exists; nothing is overwritten"; exit 1; }
-  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/one_step_published_organic.py --selftest > results/eval/run_r11_one_step_selftest.log 2>&1
+  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/one_step_published_organic.py --selftest >> results/eval/run_r11_one_step_selftest.log 2>&1
   rc=$?
   echo "$(date '+%F %T') built-in tests: exit code $rc"
   [ $rc -eq 0 ] || { echo "the built-in tests failed (see results/eval/run_r11_one_step_selftest.log); nothing further is run"; exit 1; }
@@ -68,9 +71,15 @@ if [ "$STAGE" = "model" ]; then
 
 elif [ "$STAGE" = "exact" ]; then
   [ -e "$OUT/model_states.npz" ] || { echo "run the model stage first ($OUT/model_states.npz is missing)"; exit 1; }
-  [ -e "$OUT/one_step.json" ] && { echo "$OUT/one_step.json exists; nothing is overwritten"; exit 1; }
+  for f in one_step.json exact_states.npz; do
+    [ -e "$OUT/$f" ] && { echo "$OUT/$f exists; nothing is overwritten"; exit 1; }
+  done
   source env_train.sh >/dev/null 2>&1
-  CUDA_VISIBLE_DEVICES="" python eval/one_step_published_organic.py --stage exact --out_dir "$OUT" \
+  CUDA_VISIBLE_DEVICES="" python eval/one_step_published_organic.py --selftest >> results/eval/run_r11_one_step_selftest.log 2>&1
+  rc=$?
+  echo "$(date '+%F %T') built-in tests in this environment: exit code $rc"
+  [ $rc -eq 0 ] || { echo "the built-in tests failed (see results/eval/run_r11_one_step_selftest.log); nothing further is run"; exit 1; }
+  CUDA_VISIBLE_DEVICES="" python eval/one_step_published_organic.py --stage exact --out_dir "$OUT" --r11 results/eval/r11 \
       --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3
   rc=$?
   echo "$(date '+%F %T') exact states and comparison: exit code $rc"
