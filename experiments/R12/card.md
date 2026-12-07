@@ -43,8 +43,8 @@ What does each arm get that the others do not? Only the step length: the same st
 
 | Item | Where | Cost |
 |---|---|---|
-| Organic data up to 64 fs | torrnode15, 8 cards | 3 to 13 hours (half of that if the longest step is 32 fs) |
-| 3 water models | torrnode7, one card each | 21 hours each |
+| Organic data up to 64 fs | torrnode15, the 5 cards the water models do not use | about 10 hours at the rate read from R10's log (6 hours on all 8 cards); measured on a small batch first |
+| 3 water models | torrnode15, one 46 GB card each (a water model at batch 16 needs about 28 GB, more than a 24 GB card of torrnode7 has; the 1, 4 and 16 fs water models were trained on torrnode15) | 21 hours each |
 | 4 organic models | torrnode7, one card each | 13.5 hours each |
 | Total | | about 117 card-hours of training, plus 24 to 104 card-hours of data; one to two days if the seven train side by side |
 
@@ -58,6 +58,13 @@ What does each arm get that the others do not? Only the step length: the same st
 2. Water, 20 ps rollout: the energy lost per picosecond is larger at 64 fs than at 16 fs, and larger at 16 fs than at 1 fs: 55%.
 3. Organic, 5 ps rollout: more rollouts run away (more than 500 K per atom above the start) at 64 fs than at 8 fs: 55%.
 4. Organic: the 64 fs model breaks a bond in more of the 126 rollouts than the 8 fs model's 8: 65%.
+
+## Order of the work (7 Dec)
+
+1. Water pairs for 8, 32 and 64 fs (minutes, no graphics card), then the three water models on three cards of torrnode15.
+2. At the same time, the organic data on the other five cards of torrnode15: a timing batch first, then the full run.
+3. When the organic data is written and has passed its check against the authors' 8 fs targets: the four organic models on four free cards of torrnode7.
+4. While the models train: the code for rollouts at other step lengths (Part A and the tests of the new models), written and reviewed.
 
 ## A rate measured since the card was written
 
