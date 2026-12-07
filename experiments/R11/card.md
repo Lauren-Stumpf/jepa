@@ -1,6 +1,6 @@
 # R11: the published FlashMD models at every step length, on our organic test
 
-Status: prepared, not yet run (2 Dec 2026). Lauren, 2 Dec 2026: "okay can we train different step sizes and also look at different published models". It could not be run on 2 Dec because the link to Lauren's computer was down; she is asked for a written yes to the run with the costs below.
+Status: run on 3 Dec 2026, results below. Lauren, 2 Dec 2026: "okay can we train different step sizes and also look at different published models"; 3 Dec 2026: "do the different timesteps and also do it for the sympeltic and original flashmd", which was taken as the written yes for this run. A check of single model steps (eval/one_step_published_organic.py) is written and under review; it has not run.
 
 Code review.
 - First independent review (2 Dec): nothing blocking, four things to fix, all fixed. A rollout that returned a value that is not a number in the middle of several short steps kept being stepped; a failed check 1 was accepted for every step length instead of only for the long ones; one failing step length stopped all the later ones; the total-energy stage started its worker processes six times and recomputed our own model's energy. Its smaller suggestions are also in (the model files are fetched at one fixed version and each is compared with its expected sha256; the comparison with R10 can no longer pass without comparing anything; the longest bond of every rollout is now computed).
@@ -81,4 +81,52 @@ For reference, the 8 fs model in R10 at 192 fs: hydrogens 0.61 Å (seen) and 0.4
 
 ## Result
 
-Not yet run.
+Run on 3 Dec 2026 with the code at 00ca341. Fetch: 2 minutes. Rollouts: 18 minutes on one card of torrnode7 (my estimate was 15). Total energy: under 10 minutes on the 8 cards of torrnode15, most of it the worker programs starting (my estimates of 15 to 40 and then 10 to 25 minutes were too high).
+
+**Answer.** A shorter step did not help. Of the six published models, run with no corrections, the 16 fs model stays closest to the true path and changes the energy and the spin least. The 1 fs and 4 fs models are the furthest from the truth and gain energy. The 64 fs model breaks bonds.
+
+All values are at 192 fs. Each cell gives the first 63 starts (molecules our own model was trained on) and the other 63 (molecules our own model never saw). For the published models both sets are expected to be training molecules.
+
+| Step | Model steps | Hydrogens from the true position (Å) | Total energy per atom (K) | Temperature against the truth (K) | Spin change, middle start (degrees per ps) | Rollouts with a bond at twice its length (of 126) |
+|---|---|---|---|---|---|---|
+| 1 fs | 192 | 2.26, 2.09 | +866, +862 | +529, +589 | 205, 273 | 2 (starts 53, 55) |
+| 4 fs | 48 | 1.87, 1.80 | +619, +541 | +400, +364 | 158, 176 | 1 (start 59) |
+| 8 fs | 24 | 0.61, 0.47 | -212, -284 | -92, -149 | 51, 51 | 2 (starts 59, 96) |
+| 16 fs | 12 | 0.36, 0.29 | -135, -131 | -72, -64 | 16, 21 | 0 |
+| 32 fs | 6 | 0.52, 0.41 | -130, -125 | -93, -75 | 33, 35 | 1 (start 120) |
+| 64 fs | 3 | 0.69, 0.47 | +825, +452 | -84, -68 | 30, 39 | 5 (starts 25, 29, 42, 43, 51) |
+
+For scale: our own 8 fs model has hydrogens 0.29 and 0.30 Å from the true position and changes the spin by 10 and 16 degrees per ps. The exact trajectory changes the spin by 3.5 and 4.4 degrees per ps and its longest bond reaches 1.79 times its starting length. The total energy is an average over all atoms of a set; its uncertainty from which molecules were drawn is wide for the 64 fs model (+197 to +1,817 K and -27 to +1,205 K), because a few rollouts with broken bonds carry it.
+
+**What stands out.**
+- After the first 8 fs the hydrogens are 0.065 and 0.062 Å from the truth with the 1 fs model (8 steps), 0.034 and 0.032 Å with the 4 fs model (2 steps), and 0.017 and 0.015 Å with the 8 fs model (1 step).
+- The 1 fs model's total energy rises almost in a straight line: 43 K per atom after 8 fs and 866 K after 192 fs, about 4.5 K at every step. The 8 fs model loses about 9 K per step and the 16 fs model about 11 K per step. So a step 8 times shorter makes an energy mistake about half as large, and 8 times as many steps are needed.
+- With the 64 fs model the motion is colder than the truth (-84 and -68 K) while the total energy is far above it: the gain is potential energy, in stretched and broken bonds.
+- All six models keep the molecule as a whole at rest (at most 0.00002 Å per ps).
+
+**A limit of this run.** The exact trajectory is saved every 8 fs, so the 1 fs and 4 fs models were first compared after 8 and 2 of their steps. Whether a single 1 fs step is already poor, or only many of them, is what the check of single steps will show.
+
+**Predictions: 4 of 8 right.**
+1. Wrong. Eight steps of the 1 fs model leave hydrogens 0.065 and 0.062 Å from the truth, not below the 8 fs model's 0.017 and 0.015 Å.
+2. Right, narrowly in the second set: 64 fs 0.69 and 0.470 Å against 8 fs 0.61 and 0.466 Å.
+3. Wrong: the 1 fs model ends at 2.26 and 2.09 Å against 0.61 and 0.47 Å.
+4. Wrong: the 1, 4 and 64 fs models gain energy.
+5. Wrong in what I meant. As worded it holds (the 1 fs model loses no energy), but I expected a smaller change and the change is four times as large, upwards.
+6. Right.
+7. Right: 16 to 273 degrees per ps against the exact trajectory's 4.4.
+8. Right: one rollout with the 32 fs model and five with the 64 fs model.
+
+I expected the short steps to be the accurate ones and the damage to grow with the step. The run shows the opposite below 16 fs.
+
+**Checks.**
+- Model files: all six with the expected sha256; each file's own step equals the step it was run with.
+- 8 fs against R10: all 150 distances identical (largest difference 0.00 Å), no start left unfollowed. Its total energy agrees with R10's to 0.001 K.
+- Check 1 (first mistake against the distance moved): passed for 1, 4, 8, 16 and 32 fs. Failed for 64 fs, where it is accepted: the momentum mistake after one 64 fs step is 0.41 times the size of the momentum for hydrogens (limit 0.3); the position mistake is 0.15 Å of 0.73 Å moved, within the limit.
+- The same state stepped twice, masses, saved file read back, built-in tests: passed for all six.
+- No rollout returned a value that is not a number.
+- The exact trajectory's own total energy: 0.43 K for the typical start and 3.68 K for the worst, as in R08 and R10 (so the total-energy stage ended with exit code 5, as expected).
+- The analysis found the same bonds in all six files (1,345 and 1,572).
+- The numbers of states "evaluated now" in the total-energy log add up to 14,868.
+- 8 fs longest bonds against R10's card: the published model's start 59 at 2.23 times and our model's start 120 at 2.47 times, as in R10. By the rule of bonds.json (bonds found at the first time), a second rollout of the published 8 fs model, start 96, reaches 2.02 times; R10's analysis did not count that pair as a bond.
+
+**In the report.** Section 9 of "Failure modes of our FlashMD rollouts" has four graphs of these results against the step length.
