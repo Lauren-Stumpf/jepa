@@ -55,8 +55,10 @@ def build(base_path, base_step, base_data, step, data_pattern, name_pattern):
             assert stripped.split("#")[0].split(":")[1].strip() == str(base_step), f"{base_path}: unexpected timestep line: {line}"
             line = line[:line.index("timestep:")] + f"timestep: {step}            # fs; made by scripts/make_r12_configs.py from {base_path}"
             n_step += 1
-        elif stripped.startswith("#"):
-            line = line.replace(base_name, name).replace(f"{base_step} fs stride", f"{step} fs stride")
+        elif stripped.startswith("#"):                      # comments: keep them true for the new step length
+            line = line.replace(base_name, name).replace(f"{base_step} fs stride", f"{step} fs stride").replace(base_data.rstrip("/"), data.rstrip("/"))
+            line = line.replace("subset of the Zenodo 8 fs file", f"data at a step of {step} fs (targets from data/make_organic_strides.py, "
+                                "starting states of the Zenodo 8 fs file)")
         else:
             line = line.replace(base_data, data)
             if stripped.startswith("name:") and base_name in line:
