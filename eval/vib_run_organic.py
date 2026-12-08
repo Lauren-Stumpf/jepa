@@ -1,0 +1,263 @@
+"""
+R14, organic molecules: the runs behind the two graphs. See experiments/R14/card.md.
+
+Two stages, each started by hand (or by scripts/run_r14_organic.sh). Both run in the FlashMD environment
+(env.sh), where PET-MAD and the authors' published FlashMD models load.
+
+  truth   The true path of each of R04's 126 starts, recomputed with PET-MAD (the potential that made the
+          organic data; velocity Verlet, 0.25 fs), saved every 1 fs from 60 fs BEFORE the start to 260 fs
+          after it. R04 saved its true path only every 8 fs, which is too coarse to follow a vibration of
+          10 fs. The part before the start is made by reversing every momentum at the start, running
+          forwards, and reversing the momenta again: exact dynamics run backwards. It is needed so that the
+          average of a bond length "over the few cycles around a time" exists at the start itself.
+          Uses the worker processes of R04 (eval/petmad_worker.py through eval/rollout_error_organic.Exact).
+          Check: at 8, 16, ..., 192 fs the new path has to agree with the true path saved by R04.
+
+  model   One published FlashMD model (step 1 or 4 fs), stepped by the authors' own integrator class with
+          its energy rescaling switched off and nothing else correcting it (as R10 and R11):
+            single steps  one step from the true state at 0, 5, 10, ..., 195 fs after every start;
+            rollouts      from every start, fed its own output for 200 fs, every step saved.
+          Checks: after one step from a true state the model is much closer to the true next state than the
+          molecule moved (hydrogens and heavier atoms; positions and momenta); the same state twice gives
+          the same result; ASE's masses are the ones the analysis uses.
+
+Which molecules: R04's 126 starts are 63 states of 21 molecules our own 8 fs model was trained on and 63
+states of 21 molecules it never saw. The published models were trained by their authors on all 42.
+
+  python eval/vib_run_organic.py truth --traj results/eval/r04/trajectories.npz --out results/eval/r14/organic_truth.npz \
+      --worker_python /storage3/lauren/code/flashmd/.venv/bin/python --worker_gpus 0,1,2,3 --log_dir results/eval/r14/truth_workers
+  python eval/vib_run_organic.py model --truth results/eval/r14/organic_truth.npz --model <flashmd_1fs.pt> --step_fs 1 \
+      --out results/eval/r14/organic_1fs.npz
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+SAVE_FS = 1.0                # spacing of the saved true path
+RAW_FS = 0.25                # time step of the exact dynamics
+
+
+def rms(a):
+    return float(np.sqrt(np.mean(np.asarray(a, float) ** 2)))
+
+
+# ---------------------------------------------------------------- stage 1: the true path
+def true_paths(exact, starts, before_fs, after_fs, log=print):
+    """starts: list of dicts with numbers, masses, cell, q, p. exact(states, n_raw) advances every state by n_raw steps
+    of 0.25 fs and returns the lists of end positions and momenta. Returns times [T] (fs, 0 = the start) and lists
+    Q, P of arrays [T, n_atoms, 3] per start."""
+    raw = int(round(SAVE_FS / RAW_FS))
+    nb, na = int(round(before_fs / SAVE_FS)), int(round(after_fs / SAVE_FS))
+    S = len(starts)
+    Q = [np.empty((nb + na + 1,) + s["q"].shape) for s in starts]
+    P = [np.empty((nb + na + 1,) + s["p"].shape) for s in starts]
+    for s in range(S):
+        Q[s][nb], P[s][nb] = starts[s]["q"], starts[s]["p"]
+    t0 = time.time()
+    # backwards: reverse the momenta, run forwards, reverse the momenta of what is stored
+    cur = [(starts[s], starts[s]["q"], -starts[s]["p"]) for s in range(S)]
+    for k in range(1, nb + 1):
+        q, p = exact(cur, raw)
+        for s in range(S):
+            Q[s][nb - k], P[s][nb - k] = q[s], -p[s]
+        cur = [(starts[s], q[s], p[s]) for s in range(S)]
+        if k == 1 or k % 20 == 0 or k == nb:
+            log(f"  before the start: {k}/{nb} fs, {time.time() - t0:.0f} s", flush=True)
+    cur = [(starts[s], starts[s]["q"], starts[s]["p"]) for s in range(S)]
+    for k in range(1, na + 1):
+        q, p = exact(cur, raw)
+        for s in range(S):
+            Q[s][nb + k], P[s][nb + k] = q[s], p[s]
+        cur = [(starts[s], q[s], p[s]) for s in range(S)]
+        if k == 1 or k % 20 == 0 or k == na:
+            log(f"  after the start: {k}/{na} fs, {time.time() - t0:.0f} s", flush=True)
+    return SAVE_FS * (np.arange(nb + na + 1) - nb), Q, P
+
+
+def pad(arrays, nmax):
+    """List of [T, n, 3] -> [T, S, nmax, 3], NaN where a molecule has fewer atoms."""
+    T = arrays[0].shape[0]
+    out = np.full((T, len(arrays), nmax, 3), np.nan)
+    for s, a in enumerate(arrays):
+        out[:, s, :a.shape[1]] = a
+    return out
+
+
+def stage_truth(args):
+    from energy_saved_organic import read_cells
+    from rollout_error_organic import Exact
+    with np.load(args.traj, allow_pickle=False) as f:
+        z = {k: f[k] for k in ("numbers", "split", "molecule", "frame", "stride_fs", "truth_q", "truth_p")}
+    numbers = z["numbers"]
+    S, nmax = numbers.shape
+    if args.max_starts:
+        S = min(S, args.max_starts)
+    n_atoms = (numbers > 0).sum(1)
+    cells = read_cells({k: z[k][:S] for k in ("numbers", "split", "frame")}, args.train_xyz, args.test_xyz)
+    starts = [{"numbers": numbers[s, :n_atoms[s]].copy(), "masses": np.full(n_atoms[s], np.nan), "cell": np.asarray(cells[s], float),
+               "q": z["truth_q"][0, s, :n_atoms[s]].astype(float), "p": z["truth_p"][0, s, :n_atoms[s]].astype(float)} for s in range(S)]
+    os.makedirs(args.log_dir, exist_ok=True)
+    gpus = [g for g in args.worker_gpus.split(",") if g != ""]
+    exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.log_dir, stub=args.stub)
+    try:
+        times, Q, P = true_paths(exact, starts, args.before_fs, args.after_fs)
+        spc = exact.seconds_per_call
+    finally:
+        exact.close()
+    # check: the new path against the true path R04 saved every 8 fs
+    stride = float(z["stride_fs"])
+    worst = {}
+    for k in range(1, z["truth_q"].shape[0]):
+        t = k * stride
+        if t > args.after_fs:
+            break
+        i = int(np.argmin(np.abs(times - t)))
+        assert abs(times[i] - t) < 1e-9
+        worst[t] = max(float(np.abs(Q[s][i] - z["truth_q"][k, s, :n_atoms[s]]).max()) for s in range(S))
+    first, last = worst[min(worst)], worst[max(worst)]
+    ok = bool(first < args.agree_A)
+    print(f"check, the new true path against R04's: largest difference in any coordinate {first:.1e} A at {min(worst):g} fs "
+          f"(limit {args.agree_A:g} A), {last:.1e} A at {max(worst):g} fs: {'PASS' if ok else 'FAIL'}")
+    print(f"exact dynamics: {spc * 1000:.1f} ms per force call")
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    tmp = args.out + ".tmp.npz"
+    np.savez_compressed(tmp, times_fs=times, q=pad(Q, nmax), p=pad(P, nmax), numbers=numbers[:S], cells=np.stack([np.asarray(c, float) for c in cells]),
+                        split=z["split"][:S], molecule=z["molecule"][:S], frame=z["frame"][:S],
+                        checks=json.dumps({"agrees_with_r04": ok, "largest_difference_A_by_time_fs": {f"{t:g}": v for t, v in worst.items()},
+                                           "seconds_per_force_call": spc}))
+    os.replace(tmp, args.out)
+    print("wrote", args.out, "| check passed" if ok else "| THE CHECK FAILED")
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- stage 2: a published model
+def stage_model(args):
+    from published_rollout_organic import masses_agree, published_roller
+    with np.load(args.truth, allow_pickle=False) as f:
+        z = {k: f[k] for k in f.files}
+    times, numbers, cells = z["times_fs"], z["numbers"], z["cells"]
+    Tq, Tp = z["q"], z["p"]                                   # [T, S, nmax, 3]
+    S, nmax = numbers.shape
+    if args.max_starts:
+        S = min(S, args.max_starts)
+    n_atoms = (numbers > 0).sum(1)
+    i0 = int(np.argmin(np.abs(times)))
+    assert abs(times[i0]) < 1e-9 and abs(times[1] - times[0] - SAVE_FS) < 1e-9
+    per = int(round(args.step_fs / SAVE_FS))
+    assert abs(per * SAVE_FS - args.step_fs) < 1e-9 and per >= 1, "the step has to be a whole number of fs"
+    index = lambda t: i0 + int(round(t / SAVE_FS))            # noqa: E731
+
+    import torch
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    roll, info = published_roller(args.model, device, args.step_fs, 1)
+    worst, ok_m = masses_agree()
+    print("model:", info, flush=True)
+    print(f"check, masses: largest difference between ASE's masses and the analysis table {worst:.1e} amu: {'PASS' if ok_m else 'FAIL'}")
+
+    # ---- single steps from true states
+    one_times = np.arange(0.0, args.one_step_last_fs + 1e-9, args.one_step_every_fs)
+    assert index(one_times[-1]) + per < len(times)
+    one_q = np.full((len(one_times), S, nmax, 3), np.nan); one_p = np.full_like(one_q, np.nan)
+    t0 = time.time()
+    for s in range(S):
+        n = n_atoms[s]
+        for i, t in enumerate(one_times):
+            Q, P = roll(numbers[s, :n], Tq[index(t), s, :n], Tp[index(t), s, :n], cells[s], 1)
+            if len(Q) == 2:
+                one_q[i, s, :n], one_p[i, s, :n] = Q[1], P[1]
+        if (s + 1) % 20 == 0 or s + 1 == S:
+            print(f"single steps: {s + 1}/{S} starts, {time.time() - t0:.0f} s", flush=True)
+
+    # ---- check: the one-step mistake against what happened during the step
+    f0 = np.array([index(t) for t in one_times])
+    true_q, true_p, start_q = Tq[f0 + per][:, :S], Tp[f0 + per][:, :S], Tq[f0][:, :S]
+    c1 = {}
+    for name, sel in (("hydrogens", numbers[:S] == 1), ("heavier atoms", numbers[:S] > 1)):
+        m = np.broadcast_to(sel[None], true_q.shape[:3])
+        c1[name] = {"position_mistake_A": rms(one_q[m] - true_q[m]), "moved_A": rms(true_q[m] - start_q[m]),
+                    "momentum_mistake": rms(one_p[m] - true_p[m]), "momentum_size": rms(true_p[m])}
+        c1[name]["position_share"] = c1[name]["position_mistake_A"] / c1[name]["moved_A"]
+        c1[name]["momentum_share"] = c1[name]["momentum_mistake"] / c1[name]["momentum_size"]
+        print(f"check, {name}: position mistake {c1[name]['position_mistake_A']:.2e} A against {c1[name]['moved_A']:.2e} A moved; "
+              f"momentum mistake {c1[name]['momentum_share']:.3f} of the momentum size")
+    finite = bool(np.isfinite(one_q[:, numbers[:S] > 0]).all())
+    small = bool(finite and all(v["position_share"] < 0.3 and v["momentum_share"] < 0.3 for v in c1.values()))
+    print(f"check, the one-step mistake is small (limit 0.3 for each) and every single step returned numbers: {'PASS' if small else 'FAIL'}", flush=True)
+
+    # ---- check: the same state twice
+    n = n_atoms[0]
+    a = roll(numbers[0, :n], Tq[i0, 0, :n], Tp[i0, 0, :n], cells[0], 1); b = roll(numbers[0, :n], Tq[i0, 0, :n], Tp[i0, 0, :n], cells[0], 1)
+    twice = bool(np.array_equal(a[0][1], b[0][1]) and np.array_equal(a[1][1], b[1][1]))
+    print(f"check, the same state twice gives the same result: {'PASS' if twice else 'FAIL'}", flush=True)
+
+    # ---- rollouts
+    n_steps = int(np.floor(args.rollout_fs / args.step_fs + 1e-9))
+    assert i0 + n_steps * per < len(times)
+    RQ = np.full((n_steps + 1, S, nmax, 3), np.nan); RP = np.full_like(RQ, np.nan)
+    stopped = {}
+    t0 = time.time()
+    for s in range(S):
+        n = n_atoms[s]
+        Q, P = roll(numbers[s, :n], Tq[i0, s, :n], Tp[i0, s, :n], cells[s], n_steps)
+        good = len(Q) if np.isfinite(Q[-1]).all() and np.isfinite(P[-1]).all() else len(Q) - 1
+        for k in range(good):
+            RQ[k, s, :n], RP[k, s, :n] = Q[k], P[k]
+        if good < n_steps + 1:
+            stopped[int(s)] = int(good)
+        if (s + 1) % 10 == 0 or s + 1 == S:
+            print(f"rollouts: {s + 1}/{S} starts, {time.time() - t0:.0f} s", flush=True)
+    if stopped:
+        print(f"{len(stopped)} rollout(s) stopped being a number (start: first bad step): {stopped}")
+    checks = {"one_step_mistake": c1, "one_step_mistake_is_small": small, "same_state_twice_agrees": twice, "masses_agree": ok_m,
+              "rollouts_not_followed_to_the_end": stopped}
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    tmp = args.out + ".tmp.npz"
+    q0 = RQ[0].copy()
+    np.savez_compressed(tmp, step_fs=args.step_fs, model=json.dumps(info), starts=S, one_times_fs=one_times, one_q=one_q, one_p=one_p,
+                        roll_dq=(RQ - q0[None]).astype(np.float32), roll_p=RP.astype(np.float32), roll_q0=q0, checks=json.dumps(checks))
+    os.replace(tmp, args.out)
+    passed = small and twice and ok_m
+    print("wrote", args.out, "| all checks passed" if passed else "| A CHECK FAILED")
+    return 0 if passed else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="stage", required=True)
+    a = sub.add_parser("truth")
+    a.add_argument("--traj", default="results/eval/r04/trajectories.npz")
+    a.add_argument("--train_xyz", default="data/organic8/train.xyz")
+    a.add_argument("--test_xyz", default="data/organic8/test.xyz")
+    a.add_argument("--before_fs", type=float, default=60.0)
+    a.add_argument("--after_fs", type=float, default=260.0)
+    a.add_argument("--worker_python", required=True)
+    a.add_argument("--worker_gpus", default="0")
+    a.add_argument("--workers_per_gpu", type=int, default=3)
+    a.add_argument("--log_dir", required=True)
+    a.add_argument("--agree_A", type=float, default=1e-3, help="limit for the difference from R04's true path at its first saved time")
+    a.add_argument("--max_starts", type=int, default=0, help="only the first few starts (timing a small batch)")
+    a.add_argument("--stub", action="store_true", help="tests only: a made-up potential in place of PET-MAD")
+    a.add_argument("--out", required=True)
+    b = sub.add_parser("model")
+    b.add_argument("--truth", required=True)
+    b.add_argument("--model", required=True)
+    b.add_argument("--step_fs", type=float, required=True)
+    b.add_argument("--one_step_every_fs", type=float, default=5.0)
+    b.add_argument("--one_step_last_fs", type=float, default=195.0)
+    b.add_argument("--rollout_fs", type=float, default=200.0)
+    b.add_argument("--max_starts", type=int, default=0)
+    b.add_argument("--out", required=True)
+    args = ap.parse_args()
+    sys.exit(stage_truth(args) if args.stage == "truth" else stage_model(args))
+
+
+if __name__ == "__main__":
+    main()
