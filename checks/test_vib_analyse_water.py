@@ -66,7 +66,7 @@ def check(name, ok):
 
 def main():
     rng = np.random.default_rng(1)
-    R, M, T, dt = 2, 6, 8001, 0.25
+    R, M, T, dt = 4, 6, 8001, 0.25
     fake = Fake(R, M, rng)
     Q = np.empty((R, T, 3 * M, 3)); P = np.empty((R, T, 3 * M, 3))
     for f in range(T):
@@ -132,7 +132,39 @@ def main():
                 and abs(ex[0]["model_value"][0] - ex[0]["true_value"][0]) < 1e-6)
     own = np.array(ex[0]["own_spring_value"]); tv = np.array(ex[0]["true_value"])
     ok &= check(f"examples: the own spring follows a perfect spring for the first 40 fs (largest gap {np.abs(own - tv)[:160].max():.4f} A)", np.abs(own - tv)[:160].max() < 0.004)
+    # ---- what the independent review asked to add
+    al = res["models"]["4fs"]["one_step"]["H-O-H"]["swing_change_along"]["waves_by_group"]
+    ok &= check(f"change of swing size along the swing, per run: average {al['average']:.4f} +- {al['average_uncertainty']:.4f} degrees "
+                f"(planted -0.03 x {typical:.2f} = {-0.03 * typical:.4f}), from {al['groups']} runs",
+                al["groups"] == R and abs(al["average"] / typical + 0.03) < 0.012 and al["average_uncertainty"] < 0.02)
+    gv = g["value_error"]
+    ok &= check(f"the planted pattern stands far above its uncertainty: the average moves by {gv['range_of_the_average_along_the_cycle']:.4f} A along the cycle, "
+                f"known to {gv['typical_uncertainty_of_the_average']:.5f} A", gv["range_of_the_average_along_the_cycle"] > 20 * gv["typical_uncertainty_of_the_average"])
+    ctl = res["models"]["4fs"]["rollout_control"]["O-H"]
+    cr = np.array(ctl["swing_model_mean"]) / np.array(ctl["swing_true_mean"])
+    out_share = np.array(ctl["share_more_than_a_quarter_cycle_out"])
+    ok &= check(f"control (true path from another start time): swing ratio stays near 1 ({cr.min():.3f} to {cr.max():.3f}) and about half are more than a "
+                f"quarter cycle out ({out_share.mean():.2f})", abs(cr - 1).max() < 0.03 and 0.35 < out_share.mean() < 0.65 and "examples" not in ctl)
+    own = res["models"]["4fs"]["rollout"]["H-O-H"].get("own_resting_value")
+    ok &= check("swing about the model's own resting value: given for the angle (4 fs is under a quarter of its cycle), not for the bond",
+                own is not None and "own_resting_value" not in r2)
+    k20 = 20
+    ok &= check(f"swing about its own resting value after 20 steps: model over truth {own['swing_model_mean'][k20] / own['swing_true_mean'][k20]:.3f} (planted 0.80); "
+                f"not given near the ends", abs(own["swing_model_mean"][k20] / own["swing_true_mean"][k20] - 0.80) < 0.04
+                and own["swing_model_mean"][0] is None and own["swing_model_mean"][-1] is None)
+    ok &= check("medians are stored beside the means", len(r2["swing_model_median"]) == n_steps + 1)
+    # the rounding of the stored truth: about zero for this exact made-up truth, and found when the truth is rounded to 6 figures as the stored runs are
+    from eval.vib_analyse_water import prepare_truth
+    wb_, wa_ = vb.water_coordinates(3 * M)
+    exact_floor = kb["rounding_of_the_stored_truth"]
+    Q6 = np.vectorize(lambda v: float(f"{v:.5e}"))(Q[:1, :2000])
+    tr6 = prepare_truth(Q6, P[:1, :2000], fake.numbers, cell, fake.masses, wb_, wa_, log=lambda *a: None)
+    ok &= check(f"rounding of the stored truth: {exact_floor:.1e} A for the exact made-up truth, {tr6['kind']['O-H']['rounding_of_the_stored_truth']:.1e} A once it is "
+                f"rounded to 6 figures (expected between 4e-6 and 4e-5: the last digit kept is 1e-5 A below 10 A and 1e-4 A above)",
+                exact_floor < 2e-6 and 4e-6 < tr6["kind"]["O-H"]["rounding_of_the_stored_truth"] < 4e-5)
     import json
+    from eval.vib_analyse_water import clean_json
+    res = clean_json(res)
     json.dumps(res, allow_nan=False)
     if len(sys.argv) > 1:                               # python checks/test_vib_analyse_water.py some.json : keep the result, to try the plots on
         json.dump(res, open(sys.argv[1], "w"))

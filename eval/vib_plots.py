@@ -78,7 +78,8 @@ def graph1(res, model, kinds=None):
     plt = style()
     m = res["models"][model]
     kinds = kinds or choose_kinds(res, model)
-    rows = (("value_error", "Model minus truth:\nvalue", True), ("swing_error", "Model minus truth:\nswing size", True),
+    swing_key = "swing_change_along" if all("swing_change_along" in m["one_step"][k] for k in kinds) else "swing_error"
+    rows = (("value_error", "Model minus truth:\nvalue", True), (swing_key, "Change of swing size\ncaused by the error", True),
             ("timing_error_fs", "Model ahead (+) or behind (−)\nin its cycle (fs)", False))
     fig, axes = plt.subplots(len(rows), len(kinds), figsize=(PAGE_W, 1.9 * len(rows) + 0.5), squeeze=False, sharex="col")
     for j, kd in enumerate(kinds):
@@ -89,18 +90,22 @@ def graph1(res, model, kinds=None):
             f = sc if scaled else 1.0
             b = g[key]["binned"]
             x = arr(b["centre"])
+            mean = arr(b["mean"]) * f
             px, py = arr(g["points"]["position"]), arr(g["points"][key]) * f
             lo, hi = arr(b["quarter"]) * f, arr(b["three_quarters"]) * f
             ax.scatter(px, py, s=2, color=POINT, alpha=0.35, linewidths=0, rasterized=True, zorder=1)
-            ax.fill_between(x, lo, hi, color=MODEL, alpha=0.22, linewidth=0, zorder=2)
-            ax.plot(x, arr(b["mean"]) * f, color=MODEL, marker="o", markersize=2.5, zorder=3)
+            ax.fill_between(x, lo, hi, color=MODEL, alpha=0.18, linewidth=0, zorder=2)
+            if g[key].get("binned_mean_uncertainty") is not None:
+                u = 2.0 * arr(g[key]["binned_mean_uncertainty"]) * f
+                ax.fill_between(x, mean - u, mean + u, color=MODEL, alpha=0.55, linewidth=0, zorder=3)
+            ax.plot(x, mean, color=MODEL, marker="o", markersize=2.2, linewidth=1.0, zorder=4)
             ax.axhline(0.0, color=TRUTH, linewidth=0.6, linestyle=(0, (4, 3)), zorder=0)
             # limits from the middle half of the points, so that a few far points do not flatten the picture
-            span = np.nanmax(np.abs(np.concatenate([lo, hi, arr(b["mean"]) * f])))
+            span = np.nanmax(np.abs(np.concatenate([lo, hi, mean])))
             if np.isfinite(span) and span > 0:
                 ax.set_ylim(-2.6 * span, 2.6 * span)
             if j == 0:
-                ax.set_ylabel(label + (f"\n({unit})" if scaled and len(kinds) == 1 else ""))
+                ax.set_ylabel(label)
             if i == 0:
                 ax.set_title(kind_title(kd, res["kinds"][kd], m["step_fs"]))
             if scaled:
@@ -108,26 +113,31 @@ def graph1(res, model, kinds=None):
             if i == len(rows) - 1:
                 cycle_ticks(ax, kd)
                 ax.set_xlabel("Where it was in its cycle when the step started")
-    handles = [plt.Line2D([], [], color=MODEL, marker="o", markersize=2.5, label="average"),
-               plt.Rectangle((0, 0), 1, 1, color=MODEL, alpha=0.22, linewidth=0, label="middle half of the points"),
+    handles = [plt.Line2D([], [], color=MODEL, marker="o", markersize=2.2, linewidth=1.0, label="average"),
+               plt.Rectangle((0, 0), 1, 1, color=MODEL, alpha=0.55, linewidth=0, label="how well the average is known (2 standard errors)"),
+               plt.Rectangle((0, 0), 1, 1, color=MODEL, alpha=0.18, linewidth=0, label="middle half of the points"),
                plt.Line2D([], [], color=POINT, marker="o", markersize=2.5, linestyle="", label="one coordinate, one step")]
-    fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.02))
     fig.align_ylabels(axes[:, 0])
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.legend(handles=handles, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.03))
     return fig
 
 
 # ---------------------------------------------------------------- graph 2: single coordinates
 def graph2_examples(res, model, kinds=None, cycles_shown=6.0):
+    """Single coordinates through a rollout. The model's dots are joined by a line only where there are at least
+    four dots per cycle; with fewer, a line through the dots would draw a slow movement that is not there."""
     plt = style()
     m = res["models"][model]
     kinds = kinds or choose_kinds(res, model)
     n_ex = max(len(m["rollout"][k]["examples"]) for k in kinds)
-    fig, axes = plt.subplots(len(kinds), n_ex, figsize=(PAGE_W, 1.75 * len(kinds) + 0.6), squeeze=False)
+    fig, axes = plt.subplots(len(kinds), n_ex, figsize=(PAGE_W, 1.75 * len(kinds) + 1.0), squeeze=False)
+    any_unjoined = False
     for i, kd in enumerate(kinds):
-        sc, unit = scale_and_unit(kd)
-        sc = 1.0                                         # values themselves are shown in Angstrom or degrees
-        show = cycles_shown * res["kinds"][kd]["cycle_time_fs"]
+        cycle = res["kinds"][kd]["cycle_time_fs"]
+        join = m["step_fs"] <= 0.25 * cycle
+        any_unjoined |= not join
+        show = cycles_shown * cycle
         for j in range(n_ex):
             ax = axes[i, j]
             ex = m["rollout"][kd]["examples"]
@@ -135,54 +145,84 @@ def graph2_examples(res, model, kinds=None, cycles_shown=6.0):
                 ax.axis("off")
                 continue
             e = ex[j]
-            tt, tv = arr(e["true_time_fs"]), arr(e["true_value"]) * sc
-            mt, mv = arr(e["model_time_fs"]), arr(e["model_value"]) * sc
+            tt, tv = arr(e["true_time_fs"]), arr(e["true_value"])
+            mt, mv = arr(e["model_time_fs"]), arr(e["model_value"])
             show_j = min(show, tt[-1])
             a, b = tt <= show_j, mt <= show_j
-            ax.plot(tt[a], arr(e["kind_spring_value"])[a] * sc, color=SPRING2, linewidth=1.0, linestyle=(0, (1, 1.5)), zorder=1)
-            ax.plot(tt[a], arr(e["own_spring_value"])[a] * sc, color=SPRING, linewidth=1.0, linestyle=(0, (4, 2)), zorder=2)
+            ax.plot(tt[a], arr(e["kind_spring_value"])[a], color=SPRING2, linewidth=1.0, linestyle=(0, (1, 1.5)), zorder=1)
+            ax.plot(tt[a], arr(e["own_spring_value"])[a], color=SPRING, linewidth=1.0, linestyle=(0, (4, 2)), zorder=2)
             ax.plot(tt[a], tv[a], color=TRUTH, linewidth=1.6, zorder=3)
-            ax.plot(mt[b], mv[b], color=MODEL, linewidth=0.7, marker="o", markersize=3.2, zorder=4)
+            ax.plot(mt[b], mv[b], color=MODEL, linewidth=0.7 if join else 0.0, marker="o", markersize=3.2, zorder=4)
             ax.margins(x=0.02, y=0.08)
             if j == 0:
                 ax.set_ylabel(f"{kd}\n({'Å' if is_bond(kd) else 'degrees'})")
-    fig.supxlabel("Time since the start of the rollout (fs)", fontsize=SIZES[0])
+            if i == len(kinds) - 1:
+                ax.set_xlabel("Time since the start (fs)")
     handles = [plt.Line2D([], [], color=TRUTH, linewidth=1.6, label="truth"),
-               plt.Line2D([], [], color=MODEL, linewidth=0.7, marker="o", markersize=3.2, label=f"model, one dot per {m['step_fs']:g} fs step"),
-               plt.Line2D([], [], color=SPRING, linewidth=1.0, linestyle=(0, (4, 2)), label="perfect spring, this coordinate's own cycle time"),
-               plt.Line2D([], [], color=SPRING2, linewidth=1.0, linestyle=(0, (1, 1.5)), label="perfect spring, the kind's cycle time")]
-    fig.tight_layout(rect=(0, 0.10, 1, 1))
-    fig.legend(handles=handles, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.02))
+               plt.Line2D([], [], color=MODEL, linewidth=0.7, marker="o", markersize=3.2,
+                          label=f"model, one dot per {m['step_fs']:g} fs step" + (" (dots not joined where fewer than 4 per cycle)" if any_unjoined else "")),
+               plt.Line2D([], [], color=SPRING, linewidth=1.0, linestyle=(0, (4, 2)), label="perfect spring: this coordinate's own resting value and cycle time"),
+               plt.Line2D([], [], color=SPRING2, linewidth=1.0, linestyle=(0, (1, 1.5)), label="perfect spring: one resting value and cycle time for the whole kind")]
+    fig.tight_layout(rect=(0, 0.16, 1, 1))
+    fig.legend(handles=handles, loc="lower center", ncol=1, bbox_to_anchor=(0.5, -0.02))
     return fig
 
 
 # ---------------------------------------------------------------- graph 2: all coordinates
 def graph2_summary(res, model, kinds=None):
+    """Top row: average swing size against time. "about the true resting value" measures the model's swing from the
+    resting value of the TRUE bond at that time; the control line is the true path from another start time measured
+    the same way (a motion with nothing wrong with it and no relation to the truth): where the model's line is
+    no higher than the control, a rise is produced by the measurement and not by the model. "about its own resting
+    value" (only where there are at least four dots per cycle) does not have that problem.
+    Bottom row: out of every 100 coordinates, how many are more than a quarter of a cycle out; 50 means no relation."""
     plt = style()
     m = res["models"][model]
     kinds = kinds or choose_kinds(res, model)
-    fig, axes = plt.subplots(2, len(kinds), figsize=(PAGE_W, 4.2), squeeze=False, sharex="col")
+    control = m.get("rollout_control", {})
+    fig, axes = plt.subplots(2, len(kinds), figsize=(PAGE_W, 5.0), squeeze=False, sharex="col")
+    have_own = have_control = False
     for j, kd in enumerate(kinds):
         g = m["rollout"][kd]
         sc, unit = scale_and_unit(kd)
         t = arr(g["time_fs"])
         ax = axes[0, j]
-        ax.plot(t, arr(g["swing_true_mean"]) * sc, color=TRUTH, linewidth=1.6, label="truth")
-        ax.plot(t, arr(g["swing_model_mean"]) * sc, color=MODEL, marker="o", markersize=2.2, linewidth=0.9, label="model")
+        ax.plot(t, arr(g["swing_true_mean"]) * sc, color=TRUTH, linewidth=1.6)
+        if kd in control:
+            have_control = True
+            ax.plot(arr(control[kd]["time_fs"]), arr(control[kd]["swing_model_mean"]) * sc, color=POINT, linewidth=1.2, linestyle=(0, (4, 2)))
+        ax.plot(t, arr(g["swing_model_mean"]) * sc, color=MODEL, marker="o", markersize=2.0, linewidth=0.9)
+        own = g.get("own_resting_value")
+        if own is not None:
+            have_own = True
+            ax.plot(t, arr(own["swing_model_mean"]) * sc, color=SPRING, linewidth=1.3)
+            ax.plot(t, arr(own["swing_true_mean"]) * sc, color=TRUTH, linewidth=0.9, linestyle=(0, (1, 1.5)))
         ax.set_ylim(bottom=0)
         ax.set_title(f"{kd} {'bond length' if is_bond(kd) else 'angle'}\none cycle {res['kinds'][kd]['cycle_time_fs']:.1f} fs")
         ax.text(0.99, 0.04, unit, transform=ax.transAxes, ha="right", va="bottom", fontsize=SIZES[1], color=TRUTH)
         if j == 0:
             ax.set_ylabel("Average swing size")
-            ax.legend(loc="lower left")
         ax = axes[1, j]
-        ax.plot(t, 100.0 * arr(g["share_more_than_a_quarter_cycle_out"]), color=MODEL, marker="o", markersize=2.2, linewidth=0.9)
+        ax.axhline(50.0, color=TRUTH, linewidth=0.6, linestyle=(0, (4, 3)))
+        if kd in control:
+            ax.plot(arr(control[kd]["time_fs"]), 100.0 * arr(control[kd]["share_more_than_a_quarter_cycle_out"]), color=POINT, linewidth=1.2, linestyle=(0, (4, 2)))
+        ax.plot(t, 100.0 * arr(g["share_more_than_a_quarter_cycle_out"]), color=MODEL, marker="o", markersize=2.0, linewidth=0.9)
         ax.set_ylim(0, 100)
+        if j == len(kinds) - 1:
+            ax.text(0.99, 52.0, "50: no relation to the truth left", transform=ax.get_yaxis_transform(), ha="right", va="bottom", fontsize=SIZES[1], color=TRUTH)
         if j == 0:
-            ax.set_ylabel("Out of every 100, how many are\nmore than a quarter cycle out")
-    fig.supxlabel("Time since the start of the rollout (fs)", fontsize=SIZES[0])
+            ax.set_ylabel("Per 100: more than a\nquarter of a cycle out")
+        ax.set_xlabel("Time since the start (fs)")
+    handles = [plt.Line2D([], [], color=TRUTH, linewidth=1.6, label="truth"),
+               plt.Line2D([], [], color=MODEL, marker="o", markersize=2.0, linewidth=0.9, label="model (swing about the true resting value)")]
+    if have_control:
+        handles.append(plt.Line2D([], [], color=POINT, linewidth=1.2, linestyle=(0, (4, 2)), label="control: the true path from another start time, measured the same way"))
+    if have_own:
+        handles.append(plt.Line2D([], [], color=SPRING, linewidth=1.3, label="model, swing about its own resting value"))
+        handles.append(plt.Line2D([], [], color=TRUTH, linewidth=0.9, linestyle=(0, (1, 1.5)), label="truth, swing about its own resting value (same method)"))
     fig.align_ylabels(axes[:, 0])
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.04 * len(handles), 1, 1))
+    fig.legend(handles=handles, loc="lower center", ncol=1, bbox_to_anchor=(0.5, -0.02))
     return fig
 
 
@@ -192,9 +232,10 @@ def baselines(res, kinds=None):
     models = sorted(res["models"], key=lambda k: res["models"][k]["step_fs"])
     kinds = kinds or choose_kinds(res, models[0])
     rows = (("change_during_the_step", "change during the step (do nothing)", TRUTH, "s"), ("straight_line", "atoms keep their velocity", POINT, "D"),
-            ("kind_spring", "perfect spring, the kind's cycle time", SPRING2, "^"), ("own_spring", "perfect spring, own cycle time", SPRING, "v"),
+            ("kind_spring", "perfect spring: one resting value and cycle time for the whole kind", SPRING2, "^"),
+            ("own_spring", "perfect spring: the coordinate's own resting value and cycle time", SPRING, "v"),
             ("model", "model", MODEL, "o"))
-    fig, axes = plt.subplots(1, len(kinds), figsize=(PAGE_W, 0.5 + 0.42 * len(models) * 1.6 + 1.0), squeeze=False, sharey=True)
+    fig, axes = plt.subplots(1, len(kinds), figsize=(PAGE_W, 0.5 + 0.42 * len(models) * 1.6 + 1.6), squeeze=False, sharey=True)
     for j, kd in enumerate(kinds):
         ax = axes[0, j]
         sc, unit = scale_and_unit(kd)
@@ -211,8 +252,8 @@ def baselines(res, kinds=None):
         ax.set_title(f"{kd} {'bond length' if is_bond(kd) else 'angle'}")
         ax.set_xlabel(f"Typical error after one step ({unit})")
         ax.grid(axis="x", color="#D3D1C7", linewidth=0.4, zorder=0)
-    fig.legend(loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.02))
-    fig.tight_layout(rect=(0, 0.14, 1, 1))
+    fig.tight_layout(rect=(0, 0.30, 1, 1))
+    fig.legend(loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.02))
     return fig
 
 

@@ -98,8 +98,10 @@ def test_analysis():
                 "roll_dq": (RQ - q0[None]).astype(np.float64 if perfect else np.float32), "roll_p": RP.astype(np.float64 if perfect else np.float32), "roll_q0": q0}
 
     ok = True
-    res = analyse(times, Tq, Tp, numbers, {"1fs": model_file(False)}, log=lambda *a: None)
-    json.dumps(res, allow_nan=False)
+    molecule = np.array([f"m{i // 2:02d}" for i in range(M)])      # two "starts" per molecule label: 20 groups
+    res = analyse(times, Tq, Tp, numbers, {"1fs": model_file(False)}, molecule=molecule, log=lambda *a: None)
+    from eval.vib_analyse_water import clean_json
+    json.dumps(clean_json(res), allow_nan=False)
     ok &= check(f"kinds found and analysed: {sorted(res['kinds'])}", sorted(res["kinds"]) == ["H-O-H", "O-H"] and res["kinds"]["O-H"]["coordinates"] == 2 * M)
     ok &= check(f"cycle times: O-H {res['kinds']['O-H']['cycle_time_fs']:.2f} fs (9.0 to 9.6), H-O-H {res['kinds']['H-O-H']['cycle_time_fs']:.2f} fs (19 to 21)",
                 9.0 <= res["kinds"]["O-H"]["cycle_time_fs"] <= 9.6 and 19.0 <= res["kinds"]["H-O-H"]["cycle_time_fs"] <= 21.0)
@@ -119,6 +121,16 @@ def test_analysis():
                 f"ahead by {te[100]:.2f} and {te[200]:.2f} fs (planted 1.0, 2.0)",
                 abs(ratio[100] - 0.80) < 0.03 and abs(ratio[200] - 0.60) < 0.03 and abs(te[100] - 1.0) < 0.15 and abs(te[200] - 2.0) < 0.2)
     ok &= check("one-step times 0 to 195 fs are all used", res["models"]["1fs"]["one_step_times_used_fs"] == one_times.tolist())
+    al = res["models"]["1fs"]["one_step"]["H-O-H"]["swing_change_along"]["waves_by_group"]
+    ok &= check(f"change of swing size along the swing, per molecule: average {al['average']:.4f} +- {al['average_uncertainty']:.4f} degrees "
+                f"(planted {-0.03 * typical:.4f}), from {al['groups']} molecules", al["groups"] == M // 2 and abs(al["average"] / typical + 0.03) < 0.012)
+    ctl = res["models"]["1fs"]["rollout_control"]["O-H"]
+    cr = np.array(ctl["swing_model_mean"]) / np.array(ctl["swing_true_mean"])
+    ok &= check(f"control (true path of another start of the same molecule): present, swing ratio {np.nanmin(cr):.2f} to {np.nanmax(cr):.2f}, no examples",
+                "examples" not in ctl and np.isfinite(cr).all() and ctl["coordinates_kept"] == 2 * M)
+    own = r2.get("own_resting_value")
+    ok &= check(f"swing about the model's own resting value after 100 steps: model over truth {own['swing_model_mean'][100] / own['swing_true_mean'][100]:.3f} (planted 0.80)",
+                abs(own["swing_model_mean"][100] / own["swing_true_mean"][100] - 0.80) < 0.04 and own["swing_model_mean"][0] is None)
 
     # a model that equals the truth: every error is exactly zero
     res0 = analyse(times, Tq, Tp, numbers, {"1fs": model_file(True)}, log=lambda *a: None)

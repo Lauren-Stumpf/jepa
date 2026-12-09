@@ -15,19 +15,27 @@
 #      tmux new-session -d -s r14o "GPUS='5 6' bash scripts/run_r14.sh organic_models >> results/eval/r14/run_organic.log 2>&1"
 # 6. Organic, the numbers (processors only):
 #      bash scripts/run_r14.sh organic_numbers >> results/eval/r14/run_organic.log 2>&1
-# Pictures: python eval/vib_plots.py results/eval/r14/water.json --out_dir results/eval/r14/figures  (and organic.json)
+# Pictures: python "$CODE_DIR/eval/vib_plots.py" results/eval/r14/water.json --out_dir results/eval/r14/figures  (and organic.json)
 #
 # Nothing is overwritten: a stage refuses to start if a file it would write exists.
+#
+# Where things are. The CODE is the copy of the repository this script sits in. The DATA and RESULTS (results/runs,
+# results/eval, data/organic8/*.xyz, which are not in git) are looked for in the folder the script is started from.
+# So the script can be started from the main copy on the cluster (/storage3/lauren/code/jepa) while the code comes
+# from a separate checkout of the R14 branch, without changing the main copy's files:
+#     cd /storage3/lauren/code/jepa && bash /storage3/lauren/code/jepa_r14/scripts/run_r14.sh water_try
 STAGE="${1:-}"
+CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ -d results/runs ] && [ -d data/water/pairs ] || { echo "start this script from the copy of the repository that holds results/ and data/ (now in $(pwd))"; exit 1; }
 OUT=results/eval/r14
 FLASH_PY=/storage3/lauren/code/flashmd/.venv/bin/python
 export HF_HOME="${HF_HOME:-/scratch/local/ssd/lauren/hf_cache}"
 export HF_HUB_OFFLINE=1
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 mkdir -p "$OUT"
-CODE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
-echo "== $(date '+%F %T') run_r14.sh ${STAGE:-(no stage)} on $(hostname -s), code version $CODE"
+CODE="$(git -C "$CODE_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+[ -n "$(git -C "$CODE_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
+echo "== $(date '+%F %T') run_r14.sh ${STAGE:-(no stage)} on $(hostname -s), code $CODE_DIR at version $CODE, data and results in $(pwd)"
 
 refuse_if_exists() { for f in "$@"; do [ -e "$f" ] && { echo "$f already exists; move it away before running this stage"; exit 1; }; done; }
 need() { for f in "$@"; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done; }
@@ -42,15 +50,15 @@ model_file() {
 }
 
 if [ "$STAGE" = "water_try" ]; then
-  source env_train.sh >/dev/null 2>&1
+  source "$CODE_DIR/env_train.sh" >/dev/null 2>&1
   need results/runs/flashmd_water1_scratch/model.pt configs/flashmd_water1_scratch.yaml
   T="$OUT/try_water_1fs.npz"; rm -f "$T"
-  /usr/bin/time -v env CUDA_VISIBLE_DEVICES="${GPU:-2}" python eval/vib_run_water.py results/runs/flashmd_water1_scratch/model.pt configs/flashmd_water1_scratch.yaml \
+  /usr/bin/time -v env CUDA_VISIBLE_DEVICES="${GPU:-2}" python "$CODE_DIR/eval/vib_run_water.py" results/runs/flashmd_water1_scratch/model.pt configs/flashmd_water1_scratch.yaml \
       --step_fs 1 --max_runs 2 --rollout_fs 20 --one_step_last_fs 370 --out "$T" 2>&1 | grep -v "^\s*\(Page\|Swaps\|File system\|Socket\|Signals\|Voluntary\|Involuntary\|Average\|Major\|Minor\|Exit\|Command being\)"
   echo "$(date '+%F %T') water_try: exit code ${PIPESTATUS[0]}"
 
 elif [ "$STAGE" = "water" ]; then
-  source env_train.sh >/dev/null 2>&1
+  source "$CODE_DIR/env_train.sh" >/dev/null 2>&1
   read -r -a CARDS <<< "${GPUS:-2 3 4}"
   [ "${#CARDS[@]}" -eq 3 ] || { echo "GPUS must list three graphics cards"; exit 1; }
   STEPS=(1 4 16)
@@ -61,7 +69,7 @@ elif [ "$STAGE" = "water" ]; then
   PIDS=()
   for i in 0 1 2; do
     S=${STEPS[$i]}
-    CUDA_VISIBLE_DEVICES=${CARDS[$i]} python eval/vib_run_water.py "results/runs/flashmd_water${S}_scratch/model.pt" "configs/flashmd_water${S}_scratch.yaml" \
+    CUDA_VISIBLE_DEVICES=${CARDS[$i]} python "$CODE_DIR/eval/vib_run_water.py" "results/runs/flashmd_water${S}_scratch/model.pt" "configs/flashmd_water${S}_scratch.yaml" \
         --step_fs "$S" --out "$OUT/water_${S}fs.npz" > "$OUT/water_${S}fs.log" 2>&1 &
     PIDS+=($!)
     echo "$(date '+%F %T') started the ${S} fs water model on graphics card ${CARDS[$i]} (log $OUT/water_${S}fs.log)"
@@ -73,17 +81,17 @@ elif [ "$STAGE" = "water" ]; then
   exit $RC
 
 elif [ "$STAGE" = "water_numbers" ]; then
-  source env_train.sh >/dev/null 2>&1
+  source "$CODE_DIR/env_train.sh" >/dev/null 2>&1
   need "$OUT/water_1fs.npz" "$OUT/water_4fs.npz" "$OUT/water_16fs.npz"
   refuse_if_exists "$OUT/water.json"
-  CUDA_VISIBLE_DEVICES="" python eval/vib_analyse_water.py --models "$OUT/water_1fs.npz" "$OUT/water_4fs.npz" "$OUT/water_16fs.npz" --out "$OUT/water.json"
+  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/eval/vib_analyse_water.py" --models "$OUT/water_1fs.npz" "$OUT/water_4fs.npz" "$OUT/water_16fs.npz" --out "$OUT/water.json"
   rc=$?; echo "$(date '+%F %T') water numbers: exit code $rc"; exit $rc
 
 elif [ "$STAGE" = "organic_truth" ]; then
   need results/eval/r04/trajectories.npz data/organic8/train.xyz data/organic8/test.xyz "$FLASH_PY" "$HOME/.cache/pet-mad/pet-mad-1.0.0.pt"
   refuse_if_exists "$OUT/organic_truth.npz"
   STAMP="$(date '+%Y%m%d_%H%M%S')"
-  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/vib_run_organic.py truth --traj results/eval/r04/trajectories.npz --out "$OUT/organic_truth.npz" \
+  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" "$CODE_DIR/eval/vib_run_organic.py" truth --traj results/eval/r04/trajectories.npz --out "$OUT/organic_truth.npz" \
       --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,4,5,6,7}" --workers_per_gpu 3 --log_dir "$OUT/truth_workers_$STAMP" ${MAX_STARTS:+--max_starts "$MAX_STARTS"}
   rc=$?; echo "$(date '+%F %T') organic true paths: exit code $rc"; exit $rc
 
@@ -97,7 +105,7 @@ elif [ "$STAGE" = "organic_models" ]; then
   for i in 0 1; do
     S=${STEPS[$i]}
     MODEL="$(model_file "$S")" || exit 1
-    CUDA_VISIBLE_DEVICES=${CARDS[$i]} "$FLASH_PY" eval/vib_run_organic.py model --truth "$OUT/organic_truth.npz" --model "$MODEL" --step_fs "$S" \
+    CUDA_VISIBLE_DEVICES=${CARDS[$i]} "$FLASH_PY" "$CODE_DIR/eval/vib_run_organic.py" model --truth "$OUT/organic_truth.npz" --model "$MODEL" --step_fs "$S" \
         --out "$OUT/organic_${S}fs.npz" ${MAX_STARTS:+--max_starts "$MAX_STARTS"} > "$OUT/organic_${S}fs.log" 2>&1 &
     PIDS+=($!)
     echo "$(date '+%F %T') started the published ${S} fs model on graphics card ${CARDS[$i]} (log $OUT/organic_${S}fs.log)"
@@ -111,7 +119,7 @@ elif [ "$STAGE" = "organic_models" ]; then
 elif [ "$STAGE" = "organic_numbers" ]; then
   need "$OUT/organic_truth.npz" "$OUT/organic_1fs.npz" "$OUT/organic_4fs.npz"
   refuse_if_exists "$OUT/organic.json"
-  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/vib_analyse_organic.py --truth "$OUT/organic_truth.npz" --models "$OUT/organic_1fs.npz" "$OUT/organic_4fs.npz" --out "$OUT/organic.json"
+  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" "$CODE_DIR/eval/vib_analyse_organic.py" --truth "$OUT/organic_truth.npz" --models "$OUT/organic_1fs.npz" "$OUT/organic_4fs.npz" --out "$OUT/organic.json"
   rc=$?; echo "$(date '+%F %T') organic numbers: exit code $rc"; exit $rc
 
 else

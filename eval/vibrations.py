@@ -25,9 +25,12 @@ Words used here.
   swing size      the largest distance from the mean that a perfect spring with this value and
                   rate would reach (same unit as the coordinate). For a perfect spring it is
                   constant in time.
-  clean share     the share of a coordinate's movement that happens at its main cycle time (within
-                  20% of it). Near 1: a clean vibration. Small: the coordinate mostly drifts or
-                  moves irregularly, and "position in the cycle" means little for it.
+  clean share     the share of a coordinate's FAST movement that happens at its main cycle time
+                  (within 20% of it). The analysis scripts compute it after the slow drift of the
+                  resting value (the local mean) has been taken out, so it does not ask "does this
+                  coordinate drift?" but "is what is left one vibration, or several mixed?".
+                  Near 1: one clean vibration. Small: several motions mixed, and "position in the
+                  cycle" means little.
 
 Units: positions in Angstrom; momenta in ASE units (sqrt(eV amu)); masses in amu; time in fs.
 A velocity in Angstrom per fs is FS * p / m.
@@ -294,22 +297,96 @@ def binned(position, y, n_bins=24):
     return out
 
 
+def wave_coefficients(position, y):
+    """Least-squares fit of  y = a0 + a1 cos(2 pi x) + b1 sin(2 pi x) + a2 cos(4 pi x) + b2 sin(4 pi x)
+    with x the position in the cycle. Returns the five numbers [a0, a1, b1, a2, b2] and the number of
+    values used, or (None, n) with fewer than 8 values. Values that are not numbers are left out."""
+    position, y = np.asarray(position, float), np.asarray(y, float)
+    ok = np.isfinite(position) & np.isfinite(y)
+    position, y = position[ok], y[ok]
+    if len(y) < 8:
+        return None, int(len(y))
+    a = TWO_PI * position
+    A = np.stack([np.ones_like(a), np.cos(a), np.sin(a), np.cos(2 * a), np.sin(2 * a)], 1)
+    coef, *_ = np.linalg.lstsq(A, y, rcond=None)
+    return coef, int(len(y))
+
+
 def first_two_waves(position, y):
-    """How y depends on the position in the cycle, summarised by three numbers fitted by least
-    squares to  y = average + once * cos(2 pi (position - a)) + twice * cos(4 pi (position - b)):
+    """How y depends on the position in the cycle, summarised by three numbers (wave_coefficients):
       average   the part of y that is the same everywhere in the cycle;
       once      the size of the part that goes up and down ONCE per cycle (opposite sign at
                 opposite places in the cycle);
       twice     the size of the part that goes up and down TWICE per cycle (the same at opposite
                 places in the cycle).
-    Also returns `spread`, the standard deviation of y. position, y: 1-D arrays."""
-    position, y = np.asarray(position, float), np.asarray(y, float)
-    ok = np.isfinite(position) & np.isfinite(y)
-    position, y = position[ok], y[ok]
-    if len(y) < 8:
-        return {"average": None, "once": None, "twice": None, "spread": None, "count": int(len(y))}
-    a = TWO_PI * position
-    A = np.stack([np.ones_like(a), np.cos(a), np.sin(a), np.cos(2 * a), np.sin(2 * a)], 1)
-    coef, *_ = np.linalg.lstsq(A, y, rcond=None)
+    Also returns `spread`, the standard deviation of y. `once` and `twice` are sizes, so they are
+    never exactly zero even when there is no pattern: use waves_by_group for how well they are known."""
+    coef, n = wave_coefficients(position, y)
+    if coef is None:
+        return {"average": None, "once": None, "twice": None, "spread": None, "count": n}
+    y = np.asarray(y, float)
+    ok = np.isfinite(np.asarray(position, float)) & np.isfinite(y)
     return {"average": float(coef[0]), "once": float(np.hypot(coef[1], coef[2])), "twice": float(np.hypot(coef[3], coef[4])),
-            "spread": float(y.std()), "count": int(len(y))}
+            "spread": float(y[ok].std()), "count": n}
+
+
+def waves_by_group(position, y, group):
+    """The fit of wave_coefficients made separately in every group (a run of the liquid, a molecule).
+    Samples inside one group are not independent of each other (the same bonds are seen many times);
+    different groups are. So the spread of the fitted numbers across groups says how well they are
+    known. Returns the mean across groups of average, once and twice (once and twice from the mean
+    coefficients, so a pattern that points different ways in different groups cancels), and for each
+    its uncertainty: the standard error across groups (for once and twice: of the two coefficients,
+    combined). A `once` or `twice` below about twice its uncertainty cannot be told from no pattern."""
+    position, y, group = np.asarray(position, float), np.asarray(y, float), np.asarray(group)
+    coefs = []
+    for g in np.unique(group):
+        sel = group == g
+        c, _ = wave_coefficients(position[sel], y[sel])
+        if c is not None:
+            coefs.append(c)
+    out = {"groups": len(coefs)}
+    if len(coefs) < 3:
+        out.update({k: None for k in ("average", "average_uncertainty", "once", "once_uncertainty", "twice", "twice_uncertainty")})
+        return out
+    C = np.stack(coefs)
+    m, se = C.mean(0), C.std(0, ddof=1) / np.sqrt(len(C))
+    out.update({"average": float(m[0]), "average_uncertainty": float(se[0]),
+                "once": float(np.hypot(m[1], m[2])), "once_uncertainty": float(np.hypot(se[1], se[2])),
+                "twice": float(np.hypot(m[3], m[4])), "twice_uncertainty": float(np.hypot(se[3], se[4]))})
+    return out
+
+
+def binned_uncertainty(position, y, group, n_bins=24):
+    """For the averages of `binned`: how well each is known, from the spread across groups. For every
+    part of the cycle, the standard error across groups of the groups' own averages there (None where
+    fewer than 3 groups have values)."""
+    position, y, group = np.asarray(position, float), np.asarray(y, float), np.asarray(group)
+    ok = np.isfinite(position) & np.isfinite(y)
+    position, y, group = position[ok], y[ok], group[ok]
+    which = np.minimum((position * n_bins).astype(int), n_bins - 1)
+    labels = np.unique(group)
+    means = np.full((len(labels), n_bins), np.nan)
+    for i, g in enumerate(labels):
+        sel = group == g
+        cnt = np.bincount(which[sel], minlength=n_bins)
+        tot = np.bincount(which[sel], weights=y[sel], minlength=n_bins)
+        means[i] = np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
+    out = []
+    for b in range(n_bins):
+        v = means[:, b][np.isfinite(means[:, b])]
+        out.append(float(v.std(ddof=1) / np.sqrt(len(v))) if len(v) >= 3 else None)
+    return out
+
+
+def swing_change_along(x_model, rate_model, x_true, rate_true, mean, period_fs):
+    """The change of the swing size that the model's error causes, to first order in the error: the
+    part of the error that points along the swing. Unlike swing_size(model) - swing_size(truth) it is
+    not pushed upwards by random error (a distance grows on average when noise is added to it), so
+    its average is zero for a model whose error has no preferred direction. For a model whose swing
+    is the truth's times a factor f it is exactly (f - 1) x the true swing. Same unit as x."""
+    k = period_fs / TWO_PI
+    d, r = np.asarray(x_true, float) - mean, np.asarray(rate_true, float) * k
+    size = np.sqrt(d ** 2 + r ** 2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return ((np.asarray(x_model, float) - x_true) * d + (np.asarray(rate_model, float) - rate_true) * k * r) / size

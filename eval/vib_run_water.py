@@ -9,8 +9,11 @@ For one model (step length 1, 4 or 16 fs) and the 28 water test runs (the same l
 runs never used in training) it saves:
 
   single steps   the model's output after ONE step from the true stored state at the times
-                 0, 37, 74, ... fs of every test run (37 fs is not a multiple of any cycle time of
-                 water, so the bonds are caught at all places in their cycle).
+                 0, 37, 74, ... fs of every test run. Bonds have cycle times spread around 9.3 fs and
+                 are at different places in their cycle at any one time, so all places in the cycle
+                 are covered. (37 fs is close to 4 cycles of 9.25 fs: one bond with exactly that
+                 cycle time would be caught at the same place every time; the averages over all bonds
+                 are not affected.)
   rollouts       from the true stored state at 100, 600, 1100 and 1600 fs of every test run
                  (112 starts), the model fed its own output for about 200 fs, every step saved.
                  (R02 started at 0, 500, 1000 and 1500 fs; here every start is moved 100 fs later,
@@ -29,7 +32,8 @@ Checks (printed, saved in the file; the exit code is 1 if one fails):
   2. after one step from a true state the model is much closer to the true next state than the
      state moved during the step, for hydrogens and oxygens separately, positions and momenta
      (a wrong unit, mass or momentum convention would make the two about equal);
-  3. the same state stepped twice gives the same result.
+  3. the same state stepped twice gives the same result (to 1e-6: two calls on a graphics card may
+     differ in the last digits).
 
   python eval/vib_run_water.py results/runs/flashmd_water1_scratch/model.pt configs/flashmd_water1_scratch.yaml \
       --step_fs 1 --out results/eval/r14/water_1fs.npz
@@ -143,8 +147,18 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
+    # The stored runs are read first, by worker processes, BEFORE torch is imported and the model is put on the
+    # graphics card: the workers never see the graphics card (the rule of eval/rollout_error_water.py).
+    names, dirs = test_run_dirs(args.manifest, args.runs_root)
+    if args.max_runs:
+        names, dirs = names[:args.max_runs], dirs[:args.max_runs]
+    t0 = time.time()
+    Q, P, numbers, cell = load_runs(dirs, args.workers)
+    R, _, N, _ = Q.shape
+    print(f"read {R} test runs ({N} atoms, box {cell[0]:.3f} A) in {time.time() - t0:.0f} s", flush=True)
+
     import ase
-    import torch
+    import torch  # noqa: F401
     import yaml
     from eval.eval_onestep import _metatrain_one_step, load_flashmd
     from eval.qtip4pf_ase import config_masses
@@ -153,19 +167,11 @@ def main():
     difference = bool(cfg["architecture"]["model"]["predict_momenta_as_difference"])
     assert abs(float(cfg["architecture"]["training"]["timestep"]) - args.step_fs) < 1e-9, "the config is for another step length"
     masses_z = config_masses(args.config)
+    masses = np.array([masses_z[int(z)] for z in numbers])
     model = load_flashmd(args.model, args.step_fs, args.device)
     model_dt = float(model.module.timestep)
     assert abs(model_dt - args.step_fs) < 1e-6, f"the model steps {model_dt} fs, not {args.step_fs} fs"
     print(f"model {args.model}: step {model_dt:g} fs, predicts the {'change of the momentum' if difference else 'momentum itself'}", flush=True)
-
-    names, dirs = test_run_dirs(args.manifest, args.runs_root)
-    if args.max_runs:
-        names, dirs = names[:args.max_runs], dirs[:args.max_runs]
-    t0 = time.time()
-    Q, P, numbers, cell = load_runs(dirs, args.workers)
-    R, _, N, _ = Q.shape
-    masses = np.array([masses_z[int(z)] for z in numbers])
-    print(f"read {R} test runs ({N} atoms, box {cell[0]:.3f} A) in {time.time() - t0:.0f} s", flush=True)
     step = make_step(model, numbers, cell, masses, args.device, difference)
     per_step = frame_of(args.step_fs)
     is_h = numbers == 1
@@ -178,8 +184,10 @@ def main():
         a.set_momenta(P[r, f], apply_constraint=False)
         q_ref, p_ref = _metatrain_one_step(a, model, args.step_fs, args.device, True, difference, masses_z)
         q_b, p_b = step(Q[r, f][None], P[r, f][None])
-        worst_q = max(worst_q, float((np.abs(q_b[0] - q_ref) / np.maximum(np.abs(q_ref), 1.0)).max()))
-        worst_p = max(worst_p, float(np.abs(p_b[0] - p_ref).max() / np.sqrt((p_ref ** 2).mean())))
+        dq_ = float((np.abs(q_b[0] - q_ref) / np.maximum(np.abs(q_ref), 1.0)).max())
+        dp_ = float(np.abs(p_b[0] - p_ref).max() / np.sqrt((p_ref ** 2).mean()))
+        worst_q = dq_ if not (dq_ <= worst_q) else worst_q          # written so that a value that is not a number is kept
+        worst_p = dp_ if not (dp_ <= worst_p) else worst_p
     checks["batched_step_agrees"] = bool(worst_q <= 1e-5 and worst_p <= 1e-5)
     checks["batched_step_largest_difference"] = {"position_relative": worst_q, "momentum_share_of_spread": worst_p}
     print(f"check 1, batched step against eval_onestep: largest position difference {worst_q:.1e}, momentum {worst_p:.1e} "
@@ -214,9 +222,13 @@ def main():
     print(f"check 2 (limit 0.3 for each): {'PASS' if checks['one_step_mistake_is_small'] else 'FAIL'}", flush=True)
 
     # ---- check 3: the same state twice
+    # (two calls on a graphics card may differ in the last digits, so a limit and not exact equality, as rollout_water.check_rotation)
     qa, pa = step(Q[:2, 0], P[:2, 0]); qb, pb = step(Q[:2, 0], P[:2, 0])
-    checks["same_state_twice_agrees"] = bool(np.array_equal(qa, qb) and np.array_equal(pa, pb))
-    print(f"check 3, the same state twice gives the same result: {'PASS' if checks['same_state_twice_agrees'] else 'FAIL'}", flush=True)
+    twice_q = float(np.abs(qa - qb).max()); twice_p = float(np.abs(pa - pb).max() / np.sqrt((pa ** 2).mean()))
+    checks["same_state_twice_largest_difference"] = {"position_A": twice_q, "momentum_share_of_spread": twice_p}
+    checks["same_state_twice_agrees"] = bool(twice_q <= 1e-6 and twice_p <= 1e-6)
+    print(f"check 3, the same state twice: largest difference {twice_q:.1e} A in position, {twice_p:.1e} of the momentum spread "
+          f"(limit 1e-6): {'PASS' if checks['same_state_twice_agrees'] else 'FAIL'}", flush=True)
 
     # ---- rollouts
     starts_fs = [float(s) for s in args.rollout_starts_fs.split(",")]

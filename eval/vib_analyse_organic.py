@@ -16,6 +16,10 @@ What differs from water:
   - The local mean is taken over 4 cycle times, but never over more than 120 fs (the true path starts 60 fs
     before the start, so the window stays centred at every time that is used).
   - Masses are ASE's standard masses, with which the organic data were made.
+  - How well an average is known is taken from the spread across molecules (the three starts of one
+    molecule are not independent of each other).
+  - The control of graph 2 (see eval/vib_analyse_water.py) is the true path of another start of the SAME
+    molecule, measured as if it were the model.
 
   python eval/vib_analyse_organic.py --truth results/eval/r14/organic_truth.npz \
       --models results/eval/r14/organic_1fs.npz results/eval/r14/organic_4fs.npz --out results/eval/r14/organic.json
@@ -31,7 +35,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from eval import vibrations as vb  # noqa: E402
-from eval.vib_analyse_water import N_BINS, PERIOD_BAND, UNIT, WINDOW_CYCLES, nums  # noqa: E402
+from eval.vib_analyse_water import PERIOD_BAND, UNIT, WINDOW_CYCLES, clean_json, nums, reduce_one_step, reduce_rollout  # noqa: E402
 
 MASS = {1: 1.008, 6: 12.011, 7: 14.007, 8: 15.999}          # ASE standard masses (amu), as eval/breakdown_organic.py
 MAX_WINDOW_FS = 120.0
@@ -81,12 +85,13 @@ def prepare_truth(times, Tq, Tp, numbers, mass_table, max_cycle_fs, min_coordina
     return mols, kind, dt
 
 
-def one_step_arrays(mols, kind, times, mf, dt):
-    """Per kind: flat arrays over (time, start, coordinate) of the one-step quantities, clean share included."""
+def one_step_arrays(mols, kind, times, mf, dt, group_of_start):
+    """Per kind: flat arrays over (time, start, coordinate) of the one-step quantities, with the clean share and the
+    group (molecule) of every value."""
     i0 = int(np.argmin(np.abs(times)))
     step = float(mf["step_fs"]); per = int(round(step / dt))
     T = len(times)
-    keys = ("pos0", "err", "err_swing", "err_time", "err_line", "err_own", "err_kind", "moved", "swing_true", "clean")
+    keys = ("pos0", "err", "err_swing", "err_along", "err_time", "err_line", "err_own", "err_kind", "moved", "swing_true", "clean", "group")
     acc = {kd: {k: [] for k in keys} for kd, v in kind.items() if v["analysed"]}
     S = int(mf["starts"])
     hmax = int(round(0.5 * max(v["window_fs"] for v in kind.values() if v["analysed"]) / dt))
@@ -106,47 +111,36 @@ def one_step_arrays(mols, kind, times, mf, dt):
             sw_t = vb.swing_size(xt, vt, m1, Tc)
             q0, p0 = mo["q_of"](f0)
             line = vb.values(vb.straight_line(q0, p0, mo["masses"], step), mo["bonds"], mo["angles"]) - xt
-            kmean = np.array([kind[k]["mean"] for k in mo["names"]]); kT = np.array([kind[k]["cycle_time_fs"] for k in mo["names"]])
             vals = {"pos0": vb.cycle_position(x0, v0, m0, Tc), "err": xm - xt, "swing_true": sw_t, "err_swing": vb.swing_size(xm, vm, m1, Tc) - sw_t,
+                    "err_along": vb.swing_change_along(xm, vm, xt, vt, m1, Tc),
                     "err_time": vb.cycle_difference(vb.cycle_position(xm, vm, m1, Tc), vb.cycle_position(xt, vt, m1, Tc)) * Tc,
-                    "err_line": line, "err_own": vb.spring(x0, v0, m0, Tc, step)[0] - xt, "err_kind": vb.spring(x0, v0, kmean, kT, step)[0] - xt,
-                    "moved": xt - x0, "clean": mo["clean"]}
+                    "err_line": line, "err_own": vb.spring(x0, v0, m0, Tc, step)[0] - xt, "err_kind": vb.spring(x0, v0, mo["kind_mean"], mo["kind_cycle"], step)[0] - xt,
+                    "moved": xt - x0, "clean": mo["clean"], "group": np.full(len(Tc), group_of_start[s])}
             for kd in acc:
                 sel = mo["names"] == kd
                 if sel.any():
-                    for k in keys:
-                        acc[kd][k].append(vals[k][sel])
-    return {kd: {k: np.concatenate(v) for k, v in a.items()} for kd, a in acc.items() if a["pos0"]}, used
+                    for kk in keys:
+                        acc[kd][kk].append(vals[kk][sel])
+    return {kd: {kk: np.concatenate(v) for kk, v in a.items()} for kd, a in acc.items() if a["pos0"]}, used
 
 
-def graph1(mols, kind, times, mf, dt, min_clean, rng, sample=2500):
-    flat_all, used = one_step_arrays(mols, kind, times, mf, dt)
+def graph1(mols, kind, times, mf, dt, min_clean, rng, group_of_start, sample=2500):
+    flat_all, used = one_step_arrays(mols, kind, times, mf, dt, group_of_start)
     step = float(mf["step_fs"])
     out = {}
-    rmsv = lambda a: float(np.sqrt(np.mean(a ** 2)))                               # noqa: E731
     for kd, f in flat_all.items():
-        keep = (f["clean"] >= min_clean) & np.isfinite(f["err"])
-        flat = {k: v[keep] for k, v in f.items()}
-        n = int(keep.sum())
-        if n < 50:
+        keep = f["clean"] >= min_clean
+        if int((keep & np.isfinite(f["err"])).sum()) < 50:
             continue
-        pick = rng.choice(n, min(sample, n), replace=False)
-        out[kd] = {
-            "unit": kind[kd]["unit"], "samples": n, "samples_before_the_clean_rule": int(len(keep)),
-            "cycles_per_step": step / kind[kd]["cycle_time_fs"],
-            "value_error": {"binned": vb.binned(flat["pos0"], flat["err"], N_BINS), "waves": vb.first_two_waves(flat["pos0"], flat["err"])},
-            "swing_error": {"binned": vb.binned(flat["pos0"], flat["err_swing"], N_BINS), "waves": vb.first_two_waves(flat["pos0"], flat["err_swing"])},
-            "timing_error_fs": {"binned": vb.binned(flat["pos0"], flat["err_time"], N_BINS), "waves": vb.first_two_waves(flat["pos0"], flat["err_time"])},
-            "typical_true_swing": float(np.median(flat["swing_true"])),
-            "root_mean_square": {"model": rmsv(flat["err"]), "straight_line": rmsv(flat["err_line"]), "own_spring": rmsv(flat["err_own"]),
-                                 "kind_spring": rmsv(flat["err_kind"]), "change_during_the_step": rmsv(flat["moved"])},
-            "points": {"position": nums(flat["pos0"][pick], 4), "value_error": nums(flat["err"][pick], 4),
-                       "swing_error": nums(flat["err_swing"][pick], 4), "timing_error_fs": nums(flat["err_time"][pick], 4)},
-        }
+        flat = {kk: v[keep] for kk, v in f.items() if kk not in ("clean", "group")}
+        out[kd] = reduce_one_step(flat, f["group"][keep], kind[kd], step, rng, sample)
+        out[kd]["samples_before_the_clean_rule"] = int(len(keep))
     return out, used
 
 
 def graph2(mols, kind, times, mf, dt, min_clean, rng, n_examples=3):
+    """The rollout numbers of one model file (or of the control). A start whose rollout holds no numbers at all
+    (the control has none for a molecule with a single start) is left out."""
     i0 = int(np.argmin(np.abs(times)))
     step = float(mf["step_fs"]); per = int(round(step / dt))
     S = int(mf["starts"])
@@ -154,46 +148,46 @@ def graph2(mols, kind, times, mf, dt, min_clean, rng, n_examples=3):
     p_all = np.asarray(mf["roll_p"], float)
     n1 = q_all.shape[0]
     frames = i0 + per * np.arange(n1)
-    assert frames[-1] <= len(times) - 1
+    hmax = int(round(0.5 * max(v["window_fs"] for v in kind.values() if v["analysed"]) / dt))
+    assert frames[0] - hmax >= 0 and frames[-1] + hmax <= len(times) - 1, "a rollout reaches a time where the local mean of the truth is not centred"
     time_fs = step * np.arange(n1)
-    per_kind = {kd: {k: [] for k in ("sw_m", "sw_t", "d", "e", "T", "where")} for kd, v in kind.items() if v["analysed"]}
+    keys = ("sw_m", "sw_t", "d", "e", "T", "own_m", "own_t")
+    per_kind = {kd: {**{kk: [] for kk in keys}, "where": []} for kd, v in kind.items() if v["analysed"]}
+    own_for = {kd: step <= 0.25 * kind[kd]["cycle_time_fs"] for kd in per_kind}
     cache = {}
     start_gap = 0.0
     for s in range(S):
         mo = mols[s]; n = mo["n"]
+        if not np.isfinite(q_all[0, s, :n]).all():
+            continue
         xm = vb.values(q_all[:, s, :n], mo["bonds"], mo["angles"]); vm = vb.rates(q_all[:, s, :n], p_all[:, s, :n], mo["masses"], mo["bonds"], mo["angles"])
         xt, vt, mt = mo["X"][frames], mo["V"][frames], mo["L"][frames]
-        Tc = mo["period"][None]
+        Tc = np.broadcast_to(mo["period"][None], xm.shape)
         sw_m, sw_t = vb.swing_size(xm, vm, mt, Tc), vb.swing_size(xt, vt, mt, Tc)
         d = vb.cycle_difference(vb.cycle_position(xm, vm, mt, Tc), vb.cycle_position(xt, vt, mt, Tc))
         start_gap = max(start_gap, float(np.abs(xm[0] - xt[0]).max()))
         cache[s] = xm
-        for kd in per_kind:
+        for kd, g in per_kind.items():
             sel = np.where((mo["names"] == kd) & (mo["clean"] >= min_clean))[0]
             if len(sel) == 0:
                 continue
-            g = per_kind[kd]
-            g["sw_m"].append(sw_m[:, sel]); g["sw_t"].append(sw_t[:, sel]); g["d"].append(d[:, sel]); g["e"].append((xm - xt)[:, sel])
-            g["T"].append(np.broadcast_to(Tc[:, sel], d[:, sel].shape)); g["where"].extend((s, int(c)) for c in sel)
+            g["sw_m"].append(sw_m[:, sel]); g["sw_t"].append(sw_t[:, sel]); g["d"].append(d[:, sel]); g["e"].append((xm - xt)[:, sel]); g["T"].append(Tc[:, sel])
+            if own_for[kd]:
+                window = WINDOW_CYCLES * kind[kd]["cycle_time_fs"]
+                g["own_m"].append(vb.swing_size(xm[:, sel], vm[:, sel], vb.local_mean(xm[:, sel], step, window), Tc[:, sel]))
+                g["own_t"].append(vb.swing_size(xt[:, sel], vt[:, sel], vb.local_mean(xt[:, sel], step, window), Tc[:, sel]))
+            g["where"].extend((s, int(c)) for c in sel)
     out = {}
     for kd, g in per_kind.items():
         if not g["where"]:
             continue
-        a_m, a_t, d, e, Tc = (np.concatenate(g[k], 1) for k in ("sw_m", "sw_t", "d", "e", "T"))
-        total = int(sum(int((mo["names"] == kd).sum()) for mo in mols[:S]))
-        with np.errstate(invalid="ignore"):
-            r = {
-                "unit": kind[kd]["unit"], "time_fs": nums(time_fs), "coordinates_kept": int(a_m.shape[1]), "coordinates": total,
-                "followed": [int(np.isfinite(row).sum()) for row in a_m],
-                "swing_true_mean": nums(np.nanmean(np.where(np.isfinite(a_m), a_t, np.nan), 1)), "swing_model_mean": nums(np.nanmean(a_m, 1)),
-                "timing_error_fs_median": nums(np.nanmedian(d * Tc, 1)),
-                "timing_error_cycles_quarter": nums(np.nanpercentile(d, 25, axis=1)), "timing_error_cycles_three_quarters": nums(np.nanpercentile(d, 75, axis=1)),
-                "timing_error_cycles_median_size": nums(np.nanmedian(np.abs(d), 1)),
-                "share_more_than_a_quarter_cycle_out": nums(np.nanmean(np.where(np.isfinite(d), np.abs(d) > 0.25, np.nan), 1)),
-                "value_error_root_mean_square": nums(np.sqrt(np.nanmean(e ** 2, 1))),
-            }
+        a_m, a_t, d, e, Tc = (np.concatenate(g[kk], 1) for kk in ("sw_m", "sw_t", "d", "e", "T"))
+        a_own = np.concatenate(g["own_m"], 1) if own_for[kd] else None
+        a_own_t = np.concatenate(g["own_t"], 1) if own_for[kd] else None
+        r = reduce_rollout(time_fs, kind[kd]["unit"], a_m, a_t, d, e, Tc, a_own, a_own_t, 0.5 * WINDOW_CYCLES * kind[kd]["cycle_time_fs"] if own_for[kd] else None)
+        r["coordinates"] = int(sum(int((mo["names"] == kd).sum()) for mo in mols[:S]))
         examples = []
-        for j in rng.choice(len(g["where"]), min(n_examples, len(g["where"])), replace=False):
+        for j in (rng.choice(len(g["where"]), min(n_examples, len(g["where"])), replace=False) if n_examples else []):
             s, c = g["where"][j]
             mo = mols[s]
             f_end = frames[-1]
@@ -210,6 +204,25 @@ def graph2(mols, kind, times, mf, dt, min_clean, rng, n_examples=3):
         r["examples"] = examples
         out[kd] = r
     return out, start_gap
+
+
+def unrelated_truth(times, Tq, Tp, numbers, mf, dt, group_of_start):
+    """For the control of graph 2: a stand-in for a model file in which the "rollout" of every start is the TRUE path
+    of ANOTHER start of the same molecule (the next one, in a ring), at the same times after its own start. Its motion
+    is exactly right and has no relation to the truth it is compared with. A molecule with a single start gets none."""
+    i0 = int(np.argmin(np.abs(times)))
+    step = float(mf["step_fs"]); per = int(round(step / dt))
+    S = int(mf["starts"]); n1 = np.asarray(mf["roll_dq"]).shape[0]
+    frames = i0 + per * np.arange(n1)
+    qc = np.full((n1, S) + Tq.shape[2:], np.nan); pc = np.full_like(qc, np.nan)
+    for g in np.unique(group_of_start[:S]):
+        idx = np.where(group_of_start[:S] == g)[0]
+        if len(idx) < 2:
+            continue
+        for a, b in zip(idx, np.roll(idx, -1)):
+            assert (numbers[a] == numbers[b]).all(), "two starts of one molecule do not have the same atoms in the same order"
+            qc[:, a], pc[:, a] = Tq[frames, b], Tp[frames, b]
+    return {"step_fs": mf["step_fs"], "starts": S, "roll_q0": qc[0], "roll_dq": qc - qc[0][None], "roll_p": pc}
 
 
 def peaks_check(mols, kind, times, dt, min_clean, rng, n=400):
@@ -233,15 +246,22 @@ def peaks_check(mols, kind, times, dt, min_clean, rng, n=400):
     return {"samples": int(len(d)), "median_difference_cycles": float(np.median(d)), "share_within_a_tenth_of_a_cycle": float((d < 0.1).mean())}
 
 
-def analyse(times, Tq, Tp, numbers, model_files, min_clean=0.5, seed=0, max_cycle_fs=40.0, min_coordinates=30, mass_table=None, log=print):
+def analyse(times, Tq, Tp, numbers, model_files, min_clean=0.5, seed=0, max_cycle_fs=40.0, min_coordinates=30, mass_table=None, molecule=None, log=print):
+    """molecule [S]: a label per start saying which molecule it is (starts of one molecule form one group for the
+    uncertainties and are used for each other's control). Without it every start is its own group."""
     rng = np.random.default_rng(seed)
     t0 = time.time()
+    S_all = numbers.shape[0]
+    labels = np.arange(S_all) if molecule is None else np.unique(np.asarray(molecule).astype(str), return_inverse=True)[1]
     mols, kind, dt = prepare_truth(times, Tq, Tp, numbers, mass_table or MASS, max_cycle_fs, min_coordinates, log)
-    for s, mo in enumerate(mols):                    # the true Cartesian state of a start at a frame, for the straight-line predictor
-        mo["q_of"] = (lambda f, s=s, n=mo["n"]: (Tq[f, s, :n], Tp[f, s, :n]))
+    for s, mo in enumerate(mols):
+        mo["q_of"] = (lambda f, s=s, n=mo["n"]: (Tq[f, s, :n], Tp[f, s, :n]))       # the true state at a frame, for the straight-line predictor
+        mo["kind_mean"] = np.array([kind[k]["mean"] for k in mo["names"]]); mo["kind_cycle"] = np.array([kind[k]["cycle_time_fs"] for k in mo["names"]])
     log(f"truth prepared in {time.time() - t0:.0f} s")
-    res = {"system": "organic", "starts": int(numbers.shape[0]), "spacing_fs": dt, "minimum_clean_share": min_clean,
-           "local_mean_window_cycles": WINDOW_CYCLES, "longest_window_fs": MAX_WINDOW_FS, "kinds": {}, "kinds_not_analysed": {}, "models": {}}
+    res = {"system": "organic", "starts": int(S_all), "molecules": int(len(np.unique(labels))), "spacing_fs": dt, "minimum_clean_share": min_clean,
+           "local_mean_window_cycles": WINDOW_CYCLES, "longest_window_fs": MAX_WINDOW_FS, "kinds": {}, "kinds_not_analysed": {}, "models": {},
+           "rollout_control_is": ("the true path of another start of the same molecule, measured as if it were the model: a motion with nothing wrong "
+                                  "with it and no relation to the truth at the compared time")}
     for kd, info in kind.items():
         if not info["analysed"]:
             res["kinds_not_analysed"][kd] = {"cycle_time_fs": info["cycle_time_fs"], "coordinates": info["coordinates"], "unit": info["unit"]}
@@ -255,26 +275,28 @@ def analyse(times, Tq, Tp, numbers, model_files, min_clean=0.5, seed=0, max_cycl
     res["check_position_from_peaks"] = peaks_check(mols, kind, times, dt, min_clean, rng)
     log(f"check, position in the cycle from the state against from the peaks of the true path: {res['check_position_from_peaks']}")
     for label, mf in model_files.items():
-        g1, used = graph1(mols, kind, times, mf, dt, min_clean, rng)
+        g1, used = graph1(mols, kind, times, mf, dt, min_clean, rng, labels)
         g2, gap = graph2(mols, kind, times, mf, dt, min_clean, rng)
-        g2 = {k: v for k, v in g2.items() if k in g1}
-        g1 = {k: v for k, v in g1.items() if k in g2}
+        control, _ = graph2(mols, kind, times, unrelated_truth(times, Tq, Tp, numbers, mf, dt, labels), dt, min_clean, rng, n_examples=0)
+        for v in control.values():
+            v.pop("examples", None)
         res["models"][label] = {"step_fs": float(mf["step_fs"]), "momentum_as_difference": None, "one_step_times_used_fs": used,
-                                "one_step": g1, "rollout": g2, "rollout_start_differs_from_truth_by": gap}
+                                "one_step": g1, "rollout": g2, "rollout_control": control, "rollout_start_differs_from_truth_by": gap}
         for kd in g1:
-            w = g1[kd]["swing_error"]["waves"]; rm = g1[kd]["root_mean_square"]
+            w = g1[kd]["swing_change_along"]["waves_by_group"]; rm = g1[kd]["root_mean_square"]
+            fmt = lambda a, b: "no value" if w[a] is None else f"{w[a]:.3g} +- {w[b]:.2g}"          # noqa: E731
             log(f"{label}, {kd}: value error {rm['model']:.3g} {g1[kd]['unit']} (straight line {rm['straight_line']:.3g}, own spring {rm['own_spring']:.3g}, "
-                f"kind spring {rm['kind_spring']:.3g}; change during the step {rm['change_during_the_step']:.3g}); swing error: average {w['average']:.3g}, "
-                f"once per cycle {w['once']:.3g}, twice per cycle {w['twice']:.3g}, spread {w['spread']:.3g}")
-    # only kinds that every model has, so that the pictures line up
+                f"kind spring {rm['kind_spring']:.3g}; change during the step {rm['change_during_the_step']:.3g}); change of swing size along the swing: "
+                f"average {fmt('average', 'average_uncertainty')}, once per cycle {fmt('once', 'once_uncertainty')}, twice per cycle {fmt('twice', 'twice_uncertainty')}")
+    # only kinds that every model has in both graphs, so that the pictures line up
     common = set(res["kinds"])
     for m in res["models"].values():
-        common &= set(m["one_step"])
+        common &= set(m["one_step"]) & set(m["rollout"])
     res["kinds_with_too_few_clean_coordinates"] = sorted(set(res["kinds"]) - common)
-    res["kinds"] = {k: v for k, v in res["kinds"].items() if k in common}
+    res["kinds"] = {kk: v for kk, v in res["kinds"].items() if kk in common}
     for m in res["models"].values():
-        m["one_step"] = {k: v for k, v in m["one_step"].items() if k in common}
-        m["rollout"] = {k: v for k, v in m["rollout"].items() if k in common}
+        for part in ("one_step", "rollout", "rollout_control"):
+            m[part] = {kk: v for kk, v in m[part].items() if kk in common}
     return res
 
 
@@ -289,15 +311,16 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     with np.load(args.truth, allow_pickle=False) as f:
-        z = {k: f[k] for k in f.files}
+        z = {kk: f[kk] for kk in f.files}
     files = {}
     for path in args.models:
         with np.load(path, allow_pickle=False) as f:
-            d = {k: f[k] for k in f.files}
+            d = {kk: f[kk] for kk in f.files}
         files[f"{float(d['step_fs']):g}fs"] = d
     S = min(int(d["starts"]) for d in files.values())
     assert all(int(d["starts"]) == S for d in files.values()), "the model files are not on the same starts"
-    res = analyse(z["times_fs"], z["q"][:, :S], z["p"][:, :S], z["numbers"][:S], files, args.min_clean, args.seed, args.max_cycle_fs, args.min_coordinates)
+    res = analyse(z["times_fs"], z["q"][:, :S], z["p"][:, :S], z["numbers"][:S], files, args.min_clean, args.seed, args.max_cycle_fs, args.min_coordinates,
+                  molecule=z["molecule"][:S])
     res["truth_checks"] = json.loads(str(z["checks"]))
     res["model_checks"] = {label: json.loads(str(d["checks"])) for label, d in files.items()}
     res["model_files"] = {label: json.loads(str(d["model"])) for label, d in files.items()}
@@ -305,7 +328,7 @@ def main():
                         "the published models were trained by their authors on all 42 molecules")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out + ".tmp", "w") as f:
-        json.dump(res, f)
+        json.dump(clean_json(res), f, allow_nan=False)
     os.replace(args.out + ".tmp", args.out)
     print("wrote", args.out)
 

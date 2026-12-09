@@ -1,6 +1,6 @@
 # R14: what the models do to the fast vibrations (bonds and angles)
 
-Status: agreed and approved to run by Lauren, 8 Dec 2026 ("do this for water and oragnic the published models", in reply to the list of three runs below). New code, reviewed by an independent agent before it runs. Predictions written before any result was seen.
+Status: agreed and approved to run by Lauren, 8 Dec 2026 ("do this for water and oragnic the published models", in reply to the list of three runs below). New code. Predictions written on 8 Dec before any result was seen and not changed since. First independent review of the water code on 9 Dec: nothing blocking, eight points to fix and ten small ones, all taken up before anything was run (section "Review" below). Nothing had been run when the review points were applied.
 
 **Why this exists.** Atoms joined by a bond move towards and away from each other again and again, like a weight on a spring; the angle between two bonds opens and closes in the same way. These vibrations are the fastest motions in our data. A model that jumps forward in steps has to get two things right about each of them: how big the swing is, and where in its swing the bond is. Lauren asked (8 Dec) to look at this directly, for single bonds and angles, before any more theory:
 
@@ -17,8 +17,10 @@ Parked by Lauren on 8 Dec, to come back to after this card: how energy is shared
 - **Cycle time:** the time one full swing takes. Measured from the true path, per kind (all O-H bonds together) and per coordinate.
 - **Position in the cycle:** a number from 0 to 1 computed from one state: 0 = longest (or widest), 0.5 = shortest (or narrowest).
 - **Swing size:** the largest distance from its resting value that the coordinate would reach if it went on as a perfect spring from the state it is in.
-- **Clean:** a coordinate whose movement is mostly at one cycle time. Coordinates that are not clean (clean share below 0.5) are left out and counted, because "position in the cycle" means little for them.
-- **Perfect spring:** a formula, no network. "Own spring" uses that coordinate's own resting value and cycle time, read off its true path, so it is the best any single spring could do. "Kind spring" uses one resting value and one cycle time for every coordinate of the kind, known in advance.
+- **Resting value:** the value a coordinate swings about. It drifts slowly as the surroundings of the bond change, so at each time it is taken as the coordinate's average over the four cycle times around that time.
+- **Clean:** once the slow drift of the resting value is taken out, is what is left one vibration, or several motions mixed? A coordinate is clean if at least half of that fast movement is at one cycle time. Coordinates that are not clean are left out and counted, because "position in the cycle" means little for them. (This does not test whether a coordinate drifts: the drift is removed first.)
+- **Perfect spring:** a formula, no network. "Own spring" knows that coordinate's own resting value and cycle time, read off its true path. "Kind spring" uses one resting value and one cycle time for every coordinate of the kind, known in advance. The two differ mainly in the resting value.
+- **Change of swing size caused by an error:** the part of the model's error that points along the swing. It is used in place of "swing size of the model minus swing size of the truth" because random error pushes that difference upwards even when the model has no preference (a distance grows on average when noise is added to it).
 
 The exact definitions are at the top of `eval/vibrations.py`.
 
@@ -66,8 +68,25 @@ What would count against the ideas discussed on 8 Dec: if the average lines of g
 
 - The model step used here gives the same next state as the function that was checked against the stored training pairs (6 states, limit 1e-5).
 - After one step from a true state the model is much closer to the true next state than the state moved, for hydrogens and oxygens, positions and momenta. A wrong unit, mass or momentum convention would fail this.
-- The same state stepped twice gives the same result.
+- The same state stepped twice gives the same result to 1e-6 (two calls on a graphics card can differ in the last digits).
 - Tests on made-up data with a known answer: `checks/test_vibrations.py`, `checks/test_vib_analyse_water.py`.
+
+## How the predictions are read (added 9 Dec after the review, before any result)
+
+The predictions above are unchanged. The review showed that three of the measurements they were written for can mislead, so each is read as follows:
+
+- Prediction 1 (one step makes the swing smaller): read from the change of swing size caused by the error, whose average is not pushed up by random error. Its uncertainty is the spread across the 28 runs.
+- Prediction 2 ("more than five times its own uncertainty"): the uncertainty is the run-to-run spread of the average in each part of the cycle, not a count of samples (the samples of one run are not independent).
+- Prediction 3 (twice against once per cycle): each of the two sizes is compared with its own run-to-run uncertainty first. A size below about twice its uncertainty counts as "no such part", and a timing error alone leaves a small once-per-cycle part, so a difference between two small sizes will not be read as a result.
+- Prediction 4 (timing goes before swing size): the model's swing is measured about the truth's resting value, which reads too large once the model has left the truth. So the swing about the model's own resting value is used where the step allows it (at least four dots per cycle), and a control shows what the measurement does to a motion with nothing wrong with it: the true path of the same bonds from another start time, put through the same measurement.
+
+The stored true runs hold 6 significant figures. The analysis estimates the size of that rounding in a bond length and in an angle from the true path itself; a one-step error below it cannot be seen.
+
+## Review
+
+First independent review (9 Dec 2026, water code, before anything ran): nothing blocking. It ran both test files, ran the model stage end to end with stand-ins for the network, and tested the analysis on a made-up water that is not a perfect spring (bonds steeper when squeezed than when stretched, coupled, resting values drifting): a "model" equal to the truth gave errors of exactly zero at 1, 4 and 16 fs; the truth shifted by 0.10 fs was read as +0.100 to +0.102 fs; every swing multiplied by 0.97 was read as 0.97 to nine digits.
+
+Taken up from it: the model's swing in graph 2 is measured about the truth's resting value (control and own-resting-value measure added, medians stored); the swing difference of graph 1 is pushed up by random error (unbiased measure added and used in the pictures); the once- and twice-per-cycle sizes had no uncertainty (run-to-run uncertainty added); check 3 asked for bit-for-bit equality on a graphics card (now a limit of 1e-6, sizes reported); worker processes were started after the model was on the graphics card (now before); three faults in the pictures (axis title over the legend, dots joined where there are fewer than four per cycle, springs named by cycle time only); the search for a kind's cycle time is limited to below 60 fs and its result is checked against the expected range; strict JSON; wording.
 
 ## Code
 

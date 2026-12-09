@@ -156,6 +156,30 @@ def main():
     Tk = vb.main_period([many[:, :6], many[:, 6:]], 0.25)
     ok &= check(f"main cycle time of a kind: {Tk:.2f} fs (coordinates between 9.0 and 9.5)", 9.0 <= Tk <= 9.5)
 
+    # 14. once / twice per cycle with their uncertainty from groups: a planted pattern is found well above its
+    #     uncertainty; with no pattern, once and twice are within about twice their uncertainty
+    grp = rng.integers(0, 20, 20000)
+    wg = vb.waves_by_group(pos_r, y, grp)
+    ok &= check(f"by group, planted pattern: once {wg['once']:.2f} +- {wg['once_uncertainty']:.3f} (2.0), twice {wg['twice']:.2f} +- {wg['twice_uncertainty']:.3f} (0.5)",
+                abs(wg["once"] - 2.0) < 0.03 and abs(wg["twice"] - 0.5) < 0.03 and wg["once"] > 20 * wg["once_uncertainty"] and wg["groups"] == 20)
+    noise = 0.2 * rng.standard_normal(20000)
+    wn = vb.waves_by_group(pos_r, noise, grp)
+    ok &= check(f"by group, no pattern: once {wn['once']:.4f} +- {wn['once_uncertainty']:.4f}, twice {wn['twice']:.4f} +- {wn['twice_uncertainty']:.4f}",
+                wn["once"] < 3 * wn["once_uncertainty"] and wn["twice"] < 3 * wn["twice_uncertainty"] and abs(wn["average"]) < 3 * wn["average_uncertainty"])
+    bu = vb.binned_uncertainty(pos_r, noise, grp, 24)
+    ok &= check("uncertainty of the binned averages from groups is near the expected 0.2 / sqrt(20000 / 24)", all(0.003 < u < 0.012 for u in bu))
+
+    # 15. the change of swing size along the swing: exact for a scaled swing, zero on average for random error
+    #     (where the plain difference of swing sizes is pushed upwards)
+    xs_, rs_ = 0.963 + 0.03 * np.cos(vb.TWO_PI * pos_r), -0.03 * (vb.TWO_PI / 9.26) * np.sin(vb.TWO_PI * pos_r)
+    al = vb.swing_change_along(0.963 + 0.97 * (xs_ - 0.963), 0.97 * rs_, xs_, rs_, 0.963, 9.26)
+    ok &= check("swing change along the swing for a swing scaled by 0.97 is -0.03 x the swing", np.allclose(al, -0.03 * 0.03, atol=1e-12))
+    ex, er = 0.008 * rng.standard_normal(20000), 0.008 * (vb.TWO_PI / 9.26) * rng.standard_normal(20000)
+    al = vb.swing_change_along(xs_ + ex, rs_ + er, xs_, rs_, 0.963, 9.26)
+    plain = vb.swing_size(xs_ + ex, rs_ + er, 0.963, 9.26) - vb.swing_size(xs_, rs_, 0.963, 9.26)
+    ok &= check(f"random error: along the swing averages {al.mean():+.5f} (zero), the plain difference {plain.mean():+.5f} (pushed up)",
+                abs(al.mean()) < 4 * al.std() / np.sqrt(20000) and plain.mean() > 0.0005)
+
     print("ALL PASS" if ok else "SOME FAILED")
     return 0 if ok else 1
 
