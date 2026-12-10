@@ -122,7 +122,7 @@ def prepare_truth(Q, P, numbers, cell, masses, bonds, angles, dt_fs=DT_FS, log=p
         # difference has stopped growing by the time between the paired starts.
         h = max(1, int(round(0.5 * window / dt_fs)))
         inner = L[:, h:T - h][:, :, sel]
-        seps = [s_ for s_ in RESTING_VALUE_SEPARATIONS_FS if frame_of(s_, dt_fs) < inner.shape[1] // 2]
+        seps = [s_ for s_ in RESTING_VALUE_SEPARATIONS_FS if frame_of(s_, dt_fs) < (3 * inner.shape[1]) // 4]
         drift = [float(np.sqrt(np.mean((inner[:, frame_of(s_, dt_fs):] - inner[:, :inner.shape[1] - frame_of(s_, dt_fs)]) ** 2))) for s_ in seps]
         kind[kd] = {"cycle_time_fs": Tk, "half_window_frames": h, "mean": float(X[:, :, sel].mean()),
                     "unit": UNIT["bond" if is_bond[sel[0]] else "angle"], "coordinates": int(R * len(sel)),

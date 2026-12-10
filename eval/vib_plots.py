@@ -105,7 +105,8 @@ def graph1(res, model, kinds=None):
                 ax.plot(x, arr(g["swing_change_along"]["binned"]["mean"]) * f, color=SPRING, linewidth=1.0, linestyle=(0, (3, 2)), zorder=5)
             ax.axhline(0.0, color=TRUTH, linewidth=0.6, linestyle=(0, (4, 3)), zorder=0)
             # limits from the middle half of the points, so that a few far points do not flatten the picture
-            span = np.nanmax(np.abs(np.concatenate([lo, hi, mean])))
+            extra = arr(g["swing_change_along"]["binned"]["mean"]) * f if (key == "swing_error" and has_along) else np.array([])
+            span = np.nanmax(np.abs(np.concatenate([lo, hi, mean, 1.15 * extra / 2.6])))          # the second line stays inside the panel
             if np.isfinite(span) and span > 0:
                 ax.set_ylim(-2.6 * span, 2.6 * span)
             if j == 0:
@@ -123,7 +124,7 @@ def graph1(res, model, kinds=None):
                plt.Line2D([], [], color=POINT, marker="o", markersize=2.5, linestyle="", label="one coordinate, one step")]
     if has_along:
         handles.append(plt.Line2D([], [], color=SPRING, linewidth=1.0, linestyle=(0, (3, 2)),
-                                  label="middle row only: average of the part of the error along the swing (a timing error alone lowers it)"))
+                                  label="middle row: part of the error along the swing\n(a timing error alone lowers it)"))
     fig.align_ylabels(axes[:, 0])
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.legend(handles=handles, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.03))
