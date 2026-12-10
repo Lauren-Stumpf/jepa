@@ -137,9 +137,16 @@ def main():
     ok &= check(f"change of swing size along the swing, per run: average {al['average']:.4f} +- {al['average_uncertainty']:.4f} degrees "
                 f"(planted -0.03 x {typical:.2f} = {-0.03 * typical:.4f}), from {al['groups']} runs",
                 al["groups"] == R and abs(al["average"] / typical + 0.03) < 0.012 and al["average_uncertainty"] < 0.02)
-    gv = g["value_error"]
-    ok &= check(f"the planted pattern stands far above its uncertainty: the average moves by {gv['range_of_the_average_along_the_cycle']:.4f} A along the cycle, "
-                f"known to {gv['typical_uncertainty_of_the_average']:.5f} A", gv["range_of_the_average_along_the_cycle"] > 20 * gv["typical_uncertainty_of_the_average"])
+    gv = g["value_error"]["waves_by_group"]
+    big = max(("once", "twice"), key=lambda k_: gv[k_])
+    ok &= check(f"the planted pattern stands far above its uncertainty: {big} per cycle {gv[big]:.4f} +- {gv[big + '_uncertainty']:.5f} A",
+                gv[big] > 20 * gv[big + "_uncertainty"])
+    rest = res["kinds"]["O-H"]["resting_value_difference_between_two_times"]
+    ok &= check(f"how much the resting value differs between two times is stored ({rest['time_between_fs']} fs: {['%.4f' % v for v in rest['root_mean_square']]} A)",
+                len(rest["time_between_fs"]) >= 2 and all(np.isfinite(rest["root_mean_square"])))
+    pl = res["models"]["4fs"]["one_step"]["H-O-H"]["swing_error"]["waves_by_group"]
+    ok &= check(f"the plain swing difference per run is stored too ({pl['average']:.4f} +- {pl['average_uncertainty']:.4f} degrees) and is not below the part along the swing",
+                pl["average"] >= al["average"] - 1e-9)
     ctl = res["models"]["4fs"]["rollout_control"]["O-H"]
     cr = np.array(ctl["swing_model_mean"]) / np.array(ctl["swing_true_mean"])
     out_share = np.array(ctl["share_more_than_a_quarter_cycle_out"])

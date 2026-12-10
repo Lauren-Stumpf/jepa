@@ -35,7 +35,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from eval import vibrations as vb  # noqa: E402
-from eval.vib_analyse_water import PERIOD_BAND, UNIT, WINDOW_CYCLES, clean_json, nums, reduce_one_step, reduce_rollout  # noqa: E402
+from eval.vib_analyse_water import PERIOD_BAND, UNIT, WINDOW_CYCLES, clean_json, nums, one_step_line, reduce_one_step, reduce_rollout  # noqa: E402
 
 MASS = {1: 1.008, 6: 12.011, 7: 14.007, 8: 15.999}          # ASE standard masses (amu), as eval/breakdown_organic.py
 MAX_WINDOW_FS = 120.0
@@ -283,11 +283,7 @@ def analyse(times, Tq, Tp, numbers, model_files, min_clean=0.5, seed=0, max_cycl
         res["models"][label] = {"step_fs": float(mf["step_fs"]), "momentum_as_difference": None, "one_step_times_used_fs": used,
                                 "one_step": g1, "rollout": g2, "rollout_control": control, "rollout_start_differs_from_truth_by": gap}
         for kd in g1:
-            w = g1[kd]["swing_change_along"]["waves_by_group"]; rm = g1[kd]["root_mean_square"]
-            fmt = lambda a, b: "no value" if w[a] is None else f"{w[a]:.3g} +- {w[b]:.2g}"          # noqa: E731
-            log(f"{label}, {kd}: value error {rm['model']:.3g} {g1[kd]['unit']} (straight line {rm['straight_line']:.3g}, own spring {rm['own_spring']:.3g}, "
-                f"kind spring {rm['kind_spring']:.3g}; change during the step {rm['change_during_the_step']:.3g}); change of swing size along the swing: "
-                f"average {fmt('average', 'average_uncertainty')}, once per cycle {fmt('once', 'once_uncertainty')}, twice per cycle {fmt('twice', 'twice_uncertainty')}")
+            log(one_step_line(label, kd, g1[kd]))
     # only kinds that every model has in both graphs, so that the pictures line up
     common = set(res["kinds"])
     for m in res["models"].values():

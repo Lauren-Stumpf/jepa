@@ -192,11 +192,15 @@ def stage_model(args):
     small = bool(finite and all(v["position_share"] < 0.3 and v["momentum_share"] < 0.3 for v in c1.values()))
     print(f"check, the one-step mistake is small (limit 0.3 for each) and every single step returned numbers: {'PASS' if small else 'FAIL'}", flush=True)
 
-    # ---- check: the same state twice
+    # ---- check: the same state twice (two calls on a graphics card may differ in the last digit of a single-precision
+    # number, so a limit and not exact equality: position difference over max(|position|, 1), momentum difference as a
+    # share of the root mean square momentum, both at most 1e-5, as in eval/vib_run_water.py)
     n = n_atoms[0]
     a = roll(numbers[0, :n], Tq[i0, 0, :n], Tp[i0, 0, :n], cells[0], 1); b = roll(numbers[0, :n], Tq[i0, 0, :n], Tp[i0, 0, :n], cells[0], 1)
-    twice = bool(np.array_equal(a[0][1], b[0][1]) and np.array_equal(a[1][1], b[1][1]))
-    print(f"check, the same state twice gives the same result: {'PASS' if twice else 'FAIL'}", flush=True)
+    twice_q = float(np.max(np.abs(a[0][1] - b[0][1]) / np.maximum(np.abs(b[0][1]), 1.0)))
+    twice_p = float(np.max(np.abs(a[1][1] - b[1][1])) / np.sqrt((b[1][1] ** 2).mean()))
+    twice = bool(twice_q <= 1e-5 and twice_p <= 1e-5)
+    print(f"check, the same state twice: largest position difference {twice_q:.1e}, momentum {twice_p:.1e} (limit 1e-5): {'PASS' if twice else 'FAIL'}", flush=True)
 
     # ---- rollouts
     n_steps = int(np.floor(args.rollout_fs / args.step_fs + 1e-9))
@@ -216,7 +220,7 @@ def stage_model(args):
             print(f"rollouts: {s + 1}/{S} starts, {time.time() - t0:.0f} s", flush=True)
     if stopped:
         print(f"{len(stopped)} rollout(s) stopped being a number (start: first bad step): {stopped}")
-    checks = {"one_step_mistake": c1, "one_step_mistake_is_small": small, "same_state_twice_agrees": twice, "masses_agree": ok_m,
+    checks = {"one_step_mistake": c1, "one_step_mistake_is_small": small, "same_state_twice_agrees": twice, "same_state_twice_largest_difference": {"position_relative": twice_q, "momentum_share_of_spread": twice_p}, "masses_agree": ok_m,
               "rollouts_not_followed_to_the_end": stopped}
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     tmp = args.out + ".tmp.npz"

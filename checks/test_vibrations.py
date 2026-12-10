@@ -180,6 +180,17 @@ def main():
     ok &= check(f"random error: along the swing averages {al.mean():+.5f} (zero), the plain difference {plain.mean():+.5f} (pushed up)",
                 abs(al.mean()) < 4 * al.std() / np.sqrt(20000) and plain.mean() > 0.0005)
 
+    # 16. the truth moved in time by 0.5 fs (same swing, wrong timing): the plain difference is zero, the part along the
+    #     swing is negative by swing x (1 - cos(2 pi x 0.5 / cycle time)), whichever way the shift goes (second review)
+    for tau in (0.5, -0.5):
+        ps = pos_r + tau / 9.26
+        xm, rm_ = 0.963 + 0.03 * np.cos(vb.TWO_PI * ps), -0.03 * (vb.TWO_PI / 9.26) * np.sin(vb.TWO_PI * ps)
+        al = vb.swing_change_along(xm, rm_, xs_, rs_, 0.963, 9.26)
+        plain = vb.swing_size(xm, rm_, 0.963, 9.26) - vb.swing_size(xs_, rs_, 0.963, 9.26)
+        want = -0.03 * (1.0 - np.cos(vb.TWO_PI * tau / 9.26))
+        ok &= check(f"truth moved by {tau:+.1f} fs: plain swing difference {np.abs(plain).max():.1e} (zero), along the swing {al.mean():+.6f} (expected {want:+.6f})",
+                    np.abs(plain).max() < 1e-12 and np.allclose(al, want, atol=1e-12))
+
     print("ALL PASS" if ok else "SOME FAILED")
     return 0 if ok else 1
 

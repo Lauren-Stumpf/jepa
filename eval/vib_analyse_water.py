@@ -21,14 +21,17 @@ Graph 1 (one model step). For every single step saved by vib_run_water.py and ev
   (in fs). These are averaged in 24 parts of the cycle. The same value error is computed for three
   predictors that need no network: atoms keep their velocity (straight line); a perfect spring with
   the coordinate's own local mean and cycle time ("own spring": it uses knowledge of that bond's
-  true path, so it is an upper limit for a spring); a perfect spring with the kind's overall mean
+  true path, which a predictor could not know in advance); a perfect spring with the kind's overall mean
   and cycle time ("kind spring": the same numbers for every bond, known in advance).
 
-  The change of swing size is given in two ways. "swing_error" is swing size of the model's state minus
-  swing size of the true state: simple, but random error pushes its average upwards (a distance grows
-  on average when noise is added). "swing_change_along" is the part of the error that points along the
-  swing (eval/vibrations.swing_change_along): its average is zero for an error with no preferred
-  direction, so it is the one to read for "does one step make the swing smaller or larger".
+  The change of swing size is given in two ways, which err in opposite directions. "swing_error" is the
+  swing size of the model's state minus the swing size of the true state: this is the difference itself,
+  and random error pushes its average upwards (a distance grows on average when noise is added).
+  "swing_change_along" is the part of the error that points along the swing
+  (eval/vibrations.swing_change_along): random error leaves its average at zero, but a model that keeps
+  every swing and is only out of time makes it negative. It is never above the plain difference. "Does one
+  step make the swing smaller" is read from the plain difference (swing_error); the pattern along the
+  cycle (once or twice per cycle) from swing_change_along.
   How well each average is known is taken from the spread across the 28 runs (samples inside one run
   are not independent of each other).
 
@@ -71,6 +74,7 @@ N_BINS = 24
 PERIOD_BAND = (0.7, 1.4)     # a coordinate's own cycle time is searched within this range of its kind's
 MAX_KIND_CYCLE_FS = 60.0     # a kind's main cycle time is searched below this (a slow drift of the resting value must not be taken for it)
 EXPECTED_CYCLE_FS = {"O-H": (7.0, 12.0), "H-O-H": (15.0, 27.0)}     # water: outside these ranges something is wrong and the analysis stops
+RESTING_VALUE_SEPARATIONS_FS = (25.0, 50.0, 100.0, 250.0, 500.0, 1000.0)
 QUANTITIES = {"value_error": "err", "swing_error": "err_swing", "swing_change_along": "err_along", "timing_error_fs": "err_time"}
 
 
@@ -108,15 +112,26 @@ def prepare_truth(Q, P, numbers, cell, masses, bonds, angles, dt_fs=DT_FS, log=p
             L[r][:, sel] = vb.local_mean(X[r][:, sel], dt_fs, window)
             _, period[r, sel], clean[r, sel] = vb.mean_and_period(X[r][:, sel] - L[r][:, sel], dt_fs, PERIOD_BAND[0] * Tk, PERIOD_BAND[1] * Tk, pad=2)
         # The stored runs hold 6 significant figures. The size of that rounding in a coordinate's value is estimated from the
-        # true path itself: a path sampled this finely is smooth, so its fourth difference (x[f-2] - 4 x[f-1] + 6 x[f] - 4 x[f+1] + x[f+2])
-        # is almost only rounding, 70 times the rounding's variance. A one-step error below this size cannot be seen.
+        # true path of the FIRST run: a path sampled this finely is smooth, so its fourth difference (x[f-2] - 4 x[f-1] + 6 x[f] - 4 x[f+1] + x[f+2])
+        # is almost only rounding, 70 times the rounding's variance (rounding of successive frames taken as independent).
+        # A one-step error below this size cannot be seen.
         x0 = X[0][:, sel]
         d4 = x0[4:] - 4.0 * x0[3:-1] + 6.0 * x0[2:-2] - 4.0 * x0[1:-3] + x0[:-4]
-        kind[kd] = {"cycle_time_fs": Tk, "half_window_frames": max(1, int(round(0.5 * window / dt_fs))), "mean": float(X[:, :, sel].mean()),
+        # How much a coordinate's resting value differs between two times of the same run, against the time between them.
+        # The control of graph 2 pairs start times of one run: it stands for "a motion unrelated to the truth" only if the
+        # difference has stopped growing by the time between the paired starts.
+        h = max(1, int(round(0.5 * window / dt_fs)))
+        inner = L[:, h:T - h][:, :, sel]
+        seps = [s_ for s_ in RESTING_VALUE_SEPARATIONS_FS if frame_of(s_, dt_fs) < inner.shape[1] // 2]
+        drift = [float(np.sqrt(np.mean((inner[:, frame_of(s_, dt_fs):] - inner[:, :inner.shape[1] - frame_of(s_, dt_fs)]) ** 2))) for s_ in seps]
+        kind[kd] = {"cycle_time_fs": Tk, "half_window_frames": h, "mean": float(X[:, :, sel].mean()),
                     "unit": UNIT["bond" if is_bond[sel[0]] else "angle"], "coordinates": int(R * len(sel)),
-                    "rounding_of_the_stored_truth": float(np.sqrt(np.mean(d4 ** 2) / 70.0))}
+                    "rounding_of_the_stored_truth": float(np.sqrt(np.mean(d4 ** 2) / 70.0)),
+                    "rounding_estimated_from": "the true path of the first run",
+                    "resting_value_difference_between_two_times": {"time_between_fs": seps, "root_mean_square": drift}}
         log(f"{kd}: main cycle time {Tk:.2f} fs, overall mean {kind[kd]['mean']:.4f} {kind[kd]['unit']}, {kind[kd]['coordinates']} coordinates, "
-            f"rounding of the stored truth about {kind[kd]['rounding_of_the_stored_truth']:.1e} {kind[kd]['unit']}")
+            f"rounding of the stored truth (first run) about {kind[kd]['rounding_of_the_stored_truth']:.1e} {kind[kd]['unit']}; resting value differs between two times "
+            + ", ".join(f"{a_:g} fs apart by {b_:.2g}" for a_, b_ in zip(seps, drift)))
     return {"X": X, "V": V, "L": L, "period": period, "clean": clean, "names": names, "is_bond": is_bond, "kind": kind}
 
 
@@ -169,19 +184,28 @@ def reduce_one_step(flat, group, info, step, rng, sample=2500):
     out = {"unit": info["unit"], "samples": n, "samples_left_out_because_not_a_number": int((~ok).sum()), "groups": int(len(np.unique(group))),
            "cycles_per_step": step / info["cycle_time_fs"], "typical_true_swing": float(np.median(flat["swing_true"]))}
     for name, key in QUANTITIES.items():
-        b = vb.binned(flat["pos0"], flat[key], N_BINS)
-        unc = vb.binned_uncertainty(flat["pos0"], flat[key], group, N_BINS)
-        means = np.array([np.nan if v is None else v for v in b["mean"]], float)
-        u = np.array([np.nan if v is None else v for v in unc], float)
-        out[name] = {"binned": b, "binned_mean_uncertainty": unc, "waves": vb.first_two_waves(flat["pos0"], flat[key]),
-                     "waves_by_group": vb.waves_by_group(flat["pos0"], flat[key], group),
-                     "range_of_the_average_along_the_cycle": float(np.nanmax(means) - np.nanmin(means)),
-                     "typical_uncertainty_of_the_average": float(np.nanmedian(u)) if np.isfinite(u).any() else None}
+        # "Is there a pattern along the cycle" is read from waves_by_group (once and twice per cycle against their
+        # run-to-run uncertainty). The highest minus the lowest of the 24 averages is NOT stored as a yardstick: with
+        # no pattern at all it comes out at about 4 times the typical uncertainty of one average (second review).
+        out[name] = {"binned": vb.binned(flat["pos0"], flat[key], N_BINS),
+                     "binned_mean_uncertainty": vb.binned_uncertainty(flat["pos0"], flat[key], group, N_BINS),
+                     "waves": vb.first_two_waves(flat["pos0"], flat[key]),
+                     "waves_by_group": vb.waves_by_group(flat["pos0"], flat[key], group)}
     out["root_mean_square"] = {"model": rmsv(flat["err"]), "straight_line": rmsv(flat["err_line"]), "own_spring": rmsv(flat["err_own"]),
                                "kind_spring": rmsv(flat["err_kind"]), "change_during_the_step": rmsv(flat["moved"])}
     pick = rng.choice(n, min(sample, n), replace=False)
     out["points"] = {"position": nums(flat["pos0"][pick], 4), **{name: nums(flat[key][pick], 4) for name, key in QUANTITIES.items()}}
     return out
+
+
+def one_step_line(label, kd, g):
+    """One line for the log: the value error against the predictors without a network, and both swing numbers."""
+    rm = g["root_mean_square"]; plain = g["swing_error"]["waves_by_group"]; along = g["swing_change_along"]["waves_by_group"]
+    fmt = lambda w, a, b: "no value" if w[a] is None else f"{w[a]:.3g} +- {w[b]:.2g}"          # noqa: E731
+    return (f"{label}, {kd}: value error {rm['model']:.3g} {g['unit']} (straight line {rm['straight_line']:.3g}, own spring {rm['own_spring']:.3g}, "
+            f"kind spring {rm['kind_spring']:.3g}; change during the step {rm['change_during_the_step']:.3g}); swing size of the model minus the truth: "
+            f"average {fmt(plain, 'average', 'average_uncertainty')}; the part of the error along the swing: average {fmt(along, 'average', 'average_uncertainty')}, "
+            f"once per cycle {fmt(along, 'once', 'once_uncertainty')}, twice per cycle {fmt(along, 'twice', 'twice_uncertainty')}")
 
 
 def reduce_rollout(time_fs, unit, a_m, a_t, d, e, Tc, a_own=None, a_own_truth=None, own_half_fs=None):
@@ -363,11 +387,7 @@ def analyse(Q, P, numbers, cell, masses, model_files, min_clean=0.5, seed=0, dt_
                                 "one_step_times_used_fs": used, "one_step": g1, "rollout": g2, "rollout_control": control,
                                 "rollout_start_differs_from_truth_by": gap}
         for kd in g1:
-            w = g1[kd]["swing_change_along"]["waves_by_group"]; rm = g1[kd]["root_mean_square"]
-            fmt = lambda a, b: "no value" if w[a] is None else f"{w[a]:.3g} +- {w[b]:.2g}"          # noqa: E731
-            log(f"{label}, {kd}: value error {rm['model']:.3g} {g1[kd]['unit']} (straight line {rm['straight_line']:.3g}, own spring {rm['own_spring']:.3g}, "
-                f"kind spring {rm['kind_spring']:.3g}; change during the step {rm['change_during_the_step']:.3g}); change of swing size along the swing: "
-                f"average {fmt('average', 'average_uncertainty')}, once per cycle {fmt('once', 'once_uncertainty')}, twice per cycle {fmt('twice', 'twice_uncertainty')}")
+            log(one_step_line(label, kd, g1[kd]))
     return res
 
 

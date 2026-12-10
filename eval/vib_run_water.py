@@ -32,8 +32,8 @@ Checks (printed, saved in the file; the exit code is 1 if one fails):
   2. after one step from a true state the model is much closer to the true next state than the
      state moved during the step, for hydrogens and oxygens separately, positions and momenta
      (a wrong unit, mass or momentum convention would make the two about equal);
-  3. the same state stepped twice gives the same result (to 1e-6: two calls on a graphics card may
-     differ in the last digits).
+  3. the same state stepped twice gives the same result, by the measure and limit of check 1 (two
+     calls on a graphics card may differ in the last digit of a single-precision number).
 
   python eval/vib_run_water.py results/runs/flashmd_water1_scratch/model.pt configs/flashmd_water1_scratch.yaml \
       --step_fs 1 --out results/eval/r14/water_1fs.npz
@@ -80,6 +80,15 @@ def load_runs(run_dirs, workers):
 def test_run_dirs(manifest, runs_root):
     names = json.load(open(manifest))["split"]["runs"]["test"]
     return names, [os.path.join(runs_root, n) for n in names]
+
+
+def agreement(q_a, p_a, q_b, p_b):
+    """How far two results for the same step are apart: the largest position difference over max(|position|, 1)
+    (so relative for large coordinates, absolute in A for small ones), and the largest momentum difference as a
+    share of the root mean square momentum. A value that is not a number comes out as not a number."""
+    dq = np.abs(q_a - q_b) / np.maximum(np.abs(q_b), 1.0)
+    dp = np.abs(p_a - p_b) / np.sqrt((p_b ** 2).mean())
+    return float(np.max(dq)), float(np.max(dp))
 
 
 def momentum_from_output(p_in, p_abs, masses, difference):
@@ -178,16 +187,15 @@ def main():
     checks = {}
 
     # ---- check 1: the batched step against the single-system function that was checked on the stored pairs
-    worst_q = worst_p = 0.0
+    diff_q, diff_p = [], []
     for r, f in [(0, 0), (0, 4000), (R // 2, 148), (R // 2, 6000), (R - 1, 2000), (R - 1, 7000)]:
         a = ase.Atoms(numbers=numbers, positions=Q[r, f], cell=np.diag(cell), pbc=True)
         a.set_momenta(P[r, f], apply_constraint=False)
         q_ref, p_ref = _metatrain_one_step(a, model, args.step_fs, args.device, True, difference, masses_z)
         q_b, p_b = step(Q[r, f][None], P[r, f][None])
-        dq_ = float((np.abs(q_b[0] - q_ref) / np.maximum(np.abs(q_ref), 1.0)).max())
-        dp_ = float(np.abs(p_b[0] - p_ref).max() / np.sqrt((p_ref ** 2).mean()))
-        worst_q = dq_ if not (dq_ <= worst_q) else worst_q          # written so that a value that is not a number is kept
-        worst_p = dp_ if not (dp_ <= worst_p) else worst_p
+        dq_, dp_ = agreement(q_b[0], p_b[0], q_ref, p_ref)
+        diff_q.append(dq_); diff_p.append(dp_)
+    worst_q, worst_p = float(np.max(diff_q)), float(np.max(diff_p))          # np.max keeps a value that is not a number, wherever it stands
     checks["batched_step_agrees"] = bool(worst_q <= 1e-5 and worst_p <= 1e-5)
     checks["batched_step_largest_difference"] = {"position_relative": worst_q, "momentum_share_of_spread": worst_p}
     print(f"check 1, batched step against eval_onestep: largest position difference {worst_q:.1e}, momentum {worst_p:.1e} "
@@ -222,13 +230,15 @@ def main():
     print(f"check 2 (limit 0.3 for each): {'PASS' if checks['one_step_mistake_is_small'] else 'FAIL'}", flush=True)
 
     # ---- check 3: the same state twice
-    # (two calls on a graphics card may differ in the last digits, so a limit and not exact equality, as rollout_water.check_rotation)
+    # Two calls on a graphics card may differ in the last digit of a single-precision number, which is 1.9e-6 A for a
+    # position of 17.8 A (the stored positions are not wrapped into the box). So the measure and the limit of check 1
+    # are used: the position difference over max(|position|, 1), the momentum difference as a share of the spread.
     qa, pa = step(Q[:2, 0], P[:2, 0]); qb, pb = step(Q[:2, 0], P[:2, 0])
-    twice_q = float(np.abs(qa - qb).max()); twice_p = float(np.abs(pa - pb).max() / np.sqrt((pa ** 2).mean()))
-    checks["same_state_twice_largest_difference"] = {"position_A": twice_q, "momentum_share_of_spread": twice_p}
-    checks["same_state_twice_agrees"] = bool(twice_q <= 1e-6 and twice_p <= 1e-6)
-    print(f"check 3, the same state twice: largest difference {twice_q:.1e} A in position, {twice_p:.1e} of the momentum spread "
-          f"(limit 1e-6): {'PASS' if checks['same_state_twice_agrees'] else 'FAIL'}", flush=True)
+    twice_q, twice_p = agreement(qa, pa, qb, pb)
+    checks["same_state_twice_largest_difference"] = {"position_relative": twice_q, "momentum_share_of_spread": twice_p}
+    checks["same_state_twice_agrees"] = bool(twice_q <= 1e-5 and twice_p <= 1e-5)
+    print(f"check 3, the same state twice: largest position difference {twice_q:.1e}, momentum {twice_p:.1e} "
+          f"(limit 1e-5): {'PASS' if checks['same_state_twice_agrees'] else 'FAIL'}", flush=True)
 
     # ---- rollouts
     starts_fs = [float(s) for s in args.rollout_starts_fs.split(",")]

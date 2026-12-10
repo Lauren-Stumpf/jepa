@@ -330,6 +330,19 @@ def first_two_waves(position, y):
             "spread": float(y[ok].std()), "count": n}
 
 
+def _weighted_mean_and_error(values, counts):
+    """Mean across groups with every group weighted by its number of values, and the standard error
+    of that mean from the spread across groups (the usual formula for a ratio of sums over groups:
+    G / (G - 1) x sum of (n_g x (value_g - mean))^2 / (sum of n_g)^2). With groups of equal size it
+    is the plain mean and the plain standard error across groups. values [G, ...], counts [G]."""
+    values, counts = np.asarray(values, float), np.asarray(counts, float)
+    G = len(counts)
+    w = counts.reshape((G,) + (1,) * (values.ndim - 1))
+    mean = (w * values).sum(0) / counts.sum()
+    var = G / (G - 1.0) * ((w * (values - mean)) ** 2).sum(0) / counts.sum() ** 2
+    return mean, np.sqrt(var)
+
+
 def waves_by_group(position, y, group):
     """The fit of wave_coefficients made separately in every group (a run of the liquid, a molecule).
     Samples inside one group are not independent of each other (the same bonds are seen many times);
@@ -337,20 +350,25 @@ def waves_by_group(position, y, group):
     known. Returns the mean across groups of average, once and twice (once and twice from the mean
     coefficients, so a pattern that points different ways in different groups cancels), and for each
     its uncertainty: the standard error across groups (for once and twice: of the two coefficients,
-    combined). A `once` or `twice` below about twice its uncertainty cannot be told from no pattern."""
+    combined, which overstates it by up to the square root of 2). Every group counts in proportion
+    to its number of values, so a molecule with one such bond does not count as much as a molecule
+    with ten (for the water runs, which are all nearly the same size, this changes almost nothing).
+    A `once` or `twice` below about twice its uncertainty cannot be told from no pattern. When a few
+    groups hold most of the values, the uncertainty rests on those few groups and is itself less
+    well known (checked with 30 groups of 8, 200 and 3,000 values and no pattern: `once` was above
+    twice its uncertainty in 3.5 of 100 trials, |average| in 9 of 100 where 5 would be exact)."""
     position, y, group = np.asarray(position, float), np.asarray(y, float), np.asarray(group)
-    coefs = []
+    coefs, counts = [], []
     for g in np.unique(group):
         sel = group == g
-        c, _ = wave_coefficients(position[sel], y[sel])
+        c, n = wave_coefficients(position[sel], y[sel])
         if c is not None:
-            coefs.append(c)
-    out = {"groups": len(coefs)}
+            coefs.append(c); counts.append(n)
+    out = {"groups": len(coefs), "values_in_the_smallest_and_largest_group": [int(min(counts)), int(max(counts))] if counts else None}
     if len(coefs) < 3:
         out.update({k: None for k in ("average", "average_uncertainty", "once", "once_uncertainty", "twice", "twice_uncertainty")})
         return out
-    C = np.stack(coefs)
-    m, se = C.mean(0), C.std(0, ddof=1) / np.sqrt(len(C))
+    m, se = _weighted_mean_and_error(np.stack(coefs), counts)
     out.update({"average": float(m[0]), "average_uncertainty": float(se[0]),
                 "once": float(np.hypot(m[1], m[2])), "once_uncertainty": float(np.hypot(se[1], se[2])),
                 "twice": float(np.hypot(m[3], m[4])), "twice_uncertainty": float(np.hypot(se[3], se[4]))})
@@ -359,32 +377,44 @@ def waves_by_group(position, y, group):
 
 def binned_uncertainty(position, y, group, n_bins=24):
     """For the averages of `binned`: how well each is known, from the spread across groups. For every
-    part of the cycle, the standard error across groups of the groups' own averages there (None where
-    fewer than 3 groups have values)."""
+    part of the cycle, the standard error across groups of the groups' own averages there, every group
+    weighted by its number of values in that part (so it belongs to the pooled average that `binned`
+    gives). None where fewer than 3 groups have values. It contains the differences between groups in
+    their overall level, so it says how well the LEVEL of each point is known, not the shape of the
+    line: for "is there a pattern along the cycle" use waves_by_group."""
     position, y, group = np.asarray(position, float), np.asarray(y, float), np.asarray(group)
     ok = np.isfinite(position) & np.isfinite(y)
     position, y, group = position[ok], y[ok], group[ok]
     which = np.minimum((position * n_bins).astype(int), n_bins - 1)
     labels = np.unique(group)
-    means = np.full((len(labels), n_bins), np.nan)
+    means = np.full((len(labels), n_bins), np.nan); counts = np.zeros((len(labels), n_bins))
     for i, g in enumerate(labels):
         sel = group == g
         cnt = np.bincount(which[sel], minlength=n_bins)
         tot = np.bincount(which[sel], weights=y[sel], minlength=n_bins)
-        means[i] = np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
+        means[i] = np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan); counts[i] = cnt
     out = []
     for b in range(n_bins):
-        v = means[:, b][np.isfinite(means[:, b])]
-        out.append(float(v.std(ddof=1) / np.sqrt(len(v))) if len(v) >= 3 else None)
+        has = counts[:, b] > 0
+        out.append(float(_weighted_mean_and_error(means[has, b], counts[has, b])[1]) if has.sum() >= 3 else None)
     return out
 
 
 def swing_change_along(x_model, rate_model, x_true, rate_true, mean, period_fs):
-    """The change of the swing size that the model's error causes, to first order in the error: the
-    part of the error that points along the swing. Unlike swing_size(model) - swing_size(truth) it is
-    not pushed upwards by random error (a distance grows on average when noise is added to it), so
-    its average is zero for a model whose error has no preferred direction. For a model whose swing
-    is the truth's times a factor f it is exactly (f - 1) x the true swing. Same unit as x."""
+    """The part of the model's error that points along the swing. Same unit as x. It is exactly
+        swing of the model x cos(timing difference between model and truth) - swing of the truth,
+    so it is never above the plain difference swing_size(model) - swing_size(truth), and the two
+    numbers err in opposite directions:
+      * random error with no preferred direction pushes the PLAIN difference upwards (a distance
+        grows on average when noise is added to it) and leaves the average of this one at zero;
+      * a model that keeps every swing but is out of time leaves the plain difference at zero and
+        makes THIS one negative, by swing x (1 - cos(2 pi x timing error / cycle time)).
+    So "is the swing smaller after one step" is read from the plain difference (below zero means
+    smaller, whatever this number says), and this number is given beside it. For the PATTERN along
+    the cycle (once or twice per cycle) this number is the better of the two, because random error
+    that is larger in the value than in the rate gives the plain difference a twice-per-cycle part
+    of its own. For a model whose swing is the truth's times a factor f, in time with the truth,
+    both numbers are exactly (f - 1) x the true swing."""
     k = period_fs / TWO_PI
     d, r = np.asarray(x_true, float) - mean, np.asarray(rate_true, float) * k
     size = np.sqrt(d ** 2 + r ** 2)

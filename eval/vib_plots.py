@@ -78,8 +78,10 @@ def graph1(res, model, kinds=None):
     plt = style()
     m = res["models"][model]
     kinds = kinds or choose_kinds(res, model)
-    swing_key = "swing_change_along" if all("swing_change_along" in m["one_step"][k] for k in kinds) else "swing_error"
-    rows = (("value_error", "Model minus truth:\nvalue", True), (swing_key, "Change of swing size\ncaused by the error", True),
+    # The swing row shows the plain difference of swing sizes (main line) and, as a second line, the part of the error
+    # along the swing, which is never above it: random error raises the first, a timing error lowers the second.
+    has_along = all("swing_change_along" in m["one_step"][k] for k in kinds)
+    rows = (("value_error", "Model minus truth:\nvalue", True), ("swing_error", "Model minus truth:\nswing size", True),
             ("timing_error_fs", "Model ahead (+) or behind (−)\nin its cycle (fs)", False))
     fig, axes = plt.subplots(len(rows), len(kinds), figsize=(PAGE_W, 1.9 * len(rows) + 0.5), squeeze=False, sharex="col")
     for j, kd in enumerate(kinds):
@@ -99,6 +101,8 @@ def graph1(res, model, kinds=None):
                 u = 2.0 * arr(g[key]["binned_mean_uncertainty"]) * f
                 ax.fill_between(x, mean - u, mean + u, color=MODEL, alpha=0.55, linewidth=0, zorder=3)
             ax.plot(x, mean, color=MODEL, marker="o", markersize=2.2, linewidth=1.0, zorder=4)
+            if key == "swing_error" and has_along:
+                ax.plot(x, arr(g["swing_change_along"]["binned"]["mean"]) * f, color=SPRING, linewidth=1.0, linestyle=(0, (3, 2)), zorder=5)
             ax.axhline(0.0, color=TRUTH, linewidth=0.6, linestyle=(0, (4, 3)), zorder=0)
             # limits from the middle half of the points, so that a few far points do not flatten the picture
             span = np.nanmax(np.abs(np.concatenate([lo, hi, mean])))
@@ -117,6 +121,9 @@ def graph1(res, model, kinds=None):
                plt.Rectangle((0, 0), 1, 1, color=MODEL, alpha=0.55, linewidth=0, label="how well the average is known (2 standard errors)"),
                plt.Rectangle((0, 0), 1, 1, color=MODEL, alpha=0.18, linewidth=0, label="middle half of the points"),
                plt.Line2D([], [], color=POINT, marker="o", markersize=2.5, linestyle="", label="one coordinate, one step")]
+    if has_along:
+        handles.append(plt.Line2D([], [], color=SPRING, linewidth=1.0, linestyle=(0, (3, 2)),
+                                  label="middle row only: average of the part of the error along the swing (a timing error alone lowers it)"))
     fig.align_ylabels(axes[:, 0])
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.legend(handles=handles, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.03))
