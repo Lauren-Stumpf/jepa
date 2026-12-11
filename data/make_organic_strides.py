@@ -25,26 +25,35 @@ uses ASE's standard masses, with which the file was made (notes/decisions.md). T
 of each of the five states is kept as well (the start costs one more evaluation per pair, the others none).
 
 Three looks at every trajectory, all saved per pair:
-  1. The computed state at 8 fs against the authors' own 8 fs target of the same frame. If our exact dynamics is
-     theirs, the two agree to the rounding of the file. Limits (options): the typical pair of a block or split at
-     most 1e-5 A in the positions and 1e-4 of their size in the momenta; a single pair at most 1e-4 A.
-     (Measured before: typical 5e-8 A on 50 frames, largest 2.8e-6 A over R04's 126 starts; the wrong version of the
-     potential gave 2.5e-3 A.)
+  1. The computed state at 8 fs against the authors' own 8 fs target of the same frame (per pair: the root mean
+     square, over the atoms, of the distance between the two positions). If our exact dynamics is theirs, the two
+     agree to the rounding of the file. Limits (options): the typical pair of a block or split at most 1e-5 A in the
+     positions and 1e-4 of their size in the momenta; a single pair at most 1e-4 A.
+     (Measured before, per coordinate, which is about 1.7 times smaller: typical 5e-8 A on 50 frames, largest
+     2.8e-6 A over R04's 126 starts; the wrong version of the potential gave 2.5e-3 A.)
   2. How far the atom that moved furthest is from its start at each time, against half the shortest height of the box.
   3. Kinetic plus potential energy at each time against the start (exact dynamics keeps it constant).
 
-What stops the computing: a block whose typical pair fails look 1 (the dynamics is not the authors'), or a block in
-which more than 1 pair in 50 is above the single-pair limit or gave a value that is not a number. The block is then
-saved under a name starting with "rejected_", not as a block, and the script ends with exit code 2.
+What stops the computing: a block whose typical pair (the median of its pairs) fails look 1, or a block in which more
+than half of the trajectories gave a value that is not a number. Either means that the dynamics is not the authors',
+and every further hour would be wasted. The block is then saved under a name starting with "rejected_", not as a
+block, and the script ends with exit code 3.
 
-What a single odd pair does: nothing during the computing. A pair is "flagged" if its trajectory gave a value that is
-not a number (it is then not advanced further), if its 8 fs state is above the single-pair limit, or if an atom moved
-more than half the box height. The data sets are not written while there are more flagged pairs than
---leave_out_at_most (default 0): the script lists them and ends with exit code 2, and a person decides. With a larger
---leave_out_at_most the flagged pairs are left out of ALL four data sets (so the four keep the same starting states)
-and listed in every manifest; the frame counts are then smaller than those of data/organic8, which
-scripts/launch_r12.sh refuses until it is told. Look 3 (energy) is recorded and printed, not judged: its usual size
-over 64 fs has not been measured yet.
+What odd pairs do: nothing during the computing, however many there are short of that. The data hold a few very hot
+reference runs (25 pairs in a row each; experiments/E10/card.md), and whether exact dynamics reproduces their 8 fs
+targets to the single-pair limit is not known, so they must not stop a night's run. A pair is "flagged" if its
+trajectory gave a value that is not a number (it is then not advanced further), if its 8 fs state is above the
+single-pair limit, or if an atom moved more than half the box height; the block's line in the log names it. The data
+sets are not written while there are more flagged pairs than --leave_out_at_most (default 0): the script lists them
+and ends with exit code 3, and a person decides. With a larger --leave_out_at_most the flagged pairs are left out of
+ALL four data sets (so the four keep the same starting states) and listed in every manifest; the frame counts are
+then smaller than those of data/organic8, and scripts/launch_r12.sh refuses such a set as it stands (accepting it is
+a change of that script). Look 3 (energy) is recorded and printed, not judged: its usual size over 64 fs has not been
+measured yet.
+
+At writing, look 1 is applied again with the limits of that start: to the typical pair of every block and of every
+split, and to every single pair. So a block that was computed under looser limits cannot get into the data sets under
+stricter ones. The limits every block was computed with are stored in it, and the loosest are put in the manifests.
 
 What is written. For a step length S, data/organic<S>/{train,val,test}.xyz with the same molecules, boxes and order as
 data/organic8, and for every pair:
@@ -58,20 +67,24 @@ named organic<S>.partial_<time> and these are renamed at the very end, so a fold
 
 The work is done in blocks of --block pairs. A finished block is saved (under a temporary name, then renamed) in
 --work together with what it was made from, and a block that is already there is compared with the frames of the
-input and not computed again, so a run that was stopped can simply be started again. If every block is there, no
-worker is started.
+input (before any worker is started, and again when it is skipped) and not computed again, so a run that was stopped
+can simply be started again. If every block is there, no worker is started. Files named rejected_* and folders named
+*.partial_* are never read by this script.
 
 Modes
   --selftest                       built-in tests, no potential, no files outside a temporary folder
-  --timing N                       N pairs spread evenly over the test split: prints the rate and the three looks,
-                                   writes nothing but worker logs; exit code 2 if look 1 fails or a pair is flagged
+  --timing N [--timing_hottest K]  a sample: N pairs spread evenly over all three files (every molecule is met) and
+                                   the K hottest starts of the whole input (where a trajectory is most likely to go
+                                   wrong). Prints the rate and the three looks, writes nothing but worker logs;
+                                   exit code 3 if look 1 fails or a pair is flagged
   (default)                        compute all blocks that are missing, then write the data sets
   --compute_only                   compute the blocks and stop before writing
 
-Exit codes: 0 done; 1 an error (the message says which); 2 stopped by one of the checks above, nothing wrong written.
+Exit codes: 0 done; 1 an error (the message says which); 2 a command line that is not understood; 3 stopped by one of
+the checks above, nothing wrong written.
 
   python data/make_organic_strides.py --selftest
-  python data/make_organic_strides.py --timing 240 --worker_gpus 0,1,2,3,4
+  python data/make_organic_strides.py --timing 240 --timing_hottest 60 --worker_gpus 0,1,2,3,4
   python data/make_organic_strides.py --worker_gpus 0,1,2,3,4
 """
 
@@ -183,28 +196,48 @@ def read_pairs(path, masses_z, first=0, count=None, tol=PAIR_TOL):
 
 def check_input(in_dir, masses_z, tol=PAIR_TOL, log=print):
     """One pass over the three files, before anything is computed. The hashes and frame counts have to be those of the
-    input's manifest.json, and every pair has to be a pair. Returns ({split: pairs}, {split: sha256}, {split: atoms per molecule})."""
+    input's manifest.json, and every pair has to be a pair. Returns ({split: pairs}, {split: sha256},
+    {split: atoms per molecule}, {split: temperature in K of every start})."""
     man_path = os.path.join(in_dir, "manifest.json")
     assert os.path.exists(man_path), f"{man_path} is missing: nothing says what the input files should be"
     man = json.load(open(man_path))
-    n_pairs, hashes, atoms = {}, {}, {}
+    n_pairs, hashes, atoms, temps = {}, {}, {}, {}
     for split in SPLITS:
         path = os.path.join(in_dir, f"{split}.xyz")
         hashes[split] = sha256(path)
         assert hashes[split] == man["sha256"][f"{split}.xyz"], f"{path} is not the file that {man_path} describes (another sha256)"
-        n, dq, dp, n_atoms = 0, 0.0, 0.0, 0
+        n, dq, dp, n_atoms, T = 0, 0.0, 0.0, 0, []
         for d in iter_pairs(path, masses_z, tol):
             n, dq, dp, n_atoms = n + 1, max(dq, d["pair_dq"]), max(dp, d["pair_dp"]), n_atoms + len(d["numbers"])
+            T.append(temperature_K(d["numbers"], d["p0"]))
         assert n > 0 and 2 * n == man["frames"]["written"][split], f"{path} holds {2 * n} frames, its manifest says {man['frames']['written'][split]}"
-        n_pairs[split], atoms[split] = n, n_atoms / n
+        n_pairs[split], atoms[split], temps[split] = n, n_atoms / n, np.array(T)
         log(f"input, {split}: {n} pairs, every second frame is the time-reversed copy of the frame before it (largest difference {dq:.1e} A in the positions, "
-            f"{dp:.1e} in the momenta; allowed {tol['A']:.0e} and {tol['momentum']:.0e}); {atoms[split]:.1f} atoms per molecule on average; hash as in the manifest", flush=True)
-    return n_pairs, hashes, atoms
+            f"{dp:.1e} in the momenta; allowed {tol['A']:.0e} and {tol['momentum']:.0e}); {atoms[split]:.1f} atoms per molecule on average; "
+            f"temperature of the starts: typical {np.median(T):.0f} K, hottest {max(T):.0f} K; hash as in the manifest", flush=True)
+    return n_pairs, hashes, atoms, temps
 
 
 def spread(n_total, n):
     """n pair numbers spread evenly over 0 .. n_total-1 (all of them if n >= n_total)."""
     return list(range(n_total)) if n >= n_total else [(i * n_total) // n for i in range(n)]
+
+
+def sample_for_timing(n_pairs, temps, n, hottest):
+    """The pairs of the timing sample, {split: sorted pair numbers}: n spread evenly over the three files taken one
+    after the other, and the `hottest` hottest starts of the whole input."""
+    chosen = {s: set() for s in SPLITS}
+    for g in spread(sum(n_pairs[s] for s in SPLITS), n):
+        for s in SPLITS:
+            if g < n_pairs[s]:
+                chosen[s].add(g)
+                break
+            g -= n_pairs[s]
+    if hottest > 0:
+        every = sorted(((float(t), s, k) for s in SPLITS for k, t in enumerate(temps[s])), reverse=True)
+        for _, s, k in every[:hottest]:
+            chosen[s].add(k)
+    return {s: sorted(v) for s, v in chosen.items()}
 
 
 def estimate_hours(n_pairs_total, steps_a_second):
@@ -223,6 +256,12 @@ def kinetic_eV(numbers, p):
     """Kinetic energy (eV) of momenta in ASE units, with ASE's standard masses, which the dynamics uses."""
     import ase.data
     return float((0.5 * (np.asarray(p, float) ** 2).sum(-1) / ase.data.atomic_masses[numbers]).sum())
+
+
+def temperature_K(numbers, p):
+    """The temperature of a state: its kinetic energy as 1.5 kB T per atom."""
+    import ase.units
+    return 2.0 * kinetic_eV(numbers, p) / (3.0 * len(numbers) * ase.units.kB)
 
 
 def advance(exact, pairs):
@@ -286,21 +325,24 @@ def energy_change(e_pot, e_kin, counts):
 
 def judge(dq, dp, failed_at, limits=LIMITS):
     """Look 1 for a set of pairs (a block, a split, the timing sample). Returns (reasons to stop, pair indices above
-    the single-pair limit). Pairs whose trajectory failed before 8 fs have no 8 fs state and are left to failed_at."""
+    the single-pair limit). What stops: the typical pair (the median) outside its limits, or more than half of the
+    trajectories not a number. A wrong dynamics moves the typical pair; a few hot reference runs do not, and their
+    pairs are flagged instead (flag_pairs). Pairs whose trajectory failed before 8 fs have no 8 fs state and are not in
+    the median; they are left to failed_at."""
     dq, dp, failed_at = np.asarray(dq, float), np.asarray(dp, float), np.asarray(failed_at)
     ok = np.isfinite(dq) & np.isfinite(dp)
     above = np.flatnonzero(ok & (dq > limits["largest_A"]))
-    n_failed, some = int((failed_at >= 0).sum()), max(1, len(dq) // 50)
+    n_failed = int((failed_at >= 0).sum())
     why = []
+    if 2 * n_failed > len(dq):
+        why.append(f"{n_failed} of {len(dq)} trajectories gave a value that is not a number (more than half)")
     if ok.any():
         if np.median(dq[ok]) > limits["typical_A"]:
             why.append(f"the typical pair differs from the authors' 8 fs target by {np.median(dq[ok]):.2e} A (limit {limits['typical_A']:.0e})")
         if np.median(dp[ok]) > limits["typical_momentum"]:
             why.append(f"the momenta of the typical pair differ from the authors' by {np.median(dp[ok]):.2e} of their size (limit {limits['typical_momentum']:.0e})")
-    if len(above) > some:
-        why.append(f"{len(above)} of {len(dq)} pairs differ from the authors' 8 fs target by more than {limits['largest_A']:.0e} A (more than 1 in 50)")
-    if n_failed > some:
-        why.append(f"{n_failed} of {len(dq)} trajectories gave a value that is not a number (more than 1 in 50)")
+    elif not why:
+        why.append("no pair has a state at 8 fs")
     return why, above
 
 
@@ -311,13 +353,14 @@ def block_path(work, split, b):
 
 def save_block(path, pairs, res, looks, meta):
     """All atoms of the block end to end, with the number of atoms of every pair, so that nothing depends on padding.
-    looks: dq, moved, dp (look 1), movement (look 2). meta: first_pair, block, input_sha256, made_with."""
+    looks: dq, moved, dp (look 1), movement (look 2). meta: first_pair, block, input_sha256, made_with, limits."""
     arrays = {"counts": np.array([len(d["numbers"]) for d in pairs]), "numbers": np.concatenate([d["numbers"] for d in pairs]),
               "cells": np.stack([d["cell"] for d in pairs]), "q0": np.concatenate([d["q0"] for d in pairs]), "p0": np.concatenate([d["p0"] for d in pairs]),
               "half_height_A": np.array([half_height(d["cell"]) for d in pairs]),
               "check_dq_A": looks["dq"], "check_moved_A": looks["moved"], "check_dp_relative": looks["dp"], "movement_A": looks["movement"],
               "e_pot_eV": res["e_pot"], "e_kin_eV": res["e_kin"], "failed_at_fs": res["failed_at"],
               "first_pair": np.array(meta["first_pair"]), "block": np.array(meta["block"]), "pieces": np.array(PIECES),
+              "limits": np.array([float(meta["limits"][k]) for k in sorted(LIMITS)]),
               "input_sha256": np.array(meta["input_sha256"]), "made_with": np.array(meta["made_with"]), "code_version": np.array(code_version())}
     for t_fs, (q, p) in res["states"].items():
         arrays[f"q{t_fs}"], arrays[f"p{t_fs}"] = np.concatenate(q), np.concatenate(p)
@@ -334,7 +377,8 @@ def load_block(path):
     out = {"numbers": cut(z["numbers"]), "cells": z["cells"], "q0": cut(z["q0"]), "p0": cut(z["p0"]),
            "states": {t: (cut(z[f"q{t}"]), cut(z[f"p{t}"])) for t, _ in PIECES},
            "first_pair": int(z["first_pair"]), "block": int(z["block"]), "pieces": [tuple(int(x) for x in row) for row in z["pieces"]],
-           "input_sha256": str(z["input_sha256"]), "made_with": str(z["made_with"]), "code_version": str(z["code_version"])}
+           "input_sha256": str(z["input_sha256"]), "made_with": str(z["made_with"]), "code_version": str(z["code_version"]),
+           "limits": {k: float(v) for k, v in zip(sorted(LIMITS), z["limits"])}}
     for k in ("counts", "half_height_A", "check_dq_A", "check_moved_A", "check_dp_relative", "movement_A", "e_pot_eV", "e_kin_eV", "failed_at_fs"):
         out[k] = z[k]
     return out
@@ -401,18 +445,37 @@ def compute(exact, in_dir, work, masses_z, block, n_pairs, hashes, limits=LIMITS
                 raise RuntimeError(f"{where}: the exact dynamics stopped ({e}); the block is not saved, earlier blocks are kept") from e
             dq, moved, dp = compare_8fs(pairs, res["states"])
             looks = {"dq": dq, "moved": moved, "dp": dp, "movement": movement(pairs, res["states"])}
-            meta = {"first_pair": b, "block": block, "input_sha256": hashes[split], "made_with": made_with}
-            why, above = judge(dq, dp, res["failed_at"], limits)
+            meta = {"first_pair": b, "block": block, "input_sha256": hashes[split], "made_with": made_with, "limits": limits}
+            why, _ = judge(dq, dp, res["failed_at"], limits)
             if why:
                 rejected = os.path.join(work, f"rejected_{split}_{b // block:05d}_{time.strftime('%Y%m%d_%H%M%S')}.npz")
                 save_block(rejected, pairs, res, looks, meta)
                 raise CheckFailed(f"{where}: " + "; ".join(why) + f". The computing stops here; this block is kept for inspection as {rejected}, not as a block")
             save_block(out, pairs, res, looks, meta)
             steps = len(pairs) * STEPS_PER_PAIR
-            odd = [f"pair {b + int(i)} ({formula(pairs[int(i)]['numbers'])}): 8 fs state {dq[int(i)]:.2e} A from the authors' target" for i in above]
-            odd += [f"pair {b + int(i)} ({formula(pairs[int(i)]['numbers'])}): not a number by {int(res['failed_at'][int(i)])} fs" for i in np.flatnonzero(res["failed_at"] >= 0)]
+            r = {"dq": dq, "failed_at": res["failed_at"], "move": looks["movement"], "half": np.array([half_height(d["cell"]) for d in pairs]),
+                 "counts": [len(d["numbers"]) for d in pairs], "formula": [formula(d["numbers"]) for d in pairs]}
+            odd = [f"pair {b + f['pair']} ({f['formula']}): {f['reason']}" for f in flag_pairs(split, r, limits)]
             log(f"{where}: {steps} steps of exact dynamics in {time.time() - t0:.0f} s ({steps / max(time.time() - t0, 1e-9):.0f} a second); {block_line(load_block(out))}"
-                + ("; FLAGGED: " + "; ".join(odd) if odd else ""), flush=True)
+                + (f"; FLAGGED ({len(odd)}): " + "; ".join(odd) if odd else ""), flush=True)
+
+
+def verify_existing(in_dir, work, masses_z, block, n_pairs, hashes, made_with=MADE_WITH, tol=PAIR_TOL, log=print):
+    """Before any worker is started: every block file that is already there has to belong to this run. Returns their number."""
+    n_checked = 0
+    for split in SPLITS:
+        there = [b for b in range(0, n_pairs[split], block) if os.path.exists(block_path(work, split, b // block))]
+        if not there:
+            continue
+        stream = iter_pairs(os.path.join(in_dir, f"{split}.xyz"), masses_z, tol)
+        for b in range(0, max(there) + 1, block):
+            pairs = list(itertools.islice(stream, min(block, n_pairs[split] - b)))
+            path = block_path(work, split, b // block)
+            if os.path.exists(path):
+                verify_block(load_block(path), pairs, b, block, hashes[split], made_with, path)
+                n_checked += 1
+    log(f"{n_checked} block(s) are already there; all were computed from these frames", flush=True)
+    return n_checked
 
 
 # ---------------------------------------------------------------- writing the data sets
@@ -465,13 +528,14 @@ def typical_largest(values):
 
 def write_all(in_dir, work, out_root, masses_z, block, n_pairs, hashes, limits=LIMITS, made_with=MADE_WITH, leave_out_at_most=0, tol=PAIR_TOL, log=print):
     """One folder per step length. Reads the 8 fs file for the boxes and the unchanged inputs. Raises CheckFailed, with
-    nothing written, if look 1 fails for a split or there are more flagged pairs than leave_out_at_most."""
+    nothing written, if look 1 fails for the typical pair of a block or of a split under THESE limits (whatever limits
+    the blocks were computed with), or if there are more flagged pairs than leave_out_at_most."""
     import ase.io
     folders = {S: os.path.join(out_root, f"organic{S}") for S in STRIDES}
     for d in folders.values():
         assert not os.path.exists(d), f"{d} exists; nothing is overwritten"
-    # every block has to be there and has to belong to these frames; the numbers of every pair are collected
-    per = {}
+    # every block has to be there, has to belong to these frames and has to pass look 1; the numbers of every pair are collected
+    per, loosest = {}, dict(limits)
     for split in SPLITS:
         src = os.path.join(in_dir, f"{split}.xyz")
         stream = iter_pairs(src, masses_z, tol)
@@ -482,6 +546,10 @@ def write_all(in_dir, work, out_root, masses_z, block, n_pairs, hashes, limits=L
             z = load_block(path)
             pairs = list(itertools.islice(stream, min(block, n_pairs[split] - b)))
             verify_block(z, pairs, b, block, hashes[split], made_with, path)
+            why, _ = judge(z["check_dq_A"], z["check_dp_relative"], z["failed_at_fs"], limits)
+            if why:
+                raise CheckFailed(f"8 fs check, {split}, pairs {b} to {b + len(pairs) - 1} ({path}, computed with the limits {z['limits']}): " + "; ".join(why) + ". Nothing is written")
+            loosest = {k: max(loosest[k], z["limits"][k]) for k in loosest}
             r["dq"].append(z["check_dq_A"]); r["moved"].append(z["check_moved_A"]); r["dp"].append(z["check_dp_relative"]); r["failed_at"].append(z["failed_at_fs"])
             r["move"].append(z["movement_A"]); r["half"].append(z["half_height_A"]); r["counts"].append(z["counts"])
             r["change"].append(energy_change(z["e_pot_eV"], z["e_kin_eV"], z["counts"]))
@@ -520,7 +588,7 @@ def write_all(in_dir, work, out_root, masses_z, block, n_pairs, hashes, limits=L
     kept = {split: np.array([(split, k) not in left for k in range(n_pairs[split])]) for split in SPLITS}
     manifest = {S: {"step_fs": S, "made_from": os.path.abspath(in_dir), "input_sha256": {f"{s}.xyz": hashes[s] for s in SPLITS}, "exact_dynamics": made_with,
                     "code_version": code_version(), "targets": "mass-scaled with the masses below, as in data/organic8", "masses": {str(k): v for k, v in masses_z.items()},
-                    "limits_of_the_8_fs_check": limits, "check_8_fs_against_the_authors_target": check,
+                    "limits_of_the_8_fs_check": limits, "loosest_limits_any_block_was_computed_with": loosest, "check_8_fs_against_the_authors_target": check,
                     "furthest_atom_from_its_start_A": {s: typical_largest(np.where(kept[s], per[s]["move"][:, STRIDES_AT[S]], np.nan)) for s in SPLITS},
                     "total_energy_against_the_start_meV_per_atom": {s: typical_largest(np.where(kept[s], np.abs(per[s]["change"][:, STRIDES_AT[S]]), np.nan)) for s in SPLITS},
                     "left_out": flagged, "pairs": {}, "frames": {}, "sha256": {}} for S in STRIDES}
@@ -659,15 +727,29 @@ def selftest():
            masses_from_config(os.path.join(ROOT, "configs", "flashmd_organic8_scratch.yaml")) == masses_z)
     chosen = spread(5250, 240)
     per_molecule = np.bincount(np.array(chosen) // 250, minlength=21)
-    report("the timing sample: 240 different pairs spread over all 21 test molecules (11 or 12 each), all pairs if more are asked for than there are",
+    report("spreading: 240 different pair numbers over 5,250 (11 or 12 in each stretch of 250), all of them if more are asked for than there are",
            len(set(chosen)) == 240 and chosen[0] == 0 and chosen[-1] < 5250 and set(per_molecule) <= {11, 12} and spread(7, 9) == list(range(7)))
+    sizes = {"train": 42000, "val": 5250, "test": 5250}
+    made_temps = {k: np.full(n, 300.0) for k, n in sizes.items()}
+    made_temps["val"][17], made_temps["train"][41999] = 5000.0, 4000.0
+    sm = sample_for_timing(sizes, made_temps, 240, 2)
+    report("the sample: 240 pairs spread over the three files meet all 210 molecules (250 pairs each), and the two hottest starts of the input are added",
+           sum(len(set(k // 250 for k in v)) for v in sm.values()) == 210 and sum(len(v) for v in sm.values()) == 242 and 17 in sm["val"] and 41999 in sm["train"]
+           and all(v == sorted(set(v)) and v[-1] < sizes[k] for k, v in sm.items()) and sum(len(v) for v in sample_for_timing(sizes, made_temps, 240, 0).values()) == 240)
     report("the time estimate: 52,500 pairs at 630 steps a second are 5.9 hours", abs(estimate_hours(52500, 630.0) - 52500 * 256 / 630 / 3600) < 1e-12 and abs(estimate_hours(52500, 630.0) - 5.926) < 1e-3)
     sheared = np.array([[10.0, 0.0, 0.0], [5.0, 8.0, 0.0], [0.0, 0.0, 30.0]])
     report("half the box height: 5 A for a box of 10 x 20 x 30 A, 4 A for a sheared box whose shortest height is 8 A",
            abs(half_height(np.diag([10.0, 20.0, 30.0])) - 5.0) < 1e-12 and abs(half_height(sheared) - 4.0) < 1e-12)
     a = ase.Atoms(numbers=[6, 1, 8], positions=rng.normal(size=(3, 3)))
     a.set_momenta(rng.normal(size=(3, 3)))
-    report("the kinetic energy is ASE's own for the same momenta", abs(kinetic_eV(a.numbers, a.get_momenta()) - a.get_kinetic_energy()) < 1e-12)
+    report("the kinetic energy and the temperature are ASE's own for the same momenta",
+           abs(kinetic_eV(a.numbers, a.get_momenta()) - a.get_kinetic_energy()) < 1e-12 and abs(temperature_K(a.numbers, a.get_momenta()) - a.get_temperature()) < 1e-9)
+    r = {"dq": np.array([4e-9, 4e-9, 2e-4, np.nan]), "failed_at": np.array([-1, -1, -1, 4]), "half": np.full(4, 5.0), "counts": [3] * 4, "formula": list("abcd"),
+         "move": np.array([[1, 2, 3, 4, 4.9], [1, 2, 3, 5.1, 6], [1, 1, 1, 1, 1], [np.nan] * 5])}
+    fl = flag_pairs("x", r, LIMITS)
+    report("flagging: an atom 4.9 A from its start where half the box height is 5 A is not flagged, one 5.1 A away is (with the time, 32 fs); a pair 2e-4 A off "
+           "at 8 fs is; a trajectory that is not a number is", [f["pair"] for f in fl] == [1, 2, 3] and "at 32 fs" in fl[0]["reason"] and "8 fs target" in fl[1]["reason"]
+           and "not a number by 4 fs" in fl[2]["reason"])
 
     # ---- the real first pair of the authors' file (independent of this script's own writer)
     if not os.path.exists(FIXTURE):
@@ -698,9 +780,12 @@ def selftest():
         truth = made_up(in_dir, n_of)
 
         # ---- the input
-        n_pairs, hashes, atoms = check_input(in_dir, masses_z, log=log)
-        report("the pass over the input counts 7, 3 and 5 pairs and returns the hashes of the three files",
-               n_pairs == n_of and hashes == {s: sha256(os.path.join(in_dir, f"{s}.xyz")) for s in SPLITS} and 3 < atoms["train"] < 9)
+        n_pairs, hashes, atoms, temps = check_input(in_dir, masses_z, log=log)
+        t3 = ase.Atoms(numbers=truth["val"][2]["numbers"], positions=truth["val"][2]["q0"])
+        t3.set_momenta(truth["val"][2]["p0"])
+        report("the pass over the input counts 7, 3 and 5 pairs and returns the hashes of the three files and the temperature of every start",
+               n_pairs == n_of and hashes == {s: sha256(os.path.join(in_dir, f"{s}.xyz")) for s in SPLITS} and 3 < atoms["train"] < 9
+               and [len(temps[s]) for s in SPLITS] == [7, 3, 5] and abs(temps["val"][2] / t3.get_temperature() - 1) < 1e-5)
         pairs = read_pairs(os.path.join(in_dir, "train.xyz"), masses_z)
         t0 = truth["train"]
         report("read_pairs gives every pair with its un-scaled 8 fs state, in file order",
@@ -754,12 +839,17 @@ def selftest():
         # ---- look 1 on made-up numbers
         fine, none = np.full(100, 4e-9), np.full(100, -1)
         one = fine.copy(); one[7] = 0.4
-        three = fine.copy(); three[[7, 8, 9]] = 0.4
-        dead = none.copy(); dead[[1, 2, 3]] = 16
-        report("the 8 fs check: agreement to the rounding passes; a typical pair 2e-5 A off stops; momenta 2e-4 off stop; one pair in 100 far off is named and "
-               "does not stop; three in 100 stop; three trajectories in 100 that are not a number stop",
+        run25 = fine.copy(); run25[:25] = 0.4               # a hot reference run: 25 pairs in a row far off
+        near = fine.copy(); near[3], near[4] = 9e-5, 1.1e-4
+        dead = none.copy(); dead[:25] = 16
+        most = none.copy(); most[:51] = 0
+        gone = np.where(most >= 0, np.nan, fine)
+        report("the 8 fs check: agreement to the rounding passes; a typical pair 2e-5 A off stops; momenta 2e-4 off stop; one pair, or a run of 25 pairs, in 100 far "
+               "off is named and does not stop; a pair 1.1e-4 A off is above the single-pair limit and one 9e-5 A off is not; 25 trajectories in 100 that are not a "
+               "number do not stop, 51 do",
                judge(fine, fine, none)[0] == [] and len(judge(fine + 2e-5, fine, none)[0]) == 1 and len(judge(fine, fine + 2e-4, none)[0]) == 1
-               and judge(one, fine, none)[0] == [] and list(judge(one, fine, none)[1]) == [7] and len(judge(three, fine, none)[0]) == 1 and len(judge(fine, fine, dead)[0]) == 1)
+               and judge(one, fine, none)[0] == [] and list(judge(one, fine, none)[1]) == [7] and judge(run25, fine, none)[0] == [] and list(judge(run25, fine, none)[1]) == list(range(25))
+               and list(judge(near, fine, none)[1]) == [4] and judge(fine, fine, dead)[0] == [] and len(judge(gone, gone, most)[0]) == 1 and "more than half" in judge(gone, gone, most)[0][0])
 
         # ---- compute in blocks of 3 pairs; a start that was stopped inside a split, then started again
         fake = Fake()
@@ -794,6 +884,10 @@ def selftest():
         report("existing blocks are refused if the block size is another one, if the input file is another one, or if they were made with another dynamics",
                refuses(lambda: again(block=4), "does not belong to this run") and refuses(lambda: again(hashes={s: "0" * 64 for s in SPLITS}), "another input file")
                and refuses(lambda: again(made_with=MADE_WITH), "not with"))
+        report("the look at existing blocks before any worker is started: the six blocks belong to the run; with another block size it refuses",
+               verify_existing(in_dir, work, masses_z, 3, n_pairs, hashes, made_with=made, log=log) == 6
+               and refuses(lambda: verify_existing(in_dir, work, masses_z, 4, n_pairs, hashes, made_with=made, log=log), "does not belong to this run")
+               and load_block(block_path(work, "val", 0))["limits"] == LIMITS)
 
         # ---- the data sets
         check = write_all(in_dir, work, out_root, masses_z, 3, n_pairs, hashes, made_with=made, log=log)
@@ -819,6 +913,7 @@ def selftest():
             man = json.load(open(os.path.join(out_root, f"organic{S}", "manifest.json")))
             good &= man["step_fs"] == S and man["frames"] == {s: 2 * n_of[s] for s in SPLITS} and man["sha256"]["test.xyz"] == sha256(os.path.join(out_root, f"organic{S}", "test.xyz"))
             good &= man["left_out"] == [] and man["input_sha256"]["val.xyz"] == hashes["val"] and man["exact_dynamics"] == made and man["pairs"] == n_of
+            good &= man["limits_of_the_8_fs_check"] == LIMITS and man["loosest_limits_any_block_was_computed_with"] == LIMITS
             far = max(np.sqrt(((t[f"s{S}"][0] - t["q0"]) ** 2).sum(-1)).max() for t in truth["train"])
             good &= abs(man["furthest_atom_from_its_start_A"]["train"]["largest"] - far) < 1e-7
             good &= abs(man["total_energy_against_the_start_meV_per_atom"]["val"]["largest"] - max(abs(t["change"][S]) for t in truth["val"])) < 1e-4
@@ -863,6 +958,17 @@ def selftest():
         report("a dynamics that is wrong for the validation split only, computed with loose limits, is refused at writing with the usual limits, and the message "
                "names the split", refuses(lambda: write_all(in_dir, w3, o3, masses_z, 5, n_pairs, hashes, made_with=made, log=log), "8 fs check, val", CheckFailed) and os.listdir(o3) == [])
 
+        def one_block(self, states, n_raw, Q, P, E):        # the second block of train (its 2 pairs are the only call of 2 states in blocks of 5) is 5e-5 A off:
+            return ([q + 5e-5 / np.sqrt(3) for q in Q], P, E) if len(states) == 2 and n_raw else (Q, P, E)   # above the typical limit, below the single-pair limit
+        w4, o4 = new_run("oneblock", Fake(one_block), block=5, limits=loose)
+        refused = refuses(lambda: write_all(in_dir, w4, o4, masses_z, 5, n_pairs, hashes, made_with=made, log=log), "8 fs check, train, pairs 5 to 6", CheckFailed) and os.listdir(o4) == []
+        write_all(in_dir, w4, o4, masses_z, 5, n_pairs, hashes, limits=loose, made_with=made, log=log)
+        man = json.load(open(os.path.join(o4, "organic4", "manifest.json")))
+        report("one block 5e-5 A off (its typical pair above the limit, no single pair above the single-pair limit, the split's typical pair fine), computed with loose "
+               "limits: refused at writing with the usual limits, and the message names the block; written only with the loose limits, which the manifest then shows",
+               refused and load_block(block_path(w4, "train", 1))["limits"] == loose and man["limits_of_the_8_fs_check"] == loose
+               and man["loosest_limits_any_block_was_computed_with"] == loose)
+
         # ---- single odd pairs: flagged, the computing goes on, the writing waits for a person
         big = {"train": 60, "val": 2, "test": 2}
         big_dir = os.path.join(tmp, "big")
@@ -904,13 +1010,24 @@ def selftest():
 
         def many_nan(self, states, n_raw, Q, P, E):
             if len(states) == 60 and n_raw:
-                for i in (1, 2, 3):
+                for i in range(31):
                     P[i] = P[i] * np.nan
             return Q, P, E
+
+        def no_start_energy(self, states, n_raw, Q, P, E):  # the potential energy of start 7 of the 60 is not a number
+            if len(states) == 60 and n_raw == 0:
+                E[7] = float("nan")
+            return Q, P, E
+        e0_fake = Fake(no_start_energy)
+        w10, o10 = new_run("e0", e0_fake, block=60, n=big, source=big_dir)
+        z = load_block(block_path(w10, "train", 0))
+        report("a start whose potential energy is not a number is marked at 0 fs, never advanced (59 states in all five pieces) and stops the writing",
+               z["failed_at_fs"][7] == 0 and np.isnan(z["states"][4][0][7]).all() and e0_fake.states == 60 + 59 * 5 + (2 + 2) * 6
+               and refuses(lambda: write_all(big_dir, w10, o10, masses_z, 60, big, h6, made_with=made, log=log), "not a number by 0 fs", CheckFailed) and os.listdir(o10) == [])
         w8 = os.path.join(tmp, "manynan_work")
         os.makedirs(w8)
-        report("three trajectories in 60 that are not a number stop the computing at that block",
-               refuses(lambda: compute(Fake(many_nan), big_dir, w8, masses_z, 60, big, h6, made_with=made, log=log), "not a number (more than 1 in 50)", CheckFailed)
+        report("31 trajectories in 60 that are not a number (more than half) stop the computing at that block",
+               refuses(lambda: compute(Fake(many_nan), big_dir, w8, masses_z, 60, big, h6, made_with=made, log=log), "not a number (more than half)", CheckFailed)
                and all(f.startswith("rejected_") for f in os.listdir(w8)))
 
         # ---- an atom that moves more than half the box height
@@ -941,29 +1058,36 @@ def main():
     ap.add_argument("--worker_python", default="/storage3/lauren/code/flashmd/.venv/bin/python")
     ap.add_argument("--worker_gpus", default="", help="the graphics cards for the workers, for example 0,1,2,3,4 (no default: other people use the nodes)")
     ap.add_argument("--workers_per_gpu", type=int, default=3)
-    ap.add_argument("--timing", type=int, default=0, help="this many pairs spread over the test split: print the rate and the three looks, write nothing")
+    ap.add_argument("--timing", type=int, default=0, help="a sample of this many pairs spread over the three files: print the rate and the three looks, write nothing")
+    ap.add_argument("--timing_hottest", type=int, default=0, help="with --timing: also this many of the hottest starts of the whole input")
     ap.add_argument("--compute_only", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
         sys.exit(0 if selftest() else 1)
-    assert args.block > 0 and args.timing >= 0 and args.leave_out_at_most >= 0
+    assert args.block > 0 and args.timing >= 0 and args.timing_hottest >= 0 and args.leave_out_at_most >= 0
+    if args.timing_hottest and not args.timing:
+        sys.exit("--timing_hottest is an addition to --timing")
     masses_z = masses_from_config(args.config)
     limits = {"typical_A": args.limit_typical_A, "largest_A": args.limit_largest_A, "typical_momentum": args.limit_typical_momentum}
     tol = {"A": args.pair_tol_A, "momentum": args.pair_tol_momentum}
     if not args.timing:
-        for S in STRIDES:
-            d = os.path.join(args.out_root, f"organic{S}")
-            if os.path.exists(d):
-                sys.exit(f"{d} exists; nothing is overwritten")
+        finals = [os.path.join(args.out_root, f"organic{S}") for S in STRIDES]
+        if any(os.path.exists(d) for d in finals):
+            partial = sorted(d for d in os.listdir(args.out_root) if ".partial_" in d and d.startswith("organic"))
+            sys.exit("nothing is overwritten. Of the four data sets these exist: " + ", ".join(d for d in finals if os.path.exists(d))
+                     + "; these do not: " + (", ".join(d for d in finals if not os.path.exists(d)) or "none")
+                     + ("; folders of a writing that did not finish its renames or was stopped: " + ", ".join(partial) if partial else ""))
     print(f"limits of the 8 fs check: {limits}; pairs have to be pairs to {tol}; code version {code_version()}", flush=True)
-    n_pairs, hashes, atoms = check_input(args.in_dir, masses_z, tol)                 # before anything is computed
+    n_pairs, hashes, atoms, temps = check_input(args.in_dir, masses_z, tol)          # before anything is computed
     os.makedirs(args.work, exist_ok=True)
     missing = [(s, b) for s in SPLITS for b in range(0, n_pairs[s], args.block) if not os.path.exists(block_path(args.work, s, b // args.block))]
+    if not args.timing:
+        verify_existing(args.in_dir, args.work, masses_z, args.block, n_pairs, hashes, MADE_WITH, tol)   # before any worker is started
     exact = None
     if args.timing or missing:
         if not args.worker_gpus:
-            sys.exit("name the graphics cards for the workers with --worker_gpus (for example 0,1,2,3,4)")
+            sys.exit(f"{len(missing)} block(s) are still to be computed: name the graphics cards for the workers with --worker_gpus (for example 0,1,2,3,4)")
         from eval.rollout_error_organic import Exact
         gpus = [int(g) for g in args.worker_gpus.split(",")]
         logs = os.path.join(args.work, f"workers_{time.strftime('%Y%m%d_%H%M%S')}")
@@ -974,8 +1098,19 @@ def main():
         print("every block is there: no worker is started", flush=True)
     try:
         if args.timing:
-            chosen = set(spread(n_pairs["test"], args.timing))
-            pairs = [d for k, d in enumerate(iter_pairs(os.path.join(args.in_dir, "test.xyz"), masses_z, tol)) if k in chosen]
+            chosen = sample_for_timing(n_pairs, temps, args.timing, args.timing_hottest)
+            pairs, where = [], []
+            for split in SPLITS:
+                want = set(chosen[split])
+                if not want:
+                    continue
+                for k, d in enumerate(iter_pairs(os.path.join(args.in_dir, f"{split}.xyz"), masses_z, tol)):
+                    if k in want:
+                        pairs.append(d)
+                        where.append((split, k))
+                    if k >= chosen[split][-1]:
+                        break
+            T = np.array([temps[split][k] for split, k in where])
             t0 = time.time()
             res = advance(exact, pairs)
             seconds = time.time() - t0
@@ -983,28 +1118,34 @@ def main():
             z = {"check_dq_A": dq, "check_moved_A": moved, "check_dp_relative": dp, "movement_A": movement(pairs, res["states"]), "e_pot_eV": res["e_pot"], "e_kin_eV": res["e_kin"],
                  "counts": np.array([len(d["numbers"]) for d in pairs]), "half_height_A": np.array([half_height(d["cell"]) for d in pairs]), "failed_at_fs": res["failed_at"]}
             steps, total = len(pairs) * STEPS_PER_PAIR, sum(n_pairs.values())
-            print(f"timing: {len(pairs)} pairs spread over the test split ({z['counts'].mean():.1f} atoms per molecule; the training split has {atoms['train']:.1f}), "
-                  f"{steps} steps of exact dynamics in {seconds:.0f} s: {steps / seconds:.0f} a second on cards {args.worker_gpus}", flush=True)
+            print(f"timing: {len(pairs)} pairs: {args.timing} spread over the three files and the {args.timing_hottest} hottest starts of the input "
+                  f"({z['counts'].mean():.1f} atoms per molecule; the training file has {atoms['train']:.1f}); temperatures of the sample from {T.min():.0f} to {T.max():.0f} K, "
+                  f"typical {np.median(T):.0f} K", flush=True)
+            print(f"timing: {steps} steps of exact dynamics in {seconds:.0f} s: {steps / seconds:.0f} a second on cards {args.worker_gpus}", flush=True)
             print(f"timing: {block_line(z)}", flush=True)
             change, far = np.abs(energy_change(z["e_pot_eV"], z["e_kin_eV"], z["counts"])), z["movement_A"]
             for j, (t_fs, _) in enumerate(PIECES):
                 print(f"timing: at {t_fs} fs: furthest atom from its start typical {np.nanmedian(far[:, j]):.3f} A, largest {np.nanmax(far[:, j]):.3f} A; "
                       f"total energy against the start typical {np.nanmedian(change[:, j]):.4f}, largest {np.nanmax(change[:, j]):.4f} meV per atom", flush=True)
+            hot = np.argsort(-T)[:10]                       # the ten hottest of the sample, one line each: the raw numbers where things are most likely to go wrong
+            for i in hot:
+                print(f"timing: {where[i][0]}, pair {where[i][1]} ({formula(pairs[i]['numbers'])}, {T[i]:.0f} K): 8 fs state {dq[i]:.2e} A from the authors' target; "
+                      f"at 64 fs the furthest atom is {far[i, -1]:.2f} A from its start and the total energy differs by {change[i, -1]:.3f} meV per atom", flush=True)
             print(f"timing: all {total} pairs need {total * STEPS_PER_PAIR} steps: about {estimate_hours(total, steps / seconds):.1f} hours at this rate", flush=True)
-            why, above = judge(dq, dp, res["failed_at"], limits)
+            why, _ = judge(dq, dp, res["failed_at"], limits)
             r = {"dq": dq, "failed_at": res["failed_at"], "move": z["movement_A"], "half": z["half_height_A"], "counts": z["counts"], "formula": [formula(d["numbers"]) for d in pairs]}
-            flagged = flag_pairs("the timing sample", r, limits)
+            flagged = flag_pairs("the sample", r, limits)
             for f in flagged:
-                print(f"timing: FLAGGED pair {sorted(chosen)[f['pair']]} of the test split ({f['formula']}): {f['reason']}", flush=True)
+                print(f"timing: FLAGGED {where[f['pair']][0]}, pair {where[f['pair']][1]} ({f['formula']}, {T[f['pair']]:.0f} K): {f['reason']}", flush=True)
             if why or flagged:
-                print("timing: NOT as expected: " + ("; ".join(why) if why else f"{len(flagged)} pair(s) flagged") + ". The long run should not be started before this is understood", flush=True)
-                sys.exit(2)
+                print("timing: NOT as expected: " + ("; ".join(why) if why else f"{len(flagged)} pair(s) flagged") + ". To be understood before the long run is started", flush=True)
+                sys.exit(3)
             print("timing: the 8 fs states agree with the authors' targets within the limits and no pair is flagged", flush=True)
             return
         compute(exact, args.in_dir, args.work, masses_z, args.block, n_pairs, hashes, limits, MADE_WITH, tol)
     except CheckFailed as e:
         print(f"STOPPED BY A CHECK: {e}", flush=True)
-        sys.exit(2)
+        sys.exit(3)
     finally:
         if exact is not None:
             exact.close()
@@ -1015,7 +1156,7 @@ def main():
         write_all(args.in_dir, args.work, args.out_root, masses_z, args.block, n_pairs, hashes, limits, MADE_WITH, args.leave_out_at_most, tol)
     except CheckFailed as e:
         print(f"STOPPED BY A CHECK: {e}", flush=True)
-        sys.exit(2)
+        sys.exit(3)
     print("the four data sets are written", flush=True)
 
 
