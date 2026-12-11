@@ -2,70 +2,98 @@
 # R12, the data for our own models at other step lengths (see experiments/R12/card.md and
 # data/make_organic_strides.py). Run from the repository root. Each log is added to, never replaced (>>).
 #
-#   on torrnode15 (PET-MAD 1.0.0 is in the cache on that node's disk), first the rate on a small batch:
-#     tmux new-session -d -s r12t "WORKER_GPUS=0,1,2,3,4,5,6,7 bash scripts/run_r12_data.sh timing >> results/r12_data_timing.log 2>&1"
+# The graphics cards are named every time (WORKER_GPUS): other people use the nodes, and our three water models
+# train on cards 5, 6 and 7 of torrnode15 while the organic data is made on cards 0 to 4 (experiments/R12/card.md).
+# A card that is not free (500 MiB or more in use) stops the stage before anything is started. This also means that
+# the same stage cannot be started twice on the same cards.
+#
+#   on torrnode15 (PET-MAD 1.0.0 is in the cache on that node's disk), first a small sample:
+#     tmux new-session -d -s r12t "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh timing >> results/r12_data_timing.log 2>&1"
 #   then, on torrnode15, the organic data (hours; it can be stopped and started again, finished blocks are kept):
-#     tmux new-session -d -s r12d "WORKER_GPUS=0,1,2,3,4,5,6,7 bash scripts/run_r12_data.sh organic >> results/r12_data_organic.log 2>&1"
+#     tmux new-session -d -s r12d "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh organic >> results/r12_data_organic.log 2>&1"
 #   on either node, no graphics card (minutes):
 #     tmux new-session -d -s r12w "bash scripts/run_r12_data.sh water >> results/r12_data_water.log 2>&1"
 #
-# Stage "timing":  240 pairs of the organic test split through 64 fs of exact dynamics. Prints how many steps a
-#                  second the node manages, how long the full data would take, and how well the computed state at
-#                  8 fs agrees with the authors' 8 fs target. Writes nothing but the workers' logs.
-# Stage "organic": the exact states at 4, 8, 16, 32 and 64 fs for all 52,500 starting states of data/organic8, in
-#                  blocks of 500 that are saved in data/organic_strides_work; then the data sets data/organic4,
-#                  data/organic16, data/organic32 and data/organic64. Nothing is written if the computed 8 fs states
-#                  do not agree with the authors' targets. Exit code 0: written; 1: not written (the log says why).
+# Stage "timing":  reads the three organic files once (every pair has to be a pair, the hashes have to be those of
+#                  the manifest), then takes 240 pairs spread over the test split through 64 fs of exact dynamics.
+#                  Prints how many steps a second the cards manage, how long the full data would take, how well the
+#                  computed state at 8 fs agrees with the authors' 8 fs target, how far atoms move and how well the
+#                  total energy is kept. Writes nothing but the workers' logs.
+#                  Exit code 0: as expected. 2: the 8 fs states do not agree or a pair is flagged; do not start the
+#                  long run. 1: an error.
+# Stage "organic": the same pass over the input, then the exact states at 4, 8, 16, 32 and 64 fs for all 52,500
+#                  starting states of data/organic8, in blocks of 500 that are saved in data/organic_strides_work;
+#                  then the data sets data/organic4, data/organic16, data/organic32 and data/organic64.
+#                  Exit code 0: written. 2: stopped by a check, nothing wrong written (the log says which check; a
+#                  start with the same command goes on from the finished blocks). 1: an error.
 # Stage "water":   pairs for steps of 8, 32 and 64 fs cut from the 280 stored simulation runs by the script that
-#                  made the 1, 4 and 16 fs pairs (data/water/parse_runs.py), then a check that the new sets hold
-#                  the same runs in training, validation and test as the 16 fs set.
+#                  made the 1, 4 and 16 fs pairs (data/water/parse_runs.py); then two checks of every new set: its
+#                  manifest against the 16 fs set (same runs in training, validation and test, same numbers of
+#                  pairs), and its pairs against the stored runs (checks/check_water_pairs.py, as was done for the
+#                  1, 4 and 16 fs sets). The output of the second check is kept as pairs_check.txt in the set's
+#                  folder; scripts/launch_r12.sh starts a water model only if its last line says ALL PASS.
+#                  Exit code 0: written and both checks passed. 1: anything else.
 #
+# Options after the stage are handed on to data/make_organic_strides.py (timing and organic), for example
+#     ... bash scripts/run_r12_data.sh organic --leave_out_at_most 2 >> ...
 # Nothing is overwritten or deleted: a data folder that exists stops the stage that would write it.
 # Every line "exit code N" printed here is the exit code of the command named on that line.
 
 STAGE="${1:-}"
+shift || true
+EXTRA=("$@")
 FLASH_PY=/storage3/lauren/code/flashmd/.venv/bin/python
+WATER_RUNS=/storage3/lauren/data/water
 CODE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
-echo "== $(date '+%F %T') run_r12_data.sh ${STAGE:-(no stage)}, code version $CODE"
+echo "== $(date '+%F %T') run_r12_data.sh ${STAGE:-(no stage)} ${EXTRA[*]} on $(hostname -s), cards ${WORKER_GPUS:-(none named)}, code version $CODE"
+[ -f scripts/cards.sh ] && [ -f data/make_organic_strides.py ] || { echo "run this from the repository root"; exit 1; }
 
 if [ "$STAGE" = "timing" ] || [ "$STAGE" = "organic" ]; then
-  [ -e data/organic8/train.xyz ] && [ -e data/organic8/val.xyz ] && [ -e data/organic8/test.xyz ] || { echo "data/organic8 is not complete"; exit 1; }
+  [ -e data/organic8/train.xyz ] && [ -e data/organic8/val.xyz ] && [ -e data/organic8/test.xyz ] && [ -e data/organic8/manifest.json ] || { echo "data/organic8 is not complete"; exit 1; }
+  [ -e "$FLASH_PY" ] || { echo "missing $FLASH_PY"; exit 1; }
+  if [ "$(hostname -s)" != "torrnode15" ] && [ "${ANY_NODE:-0}" != "1" ]; then
+    echo "the potential is in the cache of torrnode15; this is $(hostname -s). Nothing is started (ANY_NODE=1 to run here all the same)"; exit 1
+  fi
   if [ "$STAGE" = "organic" ]; then
     for S in 4 16 32 64; do
       [ -e "data/organic$S" ] && { echo "data/organic$S exists; nothing is overwritten"; exit 1; }
     done
   fi
+  source scripts/cards.sh
+  cards_free "${WORKER_GPUS:-}" || { echo "nothing is started. Name free cards: WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh $STAGE"; exit 1; }
   source env_train.sh >/dev/null 2>&1
-  export OMP_NUM_THREADS=2
-  CUDA_VISIBLE_DEVICES="" python data/make_organic_strides.py --selftest > results/r12_data_selftest.log 2>&1
+  export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
+  CUDA_VISIBLE_DEVICES="" python data/make_organic_strides.py --selftest >> results/r12_data_selftest.log 2>&1
   rc=$?
   echo "$(date '+%F %T') built-in tests of data/make_organic_strides.py: exit code $rc"
-  [ $rc -eq 0 ] || { echo "the built-in tests failed (see results/r12_data_selftest.log); nothing further is run"; exit 1; }
+  [ $rc -eq 0 ] || { echo "the built-in tests failed (see the end of results/r12_data_selftest.log); nothing further is run"; exit 1; }
   if [ "$STAGE" = "timing" ]; then
     CUDA_VISIBLE_DEVICES="" python data/make_organic_strides.py --timing 240 --worker_python "$FLASH_PY" \
-        --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3
+        --worker_gpus "$WORKER_GPUS" --workers_per_gpu 3 "${EXTRA[@]}"
     rc=$?
     echo "$(date '+%F %T') timing: exit code $rc"
     exit $rc
   fi
   CUDA_VISIBLE_DEVICES="" python data/make_organic_strides.py --worker_python "$FLASH_PY" \
-      --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3
+      --worker_gpus "$WORKER_GPUS" --workers_per_gpu 3 "${EXTRA[@]}"
   rc=$?
   echo "$(date '+%F %T') organic data: exit code $rc"
   exit $rc
 
 elif [ "$STAGE" = "water" ]; then
+  [ "${#EXTRA[@]}" -eq 0 ] || { echo "the water stage takes no options"; exit 1; }
   for S in 8 32 64; do
     [ -e "data/water/pairs/${S}fs" ] && { echo "data/water/pairs/${S}fs exists; nothing is overwritten"; exit 1; }
   done
   [ -e data/water/pairs/16fs/manifest.json ] || { echo "data/water/pairs/16fs/manifest.json is missing: nothing to compare the new sets with"; exit 1; }
+  [ -d "$WATER_RUNS" ] || { echo "the stored runs ($WATER_RUNS) are not on this node"; exit 1; }
   source env_train.sh >/dev/null 2>&1
-  python data/water/parse_runs.py /storage3/lauren/data/water configs/flashmd_water16_scratch.yaml --strides 8 32 64 --out_root data/water/pairs
+  python data/water/parse_runs.py "$WATER_RUNS" configs/flashmd_water16_scratch.yaml --strides 8 32 64 --out_root data/water/pairs
   rc=$?
   echo "$(date '+%F %T') water pairs: exit code $rc"
-  [ $rc -eq 0 ] || exit $rc
-  # the new sets have to hold the same runs in each split, the same number of pairs, and the same starting states as the 16 fs set
+  [ $rc -eq 0 ] || exit 1
+  # the new sets have to hold the same runs in each split and the same number of pairs as the 16 fs set
   python - <<'EOF'
 import json
 import sys
@@ -82,9 +110,22 @@ sys.exit(0 if ok else 1)
 EOF
   rc=$?
   echo "$(date '+%F %T') water pairs against the 16 fs set: exit code $rc"
-  exit $rc
+  [ $rc -eq 0 ] || exit 1
+  # every new set against the stored runs, as scripts/water_finish.sh did for 1, 4 and 16 fs. The check prints
+  # "ALL PASS" as its last line when it passes; its exit code does not say (it is 0 either way).
+  bad=0
+  for S in 8 32 64; do
+    python checks/check_water_pairs.py "data/water/pairs/${S}fs" "$WATER_RUNS" > "data/water/pairs/${S}fs/pairs_check.txt" 2>&1
+    cat "data/water/pairs/${S}fs/pairs_check.txt"
+    if tail -1 "data/water/pairs/${S}fs/pairs_check.txt" | grep -q "ALL PASS"; then
+      echo "$(date '+%F %T') ${S} fs pairs against the stored runs: PASS"
+    else
+      echo "$(date '+%F %T') ${S} fs pairs against the stored runs: FAIL (see above; no model is to be trained on this set)"; bad=1
+    fi
+  done
+  exit $bad
 
 else
-  echo "usage: bash scripts/run_r12_data.sh timing|organic|water"
+  echo "usage: [WORKER_GPUS=0,1,2,3,4] bash scripts/run_r12_data.sh timing|organic|water [options for data/make_organic_strides.py]"
   exit 1
 fi

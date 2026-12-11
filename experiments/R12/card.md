@@ -1,6 +1,6 @@
 # R12: our own models at other step lengths
 
-Status: agreed, code not yet written (3 Dec 2026). Lauren, 3 Dec 2026: "happy with those 7 models and cost - train model and generate the organic data, do the different timesteps and also do it for the sympeltic and original flashmd" and "time is not a problem". So: the seven models of Part B as listed (organic 64 fs included), the organic data up to 64 fs, and Part A. An organic 1 fs model was offered and not asked for; it is not in. New code is reviewed by an independent agent before it runs. The published models (the original family and the newer and symplectic ones) and a symplectic model of our own are separate cards (R11, R13).
+Status: agreed on 3 Dec 2026; nothing has run. The data scripts, the seven training configs and the script that starts the trainings are written. Each had one independent review (7 Dec, nothing blocking); the fixes are in (7 and 11 Dec) and a second review of the fixes is asked for, as the rule requires. Before the seven trainings are started Lauren is asked again, because on 8 Dec she said that model experiments wait for the next round. Lauren, 3 Dec 2026: "happy with those 7 models and cost - train model and generate the organic data, do the different timesteps and also do it for the sympeltic and original flashmd" and "time is not a problem". So: the seven models of Part B as listed (organic 64 fs included), the organic data up to 64 fs, and Part A. An organic 1 fs model was offered and not asked for; it is not in. New code is reviewed by an independent agent before it runs. The published models (the original family and the newer and symplectic ones) and a symplectic model of our own are separate cards (R11, R13).
 
 **Why this exists:** our organic model steps 8 fs and our main water model 16 fs. Every failure mode found so far (R07 to R10) was measured at one step length. This card trains the same kind of model at other step lengths with one recipe, so that each failure mode can be read against the length of the step. R11 does the same for the published models, which need no training.
 
@@ -33,11 +33,13 @@ The 1 fs, 4 fs and 16 fs water models through the 20 ps rollout of R07, with no 
 | Organic 32 fs | 84,000 | 84,000 | 525,000 | as above | as above |
 | Organic 64 fs | 84,000 | 84,000 | 525,000 | as above | as above |
 
-What does each arm get that the others do not? Only the step length: the same starting states, with the target being the exact state one step later. One exception already in the models we have: the 1 fs water model predicts the change of each momentum and the others predict the momentum itself, as the FlashMD paper does for short and long steps.
+What does each arm get that the others do not? Only the step length. Half of the frames of every arm are the same starting states, each with the exact state one step later as target. The other half are their time-reversed copies (the later state with reversed momenta as input, the starting state with reversed momenta as target), as in the authors' data; these start one step later, so their inputs differ between the arms by construction. This holds for water and for the organic molecules.
+
+**One thing that is not matched, open for Lauren.** All seven new models and the 4, 8 and 16 fs models we have predict the momentum itself. The 1 fs water model we have predicts the change of each momentum (the FlashMD paper does this for short steps). Lauren, 8 Dec: models that do not predict the same thing should not be compared. So the 1 fs water model is kept out of the comparison across step lengths, unless a 1 fs water model that predicts the momentum itself is trained as well (21 hours on one card of torrnode15, pairs exist already).
 
 **Data for the new models.**
 - Water: the 280 simulation runs are stored every 0.25 fs, so pairs for 8, 32 and 64 fs are cut from them by the script that made the 1, 4 and 16 fs pairs. No new simulation. Minutes, no graphics card.
-- Organic: the authors' file holds 8 fs pairs only. For each of the 52,500 starting states (training, validation and test) the exact state after 4, 16, 32 and 64 fs has to be computed with PET-MAD, in steps of 0.25 fs, as R04 did for its exact trajectories. One run of 64 fs per state gives all four. That is 13.4 million force evaluations. I do not have a measured rate to hand: R04's card estimated 1 million in 30 to 60 minutes on the 8 cards of torrnode15, which would make this 7 to 13 hours; the real rate may be two to three times faster. The rate is measured on a small batch before the full run. Stopping at 32 fs halves the cost. This needs a new script.
+- Organic: the authors' file holds 8 fs pairs only. For each of the 52,500 starting states (training, validation and test) the exact state after 4, 16, 32 and 64 fs has to be computed with PET-MAD, in steps of 0.25 fs, as R04 did for its exact trajectories. One run of 64 fs per state gives all four. That is 13.4 million force evaluations. I do not have a measured rate to hand: R04's card estimated 1 million in 30 to 60 minutes on the 8 cards of torrnode15, which would make this 7 to 13 hours; the real rate may be two to three times faster. The rate is measured on a small batch before the full run. Stopping at 32 fs halves the cost. The script is data/make_organic_strides.py, run through scripts/run_r12_data.sh.
 
 **Cost.**
 
@@ -59,18 +61,42 @@ What does each arm get that the others do not? Only the step length: the same st
 3. Organic, 5 ps rollout: more rollouts run away (more than 500 K per atom above the start) at 64 fs than at 8 fs: 55%.
 4. Organic: the 64 fs model breaks a bond in more of the 126 rollouts than the 8 fs model's 8: 65%.
 
-## Order of the work (7 Dec)
+## Order of the work (7 Dec, commands added 11 Dec)
 
-1. Water pairs for 8, 32 and 64 fs (minutes, no graphics card), then the three water models on three cards of torrnode15.
-2. At the same time, the organic data on the other five cards of torrnode15: a timing batch first, then the full run.
-3. When the organic data is written and has passed its check against the authors' 8 fs targets: the four organic models on four free cards of torrnode7.
-4. While the models train: the code for rollouts at other step lengths (Part A and the tests of the new models), written and reviewed.
+Every command names its graphics cards, and a card with 500 MiB or more in use stops the command before anything is started: other people use the nodes. The cards below are the plan; they are checked on the day. All commands are run from /storage3/lauren/code/jepa after `git pull`.
+
+1. Water pairs for 8, 32 and 64 fs (minutes, no graphics card, either node), with their two checks:
+   `tmux new-session -d -s r12w "bash scripts/run_r12_data.sh water >> results/r12_data_water.log 2>&1"`
+2. The three water models on cards 5, 6 and 7 of torrnode15:
+   `bash scripts/launch_r12.sh water 5 6 7 2>&1 | tee -a results/launch_r12.log`
+3. At the same time, on cards 0 to 4 of torrnode15, a small sample of the organic data (240 pairs spread over the 21 test molecules): the rate, and the three looks below.
+   `tmux new-session -d -s r12t "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh timing >> results/r12_data_timing.log 2>&1"`
+4. If the sample is as expected (exit code 0), the full organic data on the same cards:
+   `tmux new-session -d -s r12d "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh organic >> results/r12_data_organic.log 2>&1"`
+5. When the organic data is written (the script writes it only if its checks pass): the four organic models on cards 2 to 5 of torrnode7 (cards 0 and 1 of that node are used by someone else):
+   `bash scripts/launch_r12.sh organic 2 3 4 5 2>&1 | tee -a results/launch_r12.log`
+6. While the models train: the code for rollouts at other step lengths (Part A and the tests of the new models), written and reviewed.
 
 ## A rate measured since the card was written
 
 R10's log (read on 3 Dec): 3,150 single evaluations of PET-MAD took 5 seconds on the 8 cards of torrnode15 once the worker processes were running, about 630 a second. If a step of exact dynamics costs the same as one evaluation, the 13.4 million steps for the organic data take about 6 hours. This is still measured on a small batch before the full run.
 
-A free check comes with the data: the exact state after 8 fs is also saved on the way, and has to agree with the 8 fs target in the authors' file. If it does not, our exact dynamics differs from theirs and nothing is trained on it.
+## What the organic data has to pass (limits written on 11 Dec, before anything runs)
+
+Before anything is computed, the three input files are read once: their hashes have to be those of data/organic8/manifest.json, and all 52,500 pairs have to be pairs (every second frame the time-reversed copy of the frame before it, to 1e-7 Å; the rounding of the file allows about 2e-8).
+
+Three looks at every one of the 52,500 exact trajectories:
+
+1. **Is our exact dynamics the authors'?** The exact state after 8 fs is saved on the way and compared with the 8 fs target in the authors' file. Limits: the typical pair of a block of 500, and of a split, at most 1e-5 Å in the positions and 1e-4 of their size in the momenta; any single pair at most 1e-4 Å. For scale: measured before, the typical difference was 5e-8 Å on 50 frames and the largest over R04's 126 starts 2.8e-6 Å; the wrong version of the potential gave 2.5e-3 Å. A block whose typical pair fails stops the computing at once.
+2. **Did an atom travel an absurd distance?** How far the atom that moved furthest is from its start at 4, 8, 16, 32 and 64 fs, against half the height of the box.
+3. **Is the total energy kept?** Kinetic plus potential energy at each time against the start. This is recorded and printed, not judged, because its usual size over 64 fs of these molecules has not been measured; the sample of step 3 gives it.
+
+A pair is flagged if its trajectory gave a value that is not a number, if its 8 fs state is above the single-pair limit, or if an atom moved more than half the box height. The computing goes on past a single flagged pair (it stops if more than 1 pair in 50 of a block is flagged). The data sets are not written while any pair is flagged: the script lists the pairs and stops, and what to do with them is decided with Lauren (the script can leave named pairs out of all four data sets and list them in the manifests; the starting script then refuses the smaller sets until it is told).
+
+## Reviews
+
+- Data scripts (data/make_organic_strides.py, scripts/run_r12_data.sh): first review 7 Dec, nothing blocking. It found the targets, signs, units, scaling, frame order and layout right by test, and the 8 fs check too weak (only the typical pair was limited, at 1e-3 Å, and only at the end). Fixed on 11 Dec: the limits above, judged after every block; the pass over the input before anything is computed; the sample spread over all 21 test molecules instead of the first one; cards named and checked every time; the two further looks; the water pairs checked against the stored runs as the 1, 4 and 16 fs pairs were; a real pair of the authors' file in the built-in tests. Second review: asked for on 11 Dec.
+- Configs and the starting script (scripts/make_r12_configs.py, scripts/launch_r12.sh): first review 7 Dec, nothing blocking; its points fixed on 7 Dec; on 11 Dec the starting script also asks that the water pairs passed their check. Second review: asked for on 11 Dec.
 
 ## For Lauren to decide (answered on 3 Dec: the seven models as listed; Part A is included)
 

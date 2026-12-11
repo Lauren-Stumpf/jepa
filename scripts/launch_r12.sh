@@ -12,8 +12,9 @@
 # Before anything is started, for EVERY model of the group:
 #   - its config has to exist and equal what scripts/make_r12_configs.py builds;
 #   - its data has to be complete: the three files and the manifest, which the data scripts write last, with the
-#     expected numbers (water: the same runs and numbers of pairs as the 16 fs set; organic: 84,000, 10,500 and
-#     10,500 frames);
+#     expected numbers (water: the same runs and numbers of pairs as the 16 fs set, and a pairs_check.txt whose
+#     last line says ALL PASS, the check of the pairs against the stored runs; organic: 84,000, 10,500 and 10,500
+#     frames, so a set from which pairs were left out is refused until this script is told);
 #   - its card has to exist, be free (less than 500 MiB in use, not assigned to a running model of ours) and, for
 #     water, be large enough.
 # If any of this fails, nothing is started. A model that is finished (results/runs/<name>/model.pt) or running here
@@ -53,6 +54,9 @@ for S in "${STEPS[@]}"; do
   for f in train.xyz val.xyz test.xyz manifest.json; do
     [ -s "$D/$f" ] || { echo "$D/$f is missing: the data set is not complete; nothing is started"; exit 1; }
   done
+  if [ "$GROUP" = "water" ]; then      # the check of the pairs against the stored runs, written by scripts/run_r12_data.sh water
+    tail -1 "$D/pairs_check.txt" 2>/dev/null | grep -q "ALL PASS" || { echo "$D/pairs_check.txt is missing or its last line is not ALL PASS: the pairs have not passed their check against the stored runs; nothing is started"; exit 1; }
+  fi
 done
 ( source env_train.sh >/dev/null 2>&1 && python - "$GROUP" "${STEPS[@]}" <<'EOF'
 import json

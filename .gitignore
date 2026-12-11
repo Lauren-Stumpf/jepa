@@ -1,5 +1,6 @@
 *.xyz
 !data/water/water64_init_ipi.xyz
+!checks/organic8_first_pair.xyz
 *.xyz.zst
 *.ckpt
 *.pt

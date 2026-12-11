@@ -3,10 +3,13 @@
 # dynamics over the same time. See eval/one_step_published_organic.py. Run from the repository root; logs are added
 # to, never replaced (>>).
 #
-#   on torrnode7 (the published models are in the cache on that node; one graphics card, about 2 minutes):
-#     tmux new-session -d -s r11s "MAIN_GPU=0 bash scripts/run_r11_one_step.sh model >> results/eval/run_r11_one_step.log 2>&1"
-#   then on torrnode15 (PET-MAD is in the cache on that node; 8 cards, a few minutes, most of it the programs starting):
-#     tmux new-session -d -s r11x "WORKER_GPUS=0,1,2,3,4,5,6,7 bash scripts/run_r11_one_step.sh exact >> results/eval/run_r11_one_step.log 2>&1"
+# The graphics cards are named every time, and a card that is not free (500 MiB or more in use) stops the stage
+# before anything is started: other people use the nodes (cards 0 and 1 of torrnode7 are used by someone else).
+#
+#   on torrnode7 (the published models are in the cache on that node; one free graphics card, about 2 minutes):
+#     tmux new-session -d -s r11s "MAIN_GPU=2 bash scripts/run_r11_one_step.sh model >> results/eval/run_r11_one_step.log 2>&1"
+#   then on torrnode15 (PET-MAD is in the cache on that node; the free cards, a few minutes, most of it the programs starting):
+#     tmux new-session -d -s r11x "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r11_one_step.sh exact >> results/eval/run_r11_one_step.log 2>&1"
 #
 # Stage "model": one step of each model from R04's 126 starts -> results/eval/r11/one_step/model_states.npz
 # Stage "exact": the exact state after 1, 4, 8, 16, 32 and 64 fs (63,000 steps of exact dynamics), the 1 fs and 4 fs
@@ -34,7 +37,9 @@ for f in results/eval/r04/trajectories.npz data/organic8/train.xyz data/organic8
 done
 CODE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
-echo "== $(date '+%F %T') run_r11_one_step.sh ${STAGE:-(no stage)}, code version $CODE"
+echo "== $(date '+%F %T') run_r11_one_step.sh ${STAGE:-(no stage)} on $(hostname -s), code version $CODE"
+[ -f scripts/cards.sh ] || { echo "run this from the repository root"; exit 1; }
+source scripts/cards.sh
 
 # the one model file for a step length, with the expected sha256 (copied from scripts/run_r11.sh)
 model_file() {
@@ -54,6 +59,8 @@ model_file() {
 
 if [ "$STAGE" = "model" ]; then
   [ -e "$OUT/model_states.npz" ] && { echo "$OUT/model_states.npz exists; nothing is overwritten"; exit 1; }
+  [[ "${MAIN_GPU:-}" =~ ^[0-9]+$ ]] || { echo "name one free graphics card: MAIN_GPU=2 bash scripts/run_r11_one_step.sh model"; exit 1; }
+  cards_free "$MAIN_GPU" || { echo "nothing is started"; exit 1; }
   CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/one_step_published_organic.py --selftest >> results/eval/run_r11_one_step_selftest.log 2>&1
   rc=$?
   echo "$(date '+%F %T') built-in tests: exit code $rc"
@@ -63,7 +70,7 @@ if [ "$STAGE" = "model" ]; then
     F="$(model_file "$S")" || exit 1
     MODELS+=("$S=$F")
   done
-  HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="${MAIN_GPU:-0}" "$FLASH_PY" eval/one_step_published_organic.py --stage model \
+  HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="$MAIN_GPU" "$FLASH_PY" eval/one_step_published_organic.py --stage model \
       --models "${MODELS[@]}" --out_dir "$OUT"
   rc=$?
   echo "$(date '+%F %T') one model step: exit code $rc"
@@ -74,13 +81,14 @@ elif [ "$STAGE" = "exact" ]; then
   for f in one_step.json exact_states.npz; do
     [ -e "$OUT/$f" ] && { echo "$OUT/$f exists; nothing is overwritten"; exit 1; }
   done
+  cards_free "${WORKER_GPUS:-}" || { echo "nothing is started. Name free cards: WORKER_GPUS=0,1,2,3,4 bash scripts/run_r11_one_step.sh exact"; exit 1; }
   source env_train.sh >/dev/null 2>&1
   CUDA_VISIBLE_DEVICES="" python eval/one_step_published_organic.py --selftest >> results/eval/run_r11_one_step_selftest.log 2>&1
   rc=$?
   echo "$(date '+%F %T') built-in tests in this environment: exit code $rc"
   [ $rc -eq 0 ] || { echo "the built-in tests failed (see results/eval/run_r11_one_step_selftest.log); nothing further is run"; exit 1; }
   CUDA_VISIBLE_DEVICES="" python eval/one_step_published_organic.py --stage exact --out_dir "$OUT" --r11 results/eval/r11 \
-      --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,1,2,3,4,5,6,7}" --workers_per_gpu 3
+      --worker_python "$FLASH_PY" --worker_gpus "$WORKER_GPUS" --workers_per_gpu 3
   rc=$?
   echo "$(date '+%F %T') exact states and comparison: exit code $rc"
   exit $rc
