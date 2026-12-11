@@ -106,6 +106,8 @@ For scale: our own 8 fs model has hydrogens 0.29 and 0.30 Å from the true posit
 
 **A limit of this run.** The exact trajectory is saved every 8 fs, so the 1 fs and 4 fs models were first compared after 8 and 2 of their steps. Whether a single 1 fs step is already poor, or only many of them, is what the check of single steps will show.
 
+**The check of single steps (not yet run; waits for Lauren's written yes).** eval/one_step_published_organic.py, run through scripts/run_r11_one_step.sh: one step of each of the six published models from the same 126 starts, against exact dynamics over the same time. First review 7 Dec, nothing blocking, five points fixed the same day. Second review 11 Dec, nothing blocking: every reported number agreed with the reviewer's own recomputation, and nothing is started on any refusal path. Its points were fixed on 11 Dec: a result with a failed check now ends with exit code 3 (1 is kept for "no result"); a check that cannot be made is said so and counts as not passed; the program has no default cards; the cards are numbered as nvidia-smi numbers them. Third review of these last fixes: asked for.
+
 **Predictions: 4 of 8 right.**
 1. Wrong. Eight steps of the 1 fs model leave hydrogens 0.065 and 0.062 Å from the truth, not below the 8 fs model's 0.017 and 0.015 Å.
 2. Right, narrowly in the second set: 64 fs 0.69 and 0.470 Å against 8 fs 0.61 and 0.466 Å.

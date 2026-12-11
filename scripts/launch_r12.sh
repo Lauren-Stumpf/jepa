@@ -5,9 +5,12 @@
 # keeping, so add it to a log:
 #
 #   on torrnode15 (a water model needs about 28 GB, so only a 46 GB card will do):
-#     bash scripts/launch_r12.sh water 5 6 7 2>&1 | tee -a results/launch_r12.log         water 8, 32, 64 fs on cards 5, 6, 7
+#     bash scripts/launch_r12.sh water 5 6 7 2>&1 | tee -a results/launch_r12.log; echo "exit code ${PIPESTATUS[0]}"
+#                                                                         water 8, 32, 64 fs on cards 5, 6, 7
 #   on torrnode7 (an organic model fits a 24 GB card; cards 0 and 1 of that node are used by someone else):
-#     bash scripts/launch_r12.sh organic 2 3 4 5 2>&1 | tee -a results/launch_r12.log     organic 4, 16, 32, 64 fs on cards 2 to 5
+#     bash scripts/launch_r12.sh organic 2 3 4 5 2>&1 | tee -a results/launch_r12.log; echo "exit code ${PIPESTATUS[0]}"
+#                                                                         organic 4, 16, 32, 64 fs on cards 2 to 5
+# (the exit code printed is the launcher's, not that of tee: 0 everything asked for is running or finished, 1 not)
 #
 # Before anything is started, for EVERY model of the group:
 #   - its config has to exist and equal what scripts/make_r12_configs.py builds;
@@ -55,7 +58,7 @@ for S in "${STEPS[@]}"; do
     [ -s "$D/$f" ] || { echo "$D/$f is missing: the data set is not complete; nothing is started"; exit 1; }
   done
   if [ "$GROUP" = "water" ]; then      # the check of the pairs against the stored runs, written by scripts/run_r12_data.sh water
-    tail -1 "$D/pairs_check.txt" 2>/dev/null | grep -q "ALL PASS" || { echo "$D/pairs_check.txt is missing or its last line is not ALL PASS: the pairs have not passed their check against the stored runs; nothing is started"; exit 1; }
+    tail -1 "$D/pairs_check.txt" 2>/dev/null | grep -qx "ALL PASS" || { echo "$D/pairs_check.txt is missing or its last line is not ALL PASS: the pairs have not passed their check against the stored runs; nothing is started"; exit 1; }
   fi
 done
 ( source env_train.sh >/dev/null 2>&1 && python - "$GROUP" "${STEPS[@]}" <<'EOF'
@@ -92,8 +95,8 @@ for k in "${!STEPS[@]}"; do
     echo "$name: results/runs/$name belongs to a run on $(cat "results/runs/$name/host"); check that node. Nothing is started"; exit 1
   fi
   line="$(nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv,noheader,nounits -i "$G" 2>/dev/null)"
-  [ -n "$line" ] || { echo "$name: there is no card $G on this node; nothing is started"; exit 1; }
-  used="$(echo "$line" | awk -F', ' '{print $2}')"; total="$(echo "$line" | awk -F', ' '{print $3}')"
+  used="$(echo "$line" | awk -F', *' -v g="$G" 'NF == 3 && $1 == g {print $2}')"; total="$(echo "$line" | awk -F', *' -v g="$G" 'NF == 3 && $1 == g {print $3}')"
+  [[ "$used" =~ ^[0-9]+$ ]] && [[ "$total" =~ ^[0-9]+$ ]] || { echo "$name: there is no card $G on this node, or nvidia-smi does not answer; nothing is started"; exit 1; }
   [ "$used" -lt 500 ] || { echo "$name: card $G is in use ($used MiB); nothing is started"; exit 1; }
   [ "$total" -ge "$MIN_TOTAL_MB" ] || { echo "$name: card $G has $total MiB, too small for a $GROUP model; nothing is started"; exit 1; }
   for f in results/runs/*/gpu; do      # a run of ours that was started a moment ago uses no memory yet
@@ -115,11 +118,12 @@ FAILED=0
 for item in "${TODO[@]}"; do
   name="${item% *}"; G="${item#* }"
   # the card is written down before the session starts, so that a second launcher sees it at once (the supervisor writes the same two files)
-  mkdir -p "results/runs/$name" && echo "$G" > "results/runs/$name/gpu" && hostname -s > "results/runs/$name/host"
-  if tmux new-session -d -s "train_$name" "bash $REPO/scripts/train_supervisor.sh $name configs/$name.yaml $G"; then
+  mkdir -p "results/runs/$name" && echo "$G" > "results/runs/$name/gpu" && hostname -s > "results/runs/$name/host" \
+    || { echo "$name: could not write to results/runs/$name; this model is NOT started"; FAILED=1; continue; }
+  if tmux new-session -d -s "train_$name" "REQUIRE_FREE_CARD=1 bash $REPO/scripts/train_supervisor.sh $name configs/$name.yaml $G"; then
     echo "$name: started on card $G (tmux session train_$name; log results/runs/$name/train.log)"
   else
-    echo "$name: tmux could NOT start the session; this model is not running"; FAILED=1
+    echo "$name: tmux could NOT start the session; this model is not running (results/runs/$name/gpu and host were written and name a run that did not start)"; FAILED=1
   fi
 done
 exit $FAILED

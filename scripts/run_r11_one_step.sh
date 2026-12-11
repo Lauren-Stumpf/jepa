@@ -15,9 +15,9 @@
 # Stage "exact": the exact state after 1, 4, 8, 16, 32 and 64 fs (63,000 steps of exact dynamics), the 1 fs and 4 fs
 #                states advanced to 8 fs for a check (5,544 more steps), the potential energy of every model state
 #                (756 evaluations), three checks and the comparison -> results/eval/r11/one_step/exact_states.npz and
-#                one_step.json. Exit code 0: written, every check passed, every start used. 1: written and a check
-#                failed or could not be made (or the built-in tests failed and nothing was run). 2: written, checks
-#                passed, a start was left out for some step length. Anything else: no result (the log says why).
+#                one_step.json. Exit code 0: written, every check passed, every start used. 3: written, and a check
+#                failed or could not be made. 2: written, checks passed, a start was left out for some step length.
+#                1 or anything else: no result (a refusal, an error, or the built-in tests failed; the log says why).
 # Nothing is overwritten: an output that exists stops the stage. Each attempt's worker logs get a folder of their own.
 STAGE="${1:-}"
 OUT=results/eval/r11/one_step
@@ -32,6 +32,7 @@ declare -A SHA=(                                          # as in scripts/run_r1
 FLASH_PY=/storage3/lauren/code/flashmd/.venv/bin/python
 export HF_HOME="${HF_HOME:-/scratch/local/ssd/lauren/hf_cache}"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
+export CUDA_DEVICE_ORDER=PCI_BUS_ID                       # the programs number the cards as nvidia-smi does, so the card that was checked is the card that is used
 for f in results/eval/r04/trajectories.npz data/organic8/train.xyz data/organic8/test.xyz "$FLASH_PY"; do
   [ -e "$f" ] || { echo "missing $f"; exit 1; }
 done
@@ -60,6 +61,7 @@ model_file() {
 if [ "$STAGE" = "model" ]; then
   [ -e "$OUT/model_states.npz" ] && { echo "$OUT/model_states.npz exists; nothing is overwritten"; exit 1; }
   [[ "${MAIN_GPU:-}" =~ ^[0-9]+$ ]] || { echo "name one free graphics card: MAIN_GPU=2 bash scripts/run_r11_one_step.sh model"; exit 1; }
+  MAIN_GPU=$((10#$MAIN_GPU))                                # 05 is card 5, for the check and for the program alike
   cards_free "$MAIN_GPU" || { echo "nothing is started"; exit 1; }
   CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/one_step_published_organic.py --selftest >> results/eval/run_r11_one_step_selftest.log 2>&1
   rc=$?

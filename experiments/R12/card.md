@@ -68,13 +68,13 @@ Every command names its graphics cards, and a card with 500 MiB or more in use s
 1. Water pairs for 8, 32 and 64 fs (minutes, no graphics card, either node), with their two checks:
    `tmux new-session -d -s r12w "bash scripts/run_r12_data.sh water >> results/r12_data_water.log 2>&1"`
 2. The three water models on cards 5, 6 and 7 of torrnode15:
-   `bash scripts/launch_r12.sh water 5 6 7 2>&1 | tee -a results/launch_r12.log`
+   `bash scripts/launch_r12.sh water 5 6 7 2>&1 | tee -a results/launch_r12.log; echo "exit code ${PIPESTATUS[0]}"`
 3. At the same time, on cards 0 to 4 of torrnode15, a small sample of the organic data (240 pairs spread over the 21 test molecules): the rate, and the three looks below.
    `tmux new-session -d -s r12t "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh timing >> results/r12_data_timing.log 2>&1"`
 4. If the sample is as expected (exit code 0), the full organic data on the same cards:
    `tmux new-session -d -s r12d "WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh organic >> results/r12_data_organic.log 2>&1"`
 5. When the organic data is written (the script writes it only if its checks pass): the four organic models on cards 2 to 5 of torrnode7 (cards 0 and 1 of that node are used by someone else):
-   `bash scripts/launch_r12.sh organic 2 3 4 5 2>&1 | tee -a results/launch_r12.log`
+   `bash scripts/launch_r12.sh organic 2 3 4 5 2>&1 | tee -a results/launch_r12.log; echo "exit code ${PIPESTATUS[0]}"`
 6. While the models train: the code for rollouts at other step lengths (Part A and the tests of the new models), written and reviewed.
 
 ## A rate measured since the card was written
@@ -96,7 +96,7 @@ A pair is flagged if its trajectory gave a value that is not a number, if its 8 
 ## Reviews
 
 - Data scripts (data/make_organic_strides.py, scripts/run_r12_data.sh): first review 7 Dec, nothing blocking. It found the targets, signs, units, scaling, frame order and layout right by test, and the 8 fs check too weak (only the typical pair was limited, at 1e-3 Å, and only at the end). Fixed on 11 Dec: the limits above, judged after every block; the pass over the input before anything is computed; the sample spread over all 21 test molecules instead of the first one; cards named and checked every time; the two further looks; the water pairs checked against the stored runs as the 1, 4 and 16 fs pairs were; a real pair of the authors' file in the built-in tests. Second review: asked for on 11 Dec.
-- Configs and the starting script (scripts/make_r12_configs.py, scripts/launch_r12.sh): first review 7 Dec, nothing blocking; its points fixed on 7 Dec; on 11 Dec the starting script also asks that the water pairs passed their check. Second review: asked for on 11 Dec.
+- Configs and the starting script (scripts/make_r12_configs.py, scripts/launch_r12.sh): first review 7 Dec, nothing blocking; its points fixed on 7 Dec; on 11 Dec the starting script also asks that the water pairs passed their check. Second review 11 Dec, nothing blocking: the seven configs are byte for byte what the generator builds and differ from their base config in exactly six entries (the step, the three data paths, the run name, the logging project); in 77 cases the starting script started nothing when a requirement had failed for any model. Its points were fixed on 11 Dec: the documented command prints the starting script's own exit code; a training that failed is started again only if its card is still free (before, it was started again after five minutes whatever had happened to the card; the older launchers keep the old behaviour); the cards are numbered as nvidia-smi numbers them; a run folder that cannot be written is said so. Third review of these last fixes: asked for.
 
 ## For Lauren to decide (answered on 3 Dec: the seven models as listed; Part A is included)
 

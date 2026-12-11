@@ -60,10 +60,14 @@ if [ "$STAGE" = "timing" ] || [ "$STAGE" = "organic" ]; then
       [ -e "data/organic$S" ] && { echo "data/organic$S exists; nothing is overwritten"; exit 1; }
     done
   fi
+  for a in "${EXTRA[@]}"; do                              # the cards, the workers and the mode are this script's to set
+    case "$a" in --worker*|--timing*|--selftest|--compute_only) echo "the option $a cannot be handed on; nothing is started"; exit 1 ;; esac
+  done
   source scripts/cards.sh
   cards_free "${WORKER_GPUS:-}" || { echo "nothing is started. Name free cards: WORKER_GPUS=0,1,2,3,4 bash scripts/run_r12_data.sh $STAGE"; exit 1; }
   source env_train.sh >/dev/null 2>&1
   export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
+  export CUDA_DEVICE_ORDER=PCI_BUS_ID                     # the workers number the cards as nvidia-smi does, so the cards that were checked are the cards that are used
   CUDA_VISIBLE_DEVICES="" python data/make_organic_strides.py --selftest >> results/r12_data_selftest.log 2>&1
   rc=$?
   echo "$(date '+%F %T') built-in tests of data/make_organic_strides.py: exit code $rc"
@@ -117,7 +121,7 @@ EOF
   for S in 8 32 64; do
     python checks/check_water_pairs.py "data/water/pairs/${S}fs" "$WATER_RUNS" > "data/water/pairs/${S}fs/pairs_check.txt" 2>&1
     cat "data/water/pairs/${S}fs/pairs_check.txt"
-    if tail -1 "data/water/pairs/${S}fs/pairs_check.txt" | grep -q "ALL PASS"; then
+    if tail -1 "data/water/pairs/${S}fs/pairs_check.txt" | grep -qx "ALL PASS"; then
       echo "$(date '+%F %T') ${S} fs pairs against the stored runs: PASS"
     else
       echo "$(date '+%F %T') ${S} fs pairs against the stored runs: FAIL (see above; no model is to be trained on this set)"; bad=1

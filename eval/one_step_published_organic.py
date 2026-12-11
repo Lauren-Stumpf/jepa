@@ -41,16 +41,17 @@ Checks
   b. one step of the 8 fs model equals the first step of R11's 8 fs rollout, atom by atom (positions and momenta), and
      its pooled hydrogen mistake equals the number in R11's summary
   c. the exact states after 1 fs and 4 fs, advanced by exact dynamics to 8 fs, equal R04's 8 fs state
-A check that cannot be made (a file of R11 is missing) counts as not passed.
+A check that cannot be made (a file of R11 is missing, or R04's file does not hold a time) is said so and counts as not passed.
 Each exact state is computed from the start in one piece, so one wrong piece cannot spoil another.
 
-Exit code of the exact stage: 0 = result written, every check passed, every start used; 1 = result written, a check
+Exit code of the exact stage: 0 = result written, every check passed, every start used; 3 = result written, a check
 failed or was not made; 2 = result written, checks passed, but a start was left out for a step length (its model state
-was not a number); anything else: no result. Nothing is overwritten: an output file that exists stops the stage.
+was not a number); 1 or anything else = an error or a refusal, no result (the message says why). Nothing is
+overwritten: an output file that exists stops the stage.
 
   python eval/one_step_published_organic.py --selftest
   python eval/one_step_published_organic.py --stage model --models 1=/path/flashmd_1fs.pt 4=... --out_dir results/eval/r11/one_step
-  python eval/one_step_published_organic.py --stage exact --out_dir results/eval/r11/one_step --worker_gpus 0,1,2,3,4,5,6,7
+  python eval/one_step_published_organic.py --stage exact --out_dir results/eval/r11/one_step --worker_gpus 0,1,2,3,4
 """
 
 import argparse
@@ -336,7 +337,7 @@ def selftest():
            and abs(g["8"]["hydrogens"]["velocity_size_A_per_ps"] - vel(ex[8][1], hyd)) < 1e-9
            and abs(g["8"]["heavier atoms"]["velocity_change_A_per_ps"] - vel(ex[8][1] - p0, heavy)) < 1e-9
            and g["8"]["hydrogens"]["velocity_size_A_per_ps"] > g["8"]["heavier atoms"]["velocity_size_A_per_ps"] > 0)
-    # the unit, by hand: a hydrogen with the energy of motion of 300 K per direction, m v^2 = 3 kB T, moves at 27.2 A per ps (2,723 m/s)
+    # the unit, by hand: a hydrogen with the energy of motion of 300 K per direction, m v^2 = 3 kB T, moves at 27.2 A per ps (2,725 m/s)
     v_h = np.sqrt(3 * KB * 300.0 / MASS[1]) * FS * 1000.0
     report(f"the velocity unit: a hydrogen at 300 K moves at 27.2 A per ps (got {v_h:.1f})", abs(v_h - 27.2) < 0.2)
     dT8 = -0.19 * Ke8[seen] / unit[seen]
@@ -418,7 +419,7 @@ def main():
     ap.add_argument("--r11", default="results/eval/r11", help="for the exact stage: where R11's results are (check b and the values after 8 fs)")
     ap.add_argument("--out_dir", default="results/eval/r11/one_step")
     ap.add_argument("--worker_python", default="/storage3/lauren/code/flashmd/.venv/bin/python")
-    ap.add_argument("--worker_gpus", default="0,1,2,3,4,5,6,7")
+    ap.add_argument("--worker_gpus", default="", help="for the exact stage: the graphics cards for the workers, for example 0,1,2,3,4 (no default: other people use the nodes)")
     ap.add_argument("--workers_per_gpu", type=int, default=3)
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
@@ -460,7 +461,9 @@ def main():
     with np.load(states_path, allow_pickle=False) as f:
         m = {k: f[k] for k in f.files}
     from rollout_error_organic import Exact
-    gpus = [int(g) for g in args.worker_gpus.split(",")] if args.worker_gpus else [None]
+    if not args.worker_gpus:
+        sys.exit("name the graphics cards for the workers with --worker_gpus (for example 0,1,2,3,4)")
+    gpus = [int(g) for g in args.worker_gpus.split(",")]
     logs = os.path.join(args.out_dir, f"workers_{time.strftime('%Y%m%d_%H%M%S')}")       # one folder of worker logs per attempt
     os.makedirs(logs)
     exact = Exact(args.worker_python, gpus, args.workers_per_gpu, logs)
@@ -487,6 +490,9 @@ def main():
     for step in (8, 16, 32, 64):                            # check a
         k = int(round(step / SAVED_FS))
         if k >= tq.shape[0]:
+            passed = False
+            checks[f"a_exact_{step}_fs_against_R04"] = {"passed": False, "reason": f"not made: R04's file holds {int(tq.shape[0])} saved times and none at {step} fs"}
+            print(f"check a, {step} fs: NOT MADE (R04's file holds {int(tq.shape[0])} saved times and none at {step} fs): counted as not passed", flush=True)
             continue
         dq, dp = largest_difference(ex[step][0], ex[step][1], tq[k], tp[k], present)
         good = dq < LIMIT_Q and dp < LIMIT_P
@@ -551,7 +557,7 @@ def main():
         if d:
             print(f"{gname}: starts left out because their model state is not a number, by step length: {d}", flush=True)
     print("wrote", result_path, flush=True)
-    sys.exit(1 if not passed else (2 if any(left_out.values()) else 0))
+    sys.exit(3 if not passed else (2 if any(left_out.values()) else 0))
 
 
 if __name__ == "__main__":
