@@ -1,20 +1,27 @@
 #!/bin/bash
 # R14: what the models do to the fast vibrations (experiments/R14/card.md). Approved by Lauren, 8 Dec 2026
 # ("do this for water and oragnic the published models"). Run every stage from the repository root.
-# Each log is added to, never replaced. Nothing here trains a model or downloads a file (HF_HUB_OFFLINE=1).
+# Nothing here trains a model. The published-model stage runs with HF_HUB_OFFLINE=1 (no download); the PET-MAD
+# workers of the true-path stage run as in R04, R08 and R11, without that setting, from the file already in the cache.
 #
+# Every command below is given from the main copy of the repository on the cluster, with R14 standing for the R14
+# checkout:   cd /storage3/lauren/code/jepa; R14=/storage3/lauren/code/jepa_r14/scripts/run_r14.sh
 # 1. Water, a small batch first to time it (one graphics card, 2 test runs, 20 fs rollouts):
-#      GPU=2 bash scripts/run_r14.sh water_try
+#      GPU=2 bash $R14 water_try
 # 2. Water, the three models side by side (three graphics cards; a few minutes each):
-#      tmux new-session -d -s r14w "GPUS='2 3 4' bash scripts/run_r14.sh water >> results/eval/r14/run_water.log 2>&1"
+#      tmux new-session -d -s r14w "GPUS='2 3 4' bash $R14 water >> results/eval/r14/run_water.log 2>&1"
 # 3. Water, the numbers (processors only):
-#      bash scripts/run_r14.sh water_numbers >> results/eval/r14/run_water.log 2>&1
-# 4. Organic, the true paths with PET-MAD (run this where PET-MAD 1.0.0 is in the cache: torrnode15):
-#      tmux new-session -d -s r14t "WORKER_GPUS=0,4,5,6,7 bash scripts/run_r14.sh organic_truth >> results/eval/r14/run_organic.log 2>&1"
-# 5. Organic, the published 1 fs and 4 fs models (run this where the model files are in the cache: torrnode7):
-#      tmux new-session -d -s r14o "GPUS='5 6' bash scripts/run_r14.sh organic_models >> results/eval/r14/run_organic.log 2>&1"
-# 6. Organic, the numbers (processors only):
-#      bash scripts/run_r14.sh organic_numbers >> results/eval/r14/run_organic.log 2>&1
+#      bash $R14 water_numbers >> results/eval/r14/run_water.log 2>&1
+# 4. Organic, the true paths with PET-MAD (where PET-MAD 1.0.0 is in the cache). First a small batch to time it
+#    (it writes try_organic_truth.npz, never the real file), then all 126 starts:
+#      MAX_STARTS=6 AFTER_FS=40 WORKER_GPUS=0 bash $R14 organic_truth
+#      tmux new-session -d -s r14t "WORKER_GPUS=0,4,5,6,7 bash $R14 organic_truth >> results/eval/r14/run_organic.log 2>&1"
+# 5. Organic, the cycle time of every bond and how steady it is (processors only; no model):
+#      bash $R14 organic_cycle_times >> results/eval/r14/run_organic.log 2>&1
+# 6. Organic, the published 1 fs and 4 fs models (where the model files are in the cache: torrnode7):
+#      tmux new-session -d -s r14o "GPUS='5 6' bash $R14 organic_models >> results/eval/r14/run_organic.log 2>&1"
+# 7. Organic, the numbers (processors only):
+#      bash $R14 organic_numbers >> results/eval/r14/run_organic.log 2>&1
 # Pictures: python "$CODE_DIR/eval/vib_plots.py" results/eval/r14/water.json --out_dir results/eval/r14/figures  (and organic.json)
 #
 # Nothing is overwritten: a stage refuses to start if a file it would write exists.
@@ -26,11 +33,10 @@
 #     cd /storage3/lauren/code/jepa && bash /storage3/lauren/code/jepa_r14/scripts/run_r14.sh water_try
 STAGE="${1:-}"
 CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[ -d results/runs ] && [ -d data/water/pairs ] || { echo "start this script from the copy of the repository that holds results/ and data/ (now in $(pwd))"; exit 1; }
+[ -d results/runs ] && [ -d results/eval ] || { echo "start this script from the copy of the repository that holds results/ and data/ (now in $(pwd))"; exit 1; }
 OUT=results/eval/r14
 FLASH_PY=/storage3/lauren/code/flashmd/.venv/bin/python
 export HF_HOME="${HF_HOME:-/scratch/local/ssd/lauren/hf_cache}"
-export HF_HUB_OFFLINE=1
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 mkdir -p "$OUT"
 CODE="$(git -C "$CODE_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -70,7 +76,7 @@ elif [ "$STAGE" = "water" ]; then
   for i in 0 1 2; do
     S=${STEPS[$i]}
     CUDA_VISIBLE_DEVICES=${CARDS[$i]} python "$CODE_DIR/eval/vib_run_water.py" "results/runs/flashmd_water${S}_scratch/model.pt" "configs/flashmd_water${S}_scratch.yaml" \
-        --step_fs "$S" --out "$OUT/water_${S}fs.npz" > "$OUT/water_${S}fs.log" 2>&1 &
+        --step_fs "$S" --out "$OUT/water_${S}fs.npz" >> "$OUT/water_${S}fs.log" 2>&1 &
     PIDS+=($!)
     echo "$(date '+%F %T') started the ${S} fs water model on graphics card ${CARDS[$i]} (log $OUT/water_${S}fs.log)"
   done
@@ -88,14 +94,22 @@ elif [ "$STAGE" = "water_numbers" ]; then
   rc=$?; echo "$(date '+%F %T') water numbers: exit code $rc"; exit $rc
 
 elif [ "$STAGE" = "organic_truth" ]; then
-  need results/eval/r04/trajectories.npz data/organic8/train.xyz data/organic8/test.xyz "$FLASH_PY" "$HOME/.cache/pet-mad/pet-mad-1.0.0.pt"
-  refuse_if_exists "$OUT/organic_truth.npz"
+  need results/eval/r04/trajectories.npz data/organic8/train.xyz data/organic8/test.xyz "$FLASH_PY"
+  ls "$HOME"/.cache/pet-mad/*1.0.0* >/dev/null 2>&1 || { echo "PET-MAD 1.0.0 is not in $HOME/.cache/pet-mad on this node; it would be downloaded. Stopped."; exit 1; }
   STAMP="$(date '+%Y%m%d_%H%M%S')"
-  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" "$CODE_DIR/eval/vib_run_organic.py" truth --traj results/eval/r04/trajectories.npz --out "$OUT/organic_truth.npz" \
-      --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,4,5,6,7}" --workers_per_gpu 3 --log_dir "$OUT/truth_workers_$STAMP" ${MAX_STARTS:+--max_starts "$MAX_STARTS"}
-  rc=$?; echo "$(date '+%F %T') organic true paths: exit code $rc"; exit $rc
+  if [ -n "${MAX_STARTS:-}" ]; then T="$OUT/try_organic_truth.npz"; rm -f "$T"; else T="$OUT/organic_truth.npz"; refuse_if_exists "$T"; fi
+  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" "$CODE_DIR/eval/vib_run_organic.py" truth --traj results/eval/r04/trajectories.npz --out "$T" \
+      --after_fs "${AFTER_FS:-1000}" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:-0,4,5,6,7}" --workers_per_gpu 3 --log_dir "$OUT/truth_workers_$STAMP" ${MAX_STARTS:+--max_starts "$MAX_STARTS"}
+  rc=$?; echo "$(date '+%F %T') organic true paths ($T): exit code $rc"; exit $rc
+
+elif [ "$STAGE" = "organic_cycle_times" ]; then
+  need "$OUT/organic_truth.npz" "$FLASH_PY"
+  refuse_if_exists "$OUT/organic_cycle_times.json"
+  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" "$CODE_DIR/eval/vib_cycle_times.py" --truth "$OUT/organic_truth.npz" --workers 16 --out "$OUT/organic_cycle_times.json"
+  rc=$?; echo "$(date '+%F %T') organic cycle times: exit code $rc"; exit $rc
 
 elif [ "$STAGE" = "organic_models" ]; then
+  export HF_HUB_OFFLINE=1
   need "$OUT/organic_truth.npz" "$FLASH_PY"
   read -r -a CARDS <<< "${GPUS:-5 6}"
   [ "${#CARDS[@]}" -eq 2 ] || { echo "GPUS must list two graphics cards"; exit 1; }
@@ -106,7 +120,7 @@ elif [ "$STAGE" = "organic_models" ]; then
     S=${STEPS[$i]}
     MODEL="$(model_file "$S")" || exit 1
     CUDA_VISIBLE_DEVICES=${CARDS[$i]} "$FLASH_PY" "$CODE_DIR/eval/vib_run_organic.py" model --truth "$OUT/organic_truth.npz" --model "$MODEL" --step_fs "$S" \
-        --out "$OUT/organic_${S}fs.npz" ${MAX_STARTS:+--max_starts "$MAX_STARTS"} > "$OUT/organic_${S}fs.log" 2>&1 &
+        --out "$OUT/organic_${S}fs.npz" ${MAX_STARTS:+--max_starts "$MAX_STARTS"} >> "$OUT/organic_${S}fs.log" 2>&1 &
     PIDS+=($!)
     echo "$(date '+%F %T') started the published ${S} fs model on graphics card ${CARDS[$i]} (log $OUT/organic_${S}fs.log)"
   done

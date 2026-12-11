@@ -1,7 +1,7 @@
 """
 R14, organic molecules: the runs behind the two graphs. See experiments/R14/card.md.
 
-Two stages, each started by hand (or by scripts/run_r14_organic.sh). Both run in the FlashMD environment
+Two stages, each started by hand (or by scripts/run_r14.sh). Both run in the FlashMD environment
 (env.sh), where PET-MAD and the authors' published FlashMD models load.
 
   truth   The true path of each of R04's 126 starts, recomputed with PET-MAD (the potential that made the
@@ -11,7 +11,10 @@ Two stages, each started by hand (or by scripts/run_r14_organic.sh). Both run in
           forwards, and reversing the momenta again: exact dynamics run backwards. It is needed so that the
           average of a bond length "over the few cycles around a time" exists at the start itself.
           Uses the worker processes of R04 (eval/petmad_worker.py through eval/rollout_error_organic.Exact).
-          Check: at 8, 16, ..., 192 fs the new path has to agree with the true path saved by R04.
+          Checks: at 8, 16, ..., 192 fs the new path has to agree with the true path saved by R04; and, if
+          R04's starts are stored frames advanced by 50 fs (as its card says), the new path at 50 fs BEFORE
+          the start has to agree with the stored frame, which tests the part run backwards on real data.
+          The file is saved before the checks are made, so a fault in a check cannot lose the paths.
 
   model   One published FlashMD model (step 1 or 4 fs), stepped by the authors' own integrator class with
           its energy rescaling switched off and nothing else correcting it (as R10 and R11):
@@ -82,6 +85,31 @@ def true_paths(exact, starts, before_fs, after_fs, log=print):
     return SAVE_FS * (np.arange(nb + na + 1) - nb), Q, P
 
 
+STUB_MASS = {1: 1.008, 6: 12.011, 7: 14.007, 8: 15.999}
+
+
+def stored_positions(z, train_xyz, test_xyz):
+    """The positions of the stored frame every start was made from (the loop of eval/energy_saved_organic.read_cells)."""
+    import ase.io
+    numbers, frame, split = z["numbers"], z["frame"], z["split"]
+    out = [None] * len(frame)
+    for name, path in (("train", train_xyz), ("test", test_xyz)):
+        want = {int(frame[s]): s for s in range(len(frame)) if split[s] == name}
+        if not want:
+            continue
+        last = max(want)
+        for i, atoms in enumerate(ase.io.iread(path, index=":", format="extxyz")):
+            if i > last:
+                break
+            if i in want:
+                s = want[i]
+                n = int((numbers[s] > 0).sum())
+                assert len(atoms) == n and (atoms.numbers == numbers[s, :n]).all(), f"frame {i} of {path} is not the molecule of start {s}"
+                out[s] = atoms.positions.copy()
+    assert all(o is not None for o in out)
+    return out
+
+
 def pad(arrays, nmax):
     """List of [T, n, 3] -> [T, S, nmax, 3], NaN where a molecule has fewer atoms."""
     T = arrays[0].shape[0]
@@ -102,40 +130,74 @@ def stage_truth(args):
         S = min(S, args.max_starts)
     n_atoms = (numbers > 0).sum(1)
     cells = read_cells({k: z[k][:S] for k in ("numbers", "split", "frame")}, args.train_xyz, args.test_xyz)
-    starts = [{"numbers": numbers[s, :n_atoms[s]].copy(), "masses": np.full(n_atoms[s], np.nan), "cell": np.asarray(cells[s], float),
+    # the real workers take their masses from ASE (not a number here, as in R04); the made-up potential of the tests needs numbers
+    mass_of = (lambda zz: np.array([STUB_MASS[int(v)] for v in zz])) if args.stub else (lambda zz: np.full(len(zz), np.nan))
+    starts = [{"numbers": numbers[s, :n_atoms[s]].copy(), "masses": mass_of(numbers[s, :n_atoms[s]]), "cell": np.asarray(cells[s], float),
                "q": z["truth_q"][0, s, :n_atoms[s]].astype(float), "p": z["truth_p"][0, s, :n_atoms[s]].astype(float)} for s in range(S)]
     os.makedirs(args.log_dir, exist_ok=True)
     gpus = [g for g in args.worker_gpus.split(",") if g != ""]
+    if not gpus:
+        print("no graphics card given for the workers (--worker_gpus)"); return 1
     exact = Exact(args.worker_python, gpus, args.workers_per_gpu, args.log_dir, stub=args.stub)
     try:
         times, Q, P = true_paths(exact, starts, args.before_fs, args.after_fs)
         spc = exact.seconds_per_call
     finally:
         exact.close()
-    # check: the new path against the true path R04 saved every 8 fs
+    print(f"exact dynamics: {spc * 1000:.1f} ms per force call", flush=True)
+
+    def save(checks):
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+        tmp = args.out + ".tmp.npz"
+        np.savez_compressed(tmp, times_fs=times, q=pad(Q, nmax), p=pad(P, nmax), numbers=numbers[:S], cells=np.stack([np.asarray(c, float) for c in cells]),
+                            split=z["split"][:S], molecule=z["molecule"][:S], frame=z["frame"][:S], checks=json.dumps(checks))
+        os.replace(tmp, args.out)
+
+    checks = {"checks_made": False, "seconds_per_force_call": spc}
+    save(checks)                                               # first the paths, then the checks
+    # check 1: the new path against the true path R04 saved every 8 fs
     stride = float(z["stride_fs"])
     worst = {}
     for k in range(1, z["truth_q"].shape[0]):
         t = k * stride
-        if t > args.after_fs:
+        if t > args.after_fs + 1e-9:
             break
         i = int(np.argmin(np.abs(times - t)))
-        assert abs(times[i] - t) < 1e-9
+        if abs(times[i] - t) > 1e-9:
+            continue
         worst[t] = max(float(np.abs(Q[s][i] - z["truth_q"][k, s, :n_atoms[s]]).max()) for s in range(S))
-    first, last = worst[min(worst)], worst[max(worst)]
-    ok = bool(first < args.agree_A)
-    print(f"check, the new true path against R04's: largest difference in any coordinate {first:.1e} A at {min(worst):g} fs "
-          f"(limit {args.agree_A:g} A), {last:.1e} A at {max(worst):g} fs: {'PASS' if ok else 'FAIL'}")
-    print(f"exact dynamics: {spc * 1000:.1f} ms per force call")
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    tmp = args.out + ".tmp.npz"
-    np.savez_compressed(tmp, times_fs=times, q=pad(Q, nmax), p=pad(P, nmax), numbers=numbers[:S], cells=np.stack([np.asarray(c, float) for c in cells]),
-                        split=z["split"][:S], molecule=z["molecule"][:S], frame=z["frame"][:S],
-                        checks=json.dumps({"agrees_with_r04": ok, "largest_difference_A_by_time_fs": {f"{t:g}": v for t, v in worst.items()},
-                                           "seconds_per_force_call": spc}))
-    os.replace(tmp, args.out)
-    print("wrote", args.out, "| check passed" if ok else "| THE CHECK FAILED")
-    return 0 if ok else 1
+    if worst:
+        first, last = worst[min(worst)], worst[max(worst)]
+        ok = bool(first < args.agree_A)
+        print(f"check 1, the new true path against R04's: largest difference in any coordinate {first:.1e} A at {min(worst):g} fs "
+              f"(limit {args.agree_A:g} A), {last:.1e} A at {max(worst):g} fs: {'PASS' if ok else 'FAIL'}")
+    else:
+        ok = False
+        print("check 1, the new true path against R04's: no common time, FAIL")
+    # check 2: the part run backwards. R04 made its starts by advancing a stored frame by BACK_FS; so the new path at
+    # -BACK_FS has to be that stored frame again (positions; compared after removing the difference of the centres,
+    # since a stored frame may sit elsewhere in its box).
+    back = None
+    i = int(np.argmin(np.abs(times + args.back_fs)))
+    if abs(times[i] + args.back_fs) < 1e-9:
+        stored = stored_positions({k: z[k][:S] for k in ("numbers", "split", "frame")}, args.train_xyz, args.test_xyz)
+        d = [Q[s][i] - stored[s] for s in range(S)]
+        d = [x - x.mean(0) for x in d]
+        per_start = np.array([float(np.abs(x).max()) for x in d])
+        back = {"time_fs": -args.back_fs, "largest_difference_A": float(per_start.max()), "median_over_starts_A": float(np.median(per_start)),
+                "starts_within_the_limit": int((per_start < args.agree_A).sum()), "starts": S}
+        ok2 = bool(per_start.max() < args.agree_A)
+        print(f"check 2, the path run backwards against the stored frame {args.back_fs:g} fs before the start: largest difference {per_start.max():.1e} A, "
+              f"median over the starts {np.median(per_start):.1e} A, {back['starts_within_the_limit']} of {S} starts within {args.agree_A:g} A: {'PASS' if ok2 else 'FAIL'}")
+    else:
+        ok2 = True
+        print(f"check 2 not made: the path does not hold the time {-args.back_fs:g} fs")
+    checks.update({"checks_made": True, "agrees_with_r04": ok, "largest_difference_A_by_time_fs": {f"{t:g}": v for t, v in worst.items()},
+                   "backwards_agrees_with_the_stored_frame": ok2, "backwards": back})
+    save(checks)
+    good = ok and ok2
+    print("wrote", args.out, "| checks passed" if good else "| A CHECK FAILED")
+    return 0 if good else 1
 
 
 # ---------------------------------------------------------------- stage 2: a published model
@@ -247,6 +309,7 @@ def main():
     a.add_argument("--workers_per_gpu", type=int, default=3)
     a.add_argument("--log_dir", required=True)
     a.add_argument("--agree_A", type=float, default=1e-3, help="limit for the difference from R04's true path at its first saved time")
+    a.add_argument("--back_fs", type=float, default=50.0, help="R04 made its starts by advancing a stored frame by this long")
     a.add_argument("--max_starts", type=int, default=0, help="only the first few starts (timing a small batch)")
     a.add_argument("--stub", action="store_true", help="tests only: a made-up potential in place of PET-MAD")
     a.add_argument("--out", required=True)
