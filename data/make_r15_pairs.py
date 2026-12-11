@@ -73,13 +73,16 @@ def main():
         import subprocess
         sys.exit(subprocess.call([sys.executable, os.path.join(ROOT, "checks", "test_r15_pairs.py")]))
     mos = configure()
-    assert not any(a.startswith("--out") and not a.startswith("--out_root") for a in sys.argv), "write --out_root in full"
+    assert not any(a.startswith("--o") and not a.startswith("--out_root") for a in sys.argv), "write --out_root in full"
     if not any(a.startswith("--out_root") for a in sys.argv):
         sys.argv += ["--out_root", "data/r15"]
     if not any(a.startswith("--work") and not a.startswith("--worker") for a in sys.argv):
         sys.argv += ["--work", "data/r15/work"]
     print(f"R15 pairs: states kept at {list(TIMES_FS)} fs, {sum(n for _, n in mos.PIECES)} steps of {mos.RAW_FS} fs per starting state", flush=True)
-    if "--timing" not in sys.argv:
+    import argparse
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--timing", type=int, default=0)
+    if not ap.parse_known_args()[0].timing:                 # a full run: first the layout of the three files, with no dynamics
         check_layout(mos)
     mos.main()
 

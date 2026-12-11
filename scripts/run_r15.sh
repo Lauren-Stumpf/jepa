@@ -11,10 +11,11 @@
 #      WORKER_GPUS=2,3,4,5,6 bash $R15 timing
 # 3. The pairs (hours; it can be stopped and started again, finished blocks are kept):
 #      tmux new-session -d -s r15d "WORKER_GPUS=2,3,4,5,6 bash $R15 data >> results/r15_data.log 2>&1"
-#    Then look at the 8 fs check that the train stage prints (typical AND largest difference from the authors' target),
-#    and at the six sets side by side (kinetic energy and C-H lengths of forward and reversed inputs):
-#      source env_train.sh; python /storage3/lauren/code/jepa_r14/checks/r15_sets_compare.py data/r15 --split val
-# 4. The six models, one graphics card each, in the order 1, 8, 9, 11, 12, 15 fs:
+# 4. Before training, to be looked at by a person: the 8 fs check in full (typical AND largest difference from the
+#    authors' target) and the six sets side by side (kinetic energy and C-H lengths of forward and reversed inputs).
+#    Starts nothing:
+#      bash $R15 check 2>&1 | tee -a results/r15_check.log
+# 5. The six models, one graphics card each, in the order 1, 8, 9, 11, 12, 15 fs:
 #      bash $R15 train 2 3 4 5 6 7 2>&1 | tee -a results/r15_launch.log
 # Nothing is overwritten: an existing data folder stops stage 3; a model that is finished or running is skipped in stage 4.
 set -uo pipefail
@@ -28,39 +29,8 @@ CODE="$(git -C "$CODE_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 [ -n "$(git -C "$CODE_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
 echo "== $(date '+%F %T') run_r15.sh ${STAGE:-(no stage)} on $(hostname -s), code $CODE_DIR at version $CODE"
 
-if [ "$STAGE" = "selftest" ] || [ "$STAGE" = "timing" ] || [ "$STAGE" = "data" ]; then
-  for f in train val test; do [ -e "data/organic8/$f.xyz" ] || { echo "data/organic8/$f.xyz is missing"; exit 1; }; done
-  source "$CODE_DIR/env_train.sh" >/dev/null 2>&1
-  export OMP_NUM_THREADS=2
-  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --selftest; rc=$?
-  echo "$(date '+%F %T') tests of the pair-making code for the R15 times: exit code $rc"
-  [ $rc -eq 0 ] || { echo "the tests failed; nothing further is run"; exit 1; }
-  # the built-in tests of the script underneath (refusal to overwrite, the 8 fs stop, missing blocks, restart): they do not depend on the times
-  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_organic_strides.py" --selftest > /tmp/r15_selftest_$$.log 2>&1; rc=$?
-  tail -1 /tmp/r15_selftest_$$.log
-  echo "$(date '+%F %T') built-in tests of data/make_organic_strides.py: exit code $rc"
-  [ $rc -eq 0 ] || { echo "the built-in tests failed (see /tmp/r15_selftest_$$.log); nothing further is run"; exit 1; }
-  cmp -s configs/flashmd_organic8_scratch.yaml "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" || { echo "the 8 fs config of the main copy differs from the one in $CODE_DIR; stopped"; exit 1; }
-  [ "$STAGE" = "selftest" ] && exit 0
-  ls "$HOME"/.cache/pet-mad/*1.0.0* >/dev/null 2>&1 || { echo "PET-MAD 1.0.0 is not in $HOME/.cache/pet-mad; it would be downloaded. Stopped."; exit 1; }
-  if [ "$STAGE" = "timing" ]; then
-    CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --timing 240 --work data/r15/work_timing --config "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" --worker_python "$FLASH_PY" \
-        --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
-    rc=$?; echo "$(date '+%F %T') timing: exit code $rc"; exit $rc
-  fi
-  for S in "${STEPS[@]}"; do [ -e "data/r15/organic$S" ] && { echo "data/r15/organic$S exists; nothing is overwritten (if it has no manifest.json, an earlier run was stopped while writing: move the data/r15/organic* folders away and start again; the computed blocks in data/r15/work are kept)"; exit 1; }; done
-  mkdir -p data/r15
-  exec 9> data/r15/.lock; flock -n 9 || { echo "another data stage is running (data/r15/.lock is held); stopped"; exit 1; }
-  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --config "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
-  rc=$?; echo "$(date '+%F %T') organic pairs for R15: exit code $rc"; exit $rc
-
-elif [ "$STAGE" = "train" ]; then
-  GPUS=("$@")
-  [ "${#GPUS[@]}" -eq "${#STEPS[@]}" ] || { echo "give ${#STEPS[@]} card indices, one per model (${STEPS[*]} fs); got ${#GPUS[@]}"; exit 1; }
-  for a in "${GPUS[@]}"; do [[ "$a" =~ ^[0-9]+$ ]] || { echo "'$a' is not a card index"; exit 1; }; done
-  [ "$(printf '%s\n' "${GPUS[@]}" | sort -u | wc -l)" -eq "${#GPUS[@]}" ] || { echo "a card is named twice: ${GPUS[*]}"; exit 1; }
-  ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python "$CODE_DIR/scripts/make_r15_configs.py" --check ) || { echo "the configs are not what scripts/make_r15_configs.py builds; nothing is started"; exit 1; }
-  # the data: complete, as expected, and the same starting states in every set
+check_data() {
+  # the data: complete, as expected, the same 8 fs check and masses in every set; prints the 8 fs check in full
   ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python - "$CODE_DIR" "${STEPS[@]}" <<'PY'
 import json, sys
 ok, ref = True, None
@@ -85,7 +55,56 @@ for s in sys.argv[2:]:
     ok = ok and good
 sys.exit(0 if ok else 1)
 PY
-  ) || { echo "a data set is not what is expected; nothing is started"; exit 1; }
+  ) || { echo "a data set is not what is expected"; return 1; }
+}
+
+if [ "$STAGE" = "selftest" ] || [ "$STAGE" = "timing" ] || [ "$STAGE" = "data" ]; then
+  for f in train val test; do [ -e "data/organic8/$f.xyz" ] || { echo "data/organic8/$f.xyz is missing"; exit 1; }; done
+  source "$CODE_DIR/env_train.sh" >/dev/null 2>&1
+  export OMP_NUM_THREADS=2
+  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --selftest; rc=$?
+  echo "$(date '+%F %T') tests of the pair-making code for the R15 times: exit code $rc"
+  [ $rc -eq 0 ] || { echo "the tests failed; nothing further is run"; exit 1; }
+  # the built-in tests of the script underneath (refusal to overwrite, the 8 fs stop, missing blocks, restart): they do not depend on the times
+  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_organic_strides.py" --selftest >> results/r15_selftest.log 2>&1; rc=$?
+  tail -1 results/r15_selftest.log
+  echo "$(date '+%F %T') built-in tests of data/make_organic_strides.py: exit code $rc"
+  [ $rc -eq 0 ] || { echo "the built-in tests failed (see results/r15_selftest.log); nothing further is run"; exit 1; }
+  # the 8 fs config of the main copy (which made data/organic8) and the one in this checkout (from which the six configs are built): same entries
+  python -c "import sys, yaml; a, b = (yaml.safe_load(open(f)) for f in sys.argv[1:]); sys.exit(0 if a == b else 1)" configs/flashmd_organic8_scratch.yaml "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" \
+      || { echo "the entries of the 8 fs config of the main copy differ from those in $CODE_DIR; stopped"; exit 1; }
+  [ "$STAGE" = "selftest" ] && exit 0
+  ls "$HOME"/.cache/pet-mad/*1.0.0* >/dev/null 2>&1 || { echo "PET-MAD 1.0.0 is not in $HOME/.cache/pet-mad; it would be downloaded. Stopped."; exit 1; }
+  if [ "$STAGE" = "timing" ]; then
+    CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --timing 240 --work data/r15/work_timing --config "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" --worker_python "$FLASH_PY" \
+        --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
+    rc=$?; echo "$(date '+%F %T') timing: exit code $rc"; exit $rc
+  fi
+  for S in "${STEPS[@]}"; do [ -e "data/r15/organic$S" ] && { echo "data/r15/organic$S exists; nothing is overwritten (if it has no manifest.json, an earlier run was stopped while writing: move the data/r15/organic* folders away and start again; the computed blocks in data/r15/work are kept)"; exit 1; }; done
+  mkdir -p data/r15
+  if command -v flock >/dev/null 2>&1; then
+    exec 9> data/r15/.lock
+    flock -n 9 || { echo "could not take the lock data/r15/.lock: another data stage is running (or this file system does not support locks); stopped"; exit 1; }
+  else
+    echo "no flock on this node: make sure no other data stage is running"
+  fi
+  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --config "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
+  rc=$?; echo "$(date '+%F %T') organic pairs for R15: exit code $rc"; exit $rc
+
+elif [ "$STAGE" = "check" ]; then
+  # after the data stage, before training: the manifests, the 8 fs check in full, and the six sets side by side. Starts nothing.
+  ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python "$CODE_DIR/scripts/make_r15_configs.py" --check ) || { echo "the configs are not what scripts/make_r15_configs.py builds"; exit 1; }
+  check_data || exit 1
+  ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python "$CODE_DIR/checks/r15_sets_compare.py" data/r15 --split "${SPLIT:-val}" ); rc=$?
+  echo "$(date '+%F %T') the six sets side by side: exit code $rc"; exit $rc
+
+elif [ "$STAGE" = "train" ]; then
+  GPUS=("$@")
+  [ "${#GPUS[@]}" -eq "${#STEPS[@]}" ] || { echo "give ${#STEPS[@]} card indices, one per model (${STEPS[*]} fs); got ${#GPUS[@]}"; exit 1; }
+  for a in "${GPUS[@]}"; do [[ "$a" =~ ^[0-9]+$ ]] || { echo "'$a' is not a card index"; exit 1; }; done
+  [ "$(printf '%s\n' "${GPUS[@]}" | sort -u | wc -l)" -eq "${#GPUS[@]}" ] || { echo "a card is named twice: ${GPUS[*]}"; exit 1; }
+  ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python "$CODE_DIR/scripts/make_r15_configs.py" --check ) || { echo "the configs are not what scripts/make_r15_configs.py builds; nothing is started"; exit 1; }
+  check_data || { echo "nothing is started"; exit 1; }
   REL="$(python3 -c "import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))" "$CODE_DIR" "$REPO")"
   TODO=()
   for k in "${!STEPS[@]}"; do
@@ -119,5 +138,5 @@ PY
   exit $FAILED
 
 else
-  echo "usage: bash run_r15.sh selftest | timing | data | train <6 card indices>"; exit 1
+  echo "usage: bash run_r15.sh selftest | timing | data | check | train <6 card indices>"; exit 1
 fi
