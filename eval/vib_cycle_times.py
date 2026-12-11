@@ -28,7 +28,7 @@ For every bond (and angle) of every start:
                   of h. A whole number m of cycles is expected per step (m = h / cycle time, rounded, at least 1). The
                   number of steps before the place has moved by more than a quarter of a cycle from where "m cycles
                   per step" would put it. Only K steps are followed, with K the number of steps that fit into half of
-                  the path (at most 100), and only start times in the first half of the path are used (10 fs apart),
+                  the path (at most 100), and all start times in the first half of the path are used (10 fs apart),
                   so that every start time allows the same K steps. The median over the start times. A result equal
                   to K means "at least K" (stored as limit_reached).
                   This is the number that decides whether a model with step h could hit this bond at the same place
@@ -107,7 +107,7 @@ def steps_in_line(t, place, period_fs, step_fs, every_fs=10.0, max_steps=100):
     K = int(min(max_steps, np.floor(half / step_fs + 1e-9)))
     if K < 4:
         return None, K, m
-    t0 = np.arange(t[0], t[0] + half - K * step_fs + every_fs + 1e-9, every_fs)
+    t0 = np.arange(t[0], t[0] + half + 1e-9, every_fs)                       # every start in the first half allows K steps
     t0 = t0[t0 + K * step_fs <= t[-1] + 1e-9]
     n = np.arange(1, K + 1)
     when = t0[:, None] + n[None, :] * step_fs                                # [A, K], all inside the path
@@ -192,7 +192,15 @@ def summarise(rows, steps_fs, min_coordinates=20):
                       "steps_followed_at_its_own_cycle_time_median": float(np.median([o["steps_followed"] for o in own])),
                       "share_reaching_the_limit_at_its_own_cycle_time": float(np.mean([o["limit_reached"] for o in own])),
                       "steps_in_line_25_50_75_by_step": [pct([r["steps_in_line"][i] for r in rs], (25, 50, 75)) for i in range(len(steps_fs))],
-                      "steps_followed_by_step": [int(rs[0]["steps_followed"][i]) for i in range(len(steps_fs))]})
+                      "steps_followed_by_step": [int(min(r["steps_followed"][i] for r in rs)) for i in range(len(steps_fs))]})
+        # The usable bonds are the steadier ones. For "how steady are the bonds of this kind" the two numbers that stay
+        # meaningful for the others are given over ALL clean bonds with a long enough path, usable or not.
+        cl = [r for r in every if not r.get("path_too_short") and r["clean_share"] >= MIN_CLEAN]
+        if cl:
+            k["all_clean_bonds"] = {"coordinates": len(cl),
+                                    "single_cycle_spread_fs_10_25_50_75_90": pct([r["single_cycle_spread_fs"] for r in cl]),
+                                    "steps_in_line_at_its_own_cycle_time_10_25_50_75_90": pct([r["steps_in_line_at_its_own_cycle_time"]["median"] for r in cl]),
+                                    "steps_in_line_25_50_75_by_step": [pct([r["steps_in_line"][i] for r in cl], (25, 50, 75)) for i in range(len(steps_fs))]}
         kinds[name] = k
     return kinds
 
@@ -254,7 +262,9 @@ def main():
               f"cycle time {c[2]:.2f} fs (middle half of the bonds {c[1]:.2f} to {c[3]:.2f}); one bond's cycles differ by {f2(sp[2] if sp else None)} fs; "
               f"clean share {k['clean_share_10_25_50_75_90'][2]:.2f}; steps in line with a step of its own cycle time: "
               f"{'at least ' if own[2] >= K else ''}{own[2]:.0f} (middle half {own[1]:.0f} to {own[3]:.0f}; {K:.0f} steps followed; "
-              f"{100 * k['share_reaching_the_limit_at_its_own_cycle_time']:.0f} of 100 bonds reach that limit)")
+              f"{100 * k['share_reaching_the_limit_at_its_own_cycle_time']:.0f} of 100 bonds reach that limit). "
+              f"Over all {k['all_clean_bonds']['coordinates']} clean bonds, usable or not: cycles differ by {f2(k['all_clean_bonds']['single_cycle_spread_fs_10_25_50_75_90'][2])} fs, "
+              f"steps in line {k['all_clean_bonds']['steps_in_line_at_its_own_cycle_time_10_25_50_75_90'][2]:.0f}")
     left = [(n_, k["left_out"], k["coordinates"]) for n_, k in kinds.items() if k["is_bond"] and k["coordinates"] >= 20 and not k["enough_to_report"]]
     if left:
         print("bond kinds with too few usable bonds to report: " + ", ".join(f"{n_} ({c_ - l_} usable of {c_})" for n_, l_, c_ in left))
