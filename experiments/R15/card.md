@@ -33,9 +33,10 @@ Six models, one graphics card each, about 13.5 hours each:
 | 1 fs | asked for by Lauren out of curiosity |
 
 **How it is kept fair.** The models differ in the step length and in nothing else.
-- Same starting states: for each of the 52,500 starting states of the 8 fs training file, one exact trajectory of 15 fs is computed (PET-MAD 1.0.0, steps of 0.25 fs) and the states at 1, 8, 9, 11, 12 and 15 fs are kept. Every model learns from the same molecules, the same starts and the same number of pairs (84,000 training frames, 10,500 validation, 10,500 test, counting the time-reversed copy of every pair, as in the 8 fs file).
+- Same trajectories: for each of the 52,500 starting states of the 8 fs files (42,000 training, 5,250 validation, 5,250 test), one exact trajectory of 15 fs is computed (PET-MAD 1.0.0, steps of 0.25 fs) and the states at 1, 8, 9, 11, 12 and 15 fs are kept. Every model learns from the same molecules and the same number of frames (84,000 training, 10,500 validation, 10,500 test).
+- What is and is not identical between the sets: half of the frames are forward frames, and these are the same starting states in all six sets. The other half are the time-reversed copies (as in the authors' file), which start from the state S fs later with its momenta reversed, so they are a different point of the same trajectory for every step length S. The starts come from constant-energy runs, so a state a few femtoseconds later is as typical as the start; this is checked on the written files (`checks/r15_sets_compare.py`: kinetic energy and C-H bond lengths of forward and reversed inputs, per set). For the 1 fs set each reversed input is only 1 fs from its forward input, so that set holds about half as many distinct arrangements of atoms as the others: one more reason to read the 1 fs model as a curiosity and not as a point on a trend. Removing the difference would need a second trajectory per start and would make the 8 fs set differ from the authors' layout; not done.
 - Same split: the 168 training, 21 validation and 21 test molecules of our existing 8 fs model.
-- Same recipe: the config of our 8 fs model (`configs/flashmd_organic8_scratch.yaml`) with only the step length, the data paths and the run name changed; same network, 100 passes over the data, same learning rate, same seed. `scripts/make_r15_configs.py --check` verifies that the six configs differ in nothing else.
+- Same recipe: the config of our 8 fs model (`configs/flashmd_organic8_scratch.yaml`) with only the step length, the data paths, the run name and the Weights and Biases project changed (the project is the same for all six); same network, 100 passes over the data, same learning rate, same seed. `scripts/make_r15_configs.py --check` verifies that the six configs differ in nothing else.
 - Same target: every model predicts the momentum itself, also the 1 fs model (the paper predicts the change of momentum at 1 fs; doing that for one model only would make it incomparable).
 - The 8 fs model is trained again on pairs made by the same code as the others, not taken from the existing model, which was trained on the authors' own pairs.
 
@@ -50,8 +51,8 @@ Cost: the pairs, 3.15 million steps of exact dynamics, about 2 to 3 hours on fiv
 
 ## Checks
 
-- Before anything is computed: every pair of the 8 fs file is checked to be a forward frame followed by its time-reversed copy.
-- The computed state at 8 fs is compared with the authors' own 8 fs target for every starting state; nothing is written if the typical difference in a split is above 0.001 Å. (R14 measured 0.000003 Å for 126 states.)
+- Before any dynamics: a first pass reads every pair of the three 8 fs files and checks that it is a forward frame followed by its time-reversed copy.
+- The computed state at 8 fs is compared with the authors' own 8 fs target for every starting state; nothing is written if the typical difference in a split is above 0.001 Å. That limit is loose (R14 measured 0.000003 Å for 126 states), so before training the typical and the largest difference and the number of pairs above 0.01 Å are printed and looked at. The states at 1, 9, 11, 12 and 15 fs have no outside data to be checked against; they rest on the counting of steps, which the tests cover.
 - `checks/test_r15_pairs.py`: on a made-up file and potential, every written set holds the exact state at its step, the reversed copies are right, the 8 fs set equals the file it was made from, and all six sets hold the same starting states in the same order.
 - Before training starts: the six configs equal what the script builds and differ only in step, name and data; every data set has its manifest with the expected numbers of frames and the same 8 fs check.
 
@@ -66,6 +67,8 @@ Cost: the pairs, 3.15 million steps of exact dynamics, about 2 to 3 hours on fiv
 `data/make_r15_pairs.py` (the pair-making script of R12, `data/make_organic_strides.py`, with other times), `checks/test_r15_pairs.py`, `scripts/make_r15_configs.py`, `configs/flashmd_organic{1,8,9,11,12,15}_r15.yaml`, `scripts/run_r15.sh`.
 
 ## Review
+
+First independent review, 11 Dec, before anything ran: nothing blocking. Taken up: the card's wording about "the same starting states" (above), a first pass over the layout of the files before any dynamics, the 8 fs check printed in full before training, the built-in tests of the underlying script run on the cluster, the masses of the data compared with those of the training configs, a lock against two data stages at once, and the test extended to the boxes and periodic flags of the reversed copies. Noted and left: the timing batch is one molecule (240 pairs of the first test molecule), so its hours estimate is for that molecule's size.
 
 ## Result
 

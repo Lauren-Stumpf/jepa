@@ -86,7 +86,8 @@ def main():
                     good &= np.array_equal(fr[2 * k].get_positions(), src[2 * k].get_positions()) and np.array_equal(fr[2 * k].get_momenta(), src[2 * k].get_momenta())
                     good &= np.allclose(a[4], qS, atol=1e-7) and np.allclose(a[5], pS, atol=1e-7) and (a[0] == t["numbers"]).all() and np.allclose(a[1], t["cell"])
                     good &= np.allclose(b[2], qS, atol=1e-7) and np.allclose(b[3], -pS, atol=1e-7) and np.allclose(b[4], t["q0"], atol=1e-7) and np.allclose(b[5], -t["p0"], atol=1e-7)
-                    good &= sorted(fr[2 * k].arrays) == sorted(src[2 * k].arrays)
+                    good &= sorted(fr[2 * k].arrays) == sorted(src[2 * k].arrays) == sorted(fr[2 * k + 1].arrays)
+                    good &= np.allclose(b[1], t["cell"]) and (b[0] == t["numbers"]).all() and fr[2 * k].pbc.all() and fr[2 * k + 1].pbc.all()
                     if S == 8:
                         for x, y in ((fr[2 * k], src[2 * k]), (fr[2 * k + 1], src[2 * k + 1])):
                             same8 &= np.allclose(x.get_positions(), y.get_positions(), atol=1e-7) and np.allclose(x.arrays["future_positions"], y.arrays["future_positions"], atol=1e-7) \

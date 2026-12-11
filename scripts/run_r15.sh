@@ -11,6 +11,9 @@
 #      WORKER_GPUS=2,3,4,5,6 bash $R15 timing
 # 3. The pairs (hours; it can be stopped and started again, finished blocks are kept):
 #      tmux new-session -d -s r15d "WORKER_GPUS=2,3,4,5,6 bash $R15 data >> results/r15_data.log 2>&1"
+#    Then look at the 8 fs check that the train stage prints (typical AND largest difference from the authors' target),
+#    and at the six sets side by side (kinetic energy and C-H lengths of forward and reversed inputs):
+#      source env_train.sh; python /storage3/lauren/code/jepa_r14/checks/r15_sets_compare.py data/r15 --split val
 # 4. The six models, one graphics card each, in the order 1, 8, 9, 11, 12, 15 fs:
 #      bash $R15 train 2 3 4 5 6 7 2>&1 | tee -a results/r15_launch.log
 # Nothing is overwritten: an existing data folder stops stage 3; a model that is finished or running is skipped in stage 4.
@@ -30,17 +33,25 @@ if [ "$STAGE" = "selftest" ] || [ "$STAGE" = "timing" ] || [ "$STAGE" = "data" ]
   source "$CODE_DIR/env_train.sh" >/dev/null 2>&1
   export OMP_NUM_THREADS=2
   CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --selftest; rc=$?
-  echo "$(date '+%F %T') tests of the pair-making code: exit code $rc"
+  echo "$(date '+%F %T') tests of the pair-making code for the R15 times: exit code $rc"
   [ $rc -eq 0 ] || { echo "the tests failed; nothing further is run"; exit 1; }
+  # the built-in tests of the script underneath (refusal to overwrite, the 8 fs stop, missing blocks, restart): they do not depend on the times
+  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_organic_strides.py" --selftest > /tmp/r15_selftest_$$.log 2>&1; rc=$?
+  tail -1 /tmp/r15_selftest_$$.log
+  echo "$(date '+%F %T') built-in tests of data/make_organic_strides.py: exit code $rc"
+  [ $rc -eq 0 ] || { echo "the built-in tests failed (see /tmp/r15_selftest_$$.log); nothing further is run"; exit 1; }
+  cmp -s configs/flashmd_organic8_scratch.yaml "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" || { echo "the 8 fs config of the main copy differs from the one in $CODE_DIR; stopped"; exit 1; }
   [ "$STAGE" = "selftest" ] && exit 0
   ls "$HOME"/.cache/pet-mad/*1.0.0* >/dev/null 2>&1 || { echo "PET-MAD 1.0.0 is not in $HOME/.cache/pet-mad; it would be downloaded. Stopped."; exit 1; }
   if [ "$STAGE" = "timing" ]; then
-    CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --timing 240 --work data/r15/work_timing --worker_python "$FLASH_PY" \
+    CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --timing 240 --work data/r15/work_timing --config "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" --worker_python "$FLASH_PY" \
         --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
     rc=$?; echo "$(date '+%F %T') timing: exit code $rc"; exit $rc
   fi
-  for S in "${STEPS[@]}"; do [ -e "data/r15/organic$S" ] && { echo "data/r15/organic$S exists; nothing is overwritten"; exit 1; }; done
-  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
+  for S in "${STEPS[@]}"; do [ -e "data/r15/organic$S" ] && { echo "data/r15/organic$S exists; nothing is overwritten (if it has no manifest.json, an earlier run was stopped while writing: move the data/r15/organic* folders away and start again; the computed blocks in data/r15/work are kept)"; exit 1; }; done
+  mkdir -p data/r15
+  exec 9> data/r15/.lock; flock -n 9 || { echo "another data stage is running (data/r15/.lock is held); stopped"; exit 1; }
+  CUDA_VISIBLE_DEVICES="" python "$CODE_DIR/data/make_r15_pairs.py" --config "$CODE_DIR/configs/flashmd_organic8_scratch.yaml" --worker_python "$FLASH_PY" --worker_gpus "${WORKER_GPUS:?give WORKER_GPUS}" --workers_per_gpu 3
   rc=$?; echo "$(date '+%F %T') organic pairs for R15: exit code $rc"; exit $rc
 
 elif [ "$STAGE" = "train" ]; then
@@ -50,16 +61,23 @@ elif [ "$STAGE" = "train" ]; then
   [ "$(printf '%s\n' "${GPUS[@]}" | sort -u | wc -l)" -eq "${#GPUS[@]}" ] || { echo "a card is named twice: ${GPUS[*]}"; exit 1; }
   ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python "$CODE_DIR/scripts/make_r15_configs.py" --check ) || { echo "the configs are not what scripts/make_r15_configs.py builds; nothing is started"; exit 1; }
   # the data: complete, as expected, and the same starting states in every set
-  ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python - "${STEPS[@]}" <<'PY'
+  ( source "$CODE_DIR/env_train.sh" >/dev/null 2>&1 && python - "$CODE_DIR" "${STEPS[@]}" <<'PY'
 import json, sys
 ok, ref = True, None
-for s in sys.argv[1:]:
+for s in sys.argv[2:]:
     d = f"data/r15/organic{s}"
     try:
         m = json.load(open(f"{d}/manifest.json"))
     except OSError:
         print(f"{d}/manifest.json is missing: the data set is not complete"); ok = False; continue
     good = m["step_fs"] == int(s) and m["frames"] == {"train": 84000, "val": 10500, "test": 10500}
+    import yaml
+    cfg = yaml.safe_load(open(f"{sys.argv[1]}/configs/flashmd_organic{s}_r15.yaml"))
+    good = good and {str(k): float(v) for k, v in cfg["architecture"]["training"]["masses"].items()} == m["masses"]
+    if ref is None:
+        for split, c in m["check_8_fs_against_the_authors_target"].items():
+            print(f"8 fs check, {split}: typical {c['position_difference_typical_A']:.1e} A, largest {c['position_difference_largest_A']:.1e} A, "
+                  f"{c['pairs_above_10_times_the_limit']} of {c['pairs']} pairs above 0.01 A; momenta typical {c['momentum_difference_typical_relative']:.1e}, largest {c['momentum_difference_largest_relative']:.1e} of their size")
     same = (m["check_8_fs_against_the_authors_target"], m["masses"], m["made_from"])
     ref = ref or same
     good = good and same == ref

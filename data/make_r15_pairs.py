@@ -51,16 +51,36 @@ def configure():
     return mos
 
 
+def check_layout(mos, log=print):
+    """A first pass with no dynamics: every pair of the three 8 fs files is read and checked to be a forward frame
+    followed by its time-reversed copy (mos.iter_pairs stops otherwise). The pair-making itself checks a pair only
+    when its block is reached, which for a fault near the end of a file would be after hours of dynamics."""
+    import argparse
+    import time
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--in_dir", default="data/organic8")
+    ap.add_argument("--config", default="configs/flashmd_organic8_scratch.yaml")
+    a, _ = ap.parse_known_args()
+    masses_z = mos.masses_from_config(a.config)
+    t0 = time.time()
+    for split in mos.SPLITS:
+        n = sum(1 for _ in mos.iter_pairs(os.path.join(a.in_dir, f"{split}.xyz"), masses_z))
+        log(f"layout of {split}.xyz: {n} pairs, each a forward frame followed by its time-reversed copy ({time.time() - t0:.0f} s)", flush=True)
+
+
 def main():
     if "--selftest" in sys.argv:
         import subprocess
         sys.exit(subprocess.call([sys.executable, os.path.join(ROOT, "checks", "test_r15_pairs.py")]))
     mos = configure()
+    assert not any(a.startswith("--out") and not a.startswith("--out_root") for a in sys.argv), "write --out_root in full"
     if not any(a.startswith("--out_root") for a in sys.argv):
         sys.argv += ["--out_root", "data/r15"]
     if not any(a.startswith("--work") and not a.startswith("--worker") for a in sys.argv):
         sys.argv += ["--work", "data/r15/work"]
     print(f"R15 pairs: states kept at {list(TIMES_FS)} fs, {sum(n for _, n in mos.PIECES)} steps of {mos.RAW_FS} fs per starting state", flush=True)
+    if "--timing" not in sys.argv:
+        check_layout(mos)
     mos.main()
 
 
