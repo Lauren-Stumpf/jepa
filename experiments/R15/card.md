@@ -1,0 +1,74 @@
+# R15: does a model's error add up when its step is as long as one swing of a bond?
+
+Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). Code for the pairs and the training written 11 Dec, under independent review; nothing run yet. The code that will read the result (rollouts and bond errors) is written and reviewed while the models train.
+
+**Why this exists.** A bond swings back and forth with a fixed cycle time. If a model's step is as long as one cycle, every step lands the bond on the same part of its swing. If the model's error depends on the part of the swing, the error would then point the same way step after step and add up. With any other step length the landing place moves round the swing and such errors partly cancel. R14 found that none of our existing models has a step that matches a cycle, so they could not show this.
+
+**Question.** Does the error in a bond's length grow faster through a rollout when the model's step matches that bond's cycle time than when it does not?
+
+## What R14 measured (true paths only, no model)
+
+In the 126 organic test starts (exact dynamics with PET-MAD, the potential the training data was made with), bonds to hydrogen have a steady cycle and bonds between heavier atoms do not:
+
+| Bond | Cycle time (fs) | How much one bond's cycles differ (fs) |
+|---|---|---|
+| C-H, carbon with 4 neighbours | 12.25 | 0.35 |
+| C-H, carbon with 3 neighbours | 12.07 | 0.28 |
+| N-H | 10.87 | 0.23 |
+| O-H | 10.02 | 0.23 |
+| C-C, C-O, C-N | 23 to 38 | 3 to 7 |
+
+With a step of 12 fs the typical C-H bond lands within a quarter of a cycle of the same place for about 7 steps (the best-matched quarter of the bonds for 13 or more); with 11 fs the typical N-H bond for about 9 steps; with 8 fs, the step of our existing model, no bond for even one step. These cycle times are those of the PET-MAD data, which is what the models are trained and tested on; a real C-H stretch is about 1 fs shorter.
+
+## What is trained
+
+Six models, one graphics card each, about 13.5 hours each:
+
+| Step | Role |
+|---|---|
+| 12 fs | in line with C-H |
+| 11 fs | in line with N-H; a near neighbour for C-H |
+| 9 fs, 15 fs | comparison: in line with nothing |
+| 8 fs | comparison at the step of our existing model |
+| 1 fs | asked for by Lauren out of curiosity |
+
+**How it is kept fair.** The models differ in the step length and in nothing else.
+- Same starting states: for each of the 52,500 starting states of the 8 fs training file, one exact trajectory of 15 fs is computed (PET-MAD 1.0.0, steps of 0.25 fs) and the states at 1, 8, 9, 11, 12 and 15 fs are kept. Every model learns from the same molecules, the same starts and the same number of pairs (84,000 training frames, 10,500 validation, 10,500 test, counting the time-reversed copy of every pair, as in the 8 fs file).
+- Same split: the 168 training, 21 validation and 21 test molecules of our existing 8 fs model.
+- Same recipe: the config of our 8 fs model (`configs/flashmd_organic8_scratch.yaml`) with only the step length, the data paths and the run name changed; same network, 100 passes over the data, same learning rate, same seed. `scripts/make_r15_configs.py --check` verifies that the six configs differ in nothing else.
+- Same target: every model predicts the momentum itself, also the 1 fs model (the paper predicts the change of momentum at 1 fs; doing that for one model only would make it incomparable).
+- The 8 fs model is trained again on pairs made by the same code as the others, not taken from the existing model, which was trained on the authors' own pairs.
+
+Cost: the pairs, 3.15 million steps of exact dynamics, about 2 to 3 hours on five cards; the training, six cards for about 13.5 hours.
+
+## Predictions (written 11 Dec, before any result)
+
+1. The 12 fs model's error in C-H bond lengths after 10 steps is larger for the C-H bonds whose own cycle time is within 0.2 fs of 12 fs than for those 0.5 fs or more away, by more than the difference between the same two groups of bonds in the 9 and 15 fs models. Confidence 25 in 100. (Reason for the low number: in water, R14 found no dependence of the one-step error on the place in the swing, which this failure needs.)
+2. The same for N-H bonds and the 11 fs model. Confidence 20 in 100 (fewer bonds, so harder to see).
+3. Error after one step grows smoothly with the step length from 1 to 15 fs, with no jump at 11 or 12 fs. Confidence 80 in 100.
+4. Over a rollout of 200 fs, the 12 fs model is not worse in C-H bond length than the 15 fs model. Confidence 70 in 100.
+
+## Checks
+
+- Before anything is computed: every pair of the 8 fs file is checked to be a forward frame followed by its time-reversed copy.
+- The computed state at 8 fs is compared with the authors' own 8 fs target for every starting state; nothing is written if the typical difference in a split is above 0.001 Å. (R14 measured 0.000003 Å for 126 states.)
+- `checks/test_r15_pairs.py`: on a made-up file and potential, every written set holds the exact state at its step, the reversed copies are right, the 8 fs set equals the file it was made from, and all six sets hold the same starting states in the same order.
+- Before training starts: the six configs equal what the script builds and differ only in step, name and data; every data set has its manifest with the expected numbers of frames and the same 8 fs check.
+
+## Assumptions
+
+- The cycle times of R14 were measured on the 21 seen and 21 unseen molecules of R04, not on all 210. The training molecules are assumed to have the same C-H and N-H cycle times.
+- Our exact dynamics is the authors' (checked at 8 fs for every state, see above).
+- One training run per step length, one seed. A difference between two models smaller than the seed-to-seed difference of the existing 10 percent runs cannot be read; the prediction is therefore about a pattern across bonds inside one model, compared between models.
+
+## Code
+
+`data/make_r15_pairs.py` (the pair-making script of R12, `data/make_organic_strides.py`, with other times), `checks/test_r15_pairs.py`, `scripts/make_r15_configs.py`, `configs/flashmd_organic{1,8,9,11,12,15}_r15.yaml`, `scripts/run_r15.sh`.
+
+## Review
+
+## Result
+
+## Assumptions check
+
+## Next

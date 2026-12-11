@@ -125,5 +125,6 @@ On 30 Nov 2026 Lauren set aside every experiment result above. The code, the dat
 | R12 | Our own models at other step lengths (water 8, 32, 64 fs; organic 4, 16, 32, 64 fs), same recipe | agreed on 3 Dec, code not yet written |
 | R13 | The symplectic FlashMD (a model of our own, and the authors' published ones) and the authors' newer published family, through the same tests | proposed 7 Dec, nothing written or run |
 | R14 | Fast vibrations: the error of one step against where a bond or angle is in its cycle, and single bonds and angles through a rollout against the truth and a perfect spring (water 1, 4, 16 fs; published organic 1, 4 fs) | approved 8 Dec, code under review |
+| R15 | Does the error add up when the step is as long as one swing of a bond? Six organic models that differ in the step only (1, 8, 9, 11, 12, 15 fs; 12 fs matches C-H, 11 fs N-H) | approved 11 Dec, pairs and training code under review |
 
 Note (16 Nov 2026): in E01, E04, E05, E06, E11 and E12 the pretrained arm was pretrained on all training frames and the baseline saw 10% of them, so those comparisons are confounded with extra data. See notes/decisions.md and experiments/INSTRUCTIONS_E13_E15.md.

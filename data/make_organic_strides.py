@@ -494,7 +494,8 @@ def main():
             print(f"timing: at 8 fs against the authors' target: typical {np.median(dq):.2e} A, largest {dq.max():.2e} A "
                   f"(the atoms moved {np.median(moved):.3f} A); momenta typical {np.median(dp):.2e} of their size", flush=True)
             total = sum(count_frames(os.path.join(args.in_dir, f"{s}.xyz")) for s in SPLITS) // 2
-            print(f"timing: all {total} pairs need {total * 256} steps: about {total * 256 / rate / 3600:.1f} hours at this rate", flush=True)
+            per_pair = sum(k for _, k in PIECES)
+            print(f"timing: all {total} pairs need {total * per_pair} steps: about {total * per_pair / rate / 3600:.1f} hours at this rate", flush=True)
             return
         n_pairs = compute(exact, args.in_dir, args.work, masses_z, args.block)
     finally:
