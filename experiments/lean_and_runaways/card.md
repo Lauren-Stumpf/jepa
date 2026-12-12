@@ -1,7 +1,8 @@
 # Lean and runaways: which way does a one-step mistake point, and what happens when a rollout runs away
 
-Status (12 Dec 2026): scripts written and tested on made-up data. Two independent reviews done (the second: nothing
-blocking) and their points applied; a third review of those last changes is under way. Nothing has been run on real data.
+Status (12 Dec 2026): scripts written and tested on made-up data. Three independent reviews done. The third found
+every file fit to run as it is; the code is left exactly as it was reviewed (commit 1f402cc). Nothing has been run
+on real data.
 This card has no R number on purpose: other chats use R14 and R15.
 
 ## Why
@@ -95,14 +96,20 @@ Points 1 to 4 were written before the first review. Changes made after it (still
 |---|---|---|---|
 | A | the three parts on our 8 fs model, from the saved files of R04 and R09 | no graphics card, any machine with numpy | `python eval/lean_and_runaways_organic.py --r04 results/eval/r04/trajectories.npz --r09 results/eval/r09/rollout.npz --out results/eval/lean_and_runaways/organic8.json` |
 | B | part 1 for the six published models, from the files of the single-step check (R11) | no graphics card | `python eval/lean_and_runaways_organic.py --one_step_published results/eval/r11/one_step/model_states.npz results/eval/r11/one_step/exact_states.npz --out results/eval/lean_and_runaways/published_one_step.json` |
-| C | one step of our own 8 fs organic models (full data, three trainings on a tenth of the data) from the same 126 starts, then part 1 for them | 4 or more free graphics cards for a few minutes. NOT approved yet | `MAIN_GPU=<card> WORKER_GPUS=<cards> bash scripts/run_lean_one_step.sh organic` |
+| C | one step of our own 8 fs organic models (full data, three trainings on a tenth of the data) from the same 126 starts, then part 1 for them | 2 or more free graphics cards (one for the models, the others for the PET-MAD workers) for a few minutes. NOT approved yet | `MAIN_GPU=<card> WORKER_GPUS=<cards> bash scripts/run_lean_one_step.sh organic` |
 | E | the same for our water models (16 fs, 4 fs, three 16 fs trainings on a tenth of the data), from stored states of the test runs | 1 free graphics card for a few minutes (most of it reading the stored runs), 24 processor cores for seconds. NOT approved yet | `MAIN_GPU=<card> bash scripts/run_lean_one_step.sh water` |
 
 Steps C and E are started in tmux as the head of `scripts/run_lean_one_step.sh` shows. The script checks that the
 named cards are free, that the training environment is really active, that no other start of the same stage is
 running, runs the built-in tests in the environment it will use, and refuses to replace a result.
-Step C is written for torrnode7: PET-MAD was seen in that node's cache on 12 Dec, and the second half of the
-single-step check (R11) is the first run that uses it there. If that fails, step C goes to torrnode15.
+Step C is written for torrnode7. PET-MAD was seen in that node's cache on 12 Dec (a read-only look by the author; the
+reviewers could not check it, and the script does not). The plan is to run the second half of the single-step check
+(R11) on torrnode7 as well, although the head of its script names torrnode15 (that stage has no check of the node):
+it would be the first run that uses PET-MAD there. If it fails, step C goes to torrnode15.
+
+Before the first run of step C or E, by read-only looks: the cache (above), and the kind of disk `results/eval` is on.
+The programs give a result its final name with a hard link, and the starting script takes a lock with `flock`; both
+are new in this repository. If the disk refuses hard links, the result would be lost at the very end of the run.
 Our own models load in the training environment; only the PET-MAD workers use the FlashMD environment.
 
 Prediction for step C (12 Dec): the trainings on a tenth of the data have a larger mistake and answer a lower speed for
@@ -175,8 +182,29 @@ Applied from it:
   more than 500 K above their own lowest energy are named; a missing energy inside a followed rollout stops the script.
 - Wording: when a lean of 1 is automatic (four conditions, above); what the easy and hard halves can and cannot
   show; which lined-up measures to read by window means.
-- Tests added for 10 of the 11 planted faults that had survived (the eleventh changes nothing on these files).
+- Tests added for the planted faults that had survived. The third review planted the eleven again: eight are now
+  caught, one changes nothing, two still pass (see below).
 
 Left as they are (no effect on a number): the exact states of the published models are checked against their starts
 only by position at the shortest step; a model state more than half a box from its start is logged, not counted in
 the exit code; the "of 100 pairs" numbers have no uncertainty.
+
+**Third review, 12 Dec (a third independent agent, only the changes after the second review, commit 1f402cc).
+Verdict: every file fit to run as it is; nothing blocking.** It ran the real long-rollout code with made-up models to
+see that the two new assertions cannot trip on a real file (every way a rollout stops, two interrupted runs), checked
+the new counts and every runaway's times against plain loops, had 8 programs write the same file name at once 40 times
+(always one writer, never a replaced or left-over file), compared the reordered water program with the previous one on
+the same made-up runs (25 identical arrays), ran 59 dry-run cases of the starting script and planted 50 faults.
+The code is left exactly as reviewed. Small points, recorded and not changed:
+
+- The two things to look at before the first run (PET-MAD in the cache; hard links and locks on the disk) are above.
+- The two result files of a run are readable by their owner only (mode 0600). The next step runs as the same user.
+- Two planted faults of the second review still pass the built-in tests: the largest velocity mistake of one atom
+  taken over all starts of the file, and the energy change of the first step read from the second step (part 3 b).
+  The reviewer checked both numbers of the real code against plain loops. Some other new lines have no test that would
+  catch a fault (the two new assertions, the list of non-runaways that end far above their lowest energy when it is
+  not empty, the folder of the temporary file).
+- If a start is killed after its states file is written, a new start is refused and the measures are run by hand
+  (the command of step D below the table in the head of the starting script).
+- Wording in headers: exit code 2 also covers "no potential energy"; the climb starts at the state after a single
+  low state, not at it.
