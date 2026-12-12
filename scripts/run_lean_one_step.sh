@@ -6,7 +6,9 @@
 # The graphics cards are named every time, and a card that is not free (500 MiB or more in use) stops the stage
 # before anything is started: other people use the nodes.
 #
-#   organic (torrnode7: our models, PET-MAD and free cards are there; a few minutes, most of it programs starting):
+#   organic (torrnode7: our models are on the shared disk, and PET-MAD was seen in that node's cache on 12 Dec 2026
+#   (models--lab-cosmo--pet-mad under $HF_HOME/hub); on a node without it the workers would try to download it.
+#   A few minutes, most of it programs starting):
 #     tmux new-session -d -s lean_o "MAIN_GPU=2 WORKER_GPUS=3,4,5 bash scripts/run_lean_one_step.sh organic >> results/eval/run_lean_one_step.log 2>&1"
 #   water (one free card for the models; the exact water dynamics runs on processor cores, WORKERS of them, default 24):
 #     tmux new-session -d -s lean_w "MAIN_GPU=2 bash scripts/run_lean_one_step.sh water >> results/eval/run_lean_one_step.log 2>&1"
@@ -42,12 +44,31 @@ model_arg() {
 
 selftests() {                                             # in the environment that is active, without a graphics card
   local f rc
+  echo "== $(date '+%F %T') $STAGE on $(hostname -s), code version $CODE" >> results/eval/run_lean_one_step_selftest.log
   for f in "$@"; do
     CUDA_VISIBLE_DEVICES="" python "eval/$f.py" --selftest >> results/eval/run_lean_one_step_selftest.log 2>&1
     rc=$?
     echo "$(date '+%F %T') built-in tests of $f: exit code $rc"
     [ $rc -eq 0 ] || { echo "the built-in tests failed (see results/eval/run_lean_one_step_selftest.log); nothing further is run"; return 1; }
   done
+}
+
+# after "source env_train.sh": stop unless the training environment is really active (the built-in tests alone
+# would also pass with another python that has numpy)
+training_env() {
+  python -c "import metatrain, torch" >/dev/null 2>&1 || { echo "the training environment is not active after 'source env_train.sh' (python cannot import metatrain and torch); nothing is started"; return 1; }
+  [ -f scripts/cards.sh ] || { echo "env_train.sh changed the working directory; nothing is started"; return 1; }
+}
+
+# one start of a stage at a time: a second start while the first runs stops here (the lock is released when this script ends)
+one_at_a_time() {
+  mkdir -p "$OUT" || { echo "cannot create $OUT; nothing is started"; return 1; }
+  if command -v flock >/dev/null; then
+    exec 9>"$OUT/.lock_$STAGE" || { echo "cannot write in $OUT; nothing is started"; return 1; }
+    flock -n 9 || { echo "another start of the $STAGE stage is running (lock $OUT/.lock_$STAGE); nothing is started"; return 1; }
+  else
+    echo "note: flock is not installed, so two starts at the same moment are not prevented"
+  fi
 }
 
 measures() {                                              # $1 the file of states, $2 the result; $3 the exit code of the stage so far
@@ -75,8 +96,9 @@ if [ "$STAGE" = "organic" ]; then
     A="$(model_arg "$1" "$2")" || exit 1
     MODELS+=("$A")
   done
+  one_at_a_time || exit 1
   source env_train.sh >/dev/null 2>&1
-  mkdir -p "$OUT"
+  training_env || exit 1
   selftests lean_and_runaways_organic one_step_own_organic || exit 1
   CUDA_VISIBLE_DEVICES="$MAIN_GPU" python eval/one_step_own_organic.py --out "$OUT/one_step_own.npz" --reference full --models "${MODELS[@]}" \
       --worker_python "$FLASH_PY" --worker_gpus "$WORKER_GPUS" --workers_per_gpu 3
@@ -101,9 +123,10 @@ elif [ "$STAGE" = "water" ]; then
     A="$(model_arg "$1" "$2")" || exit 1
     MODELS+=("$A")
   done
+  one_at_a_time || exit 1
   source env_train.sh >/dev/null 2>&1
+  training_env || exit 1
   command -v i-pi-driver >/dev/null || { echo "i-pi-driver is not on PATH after env_train.sh; nothing is started"; exit 1; }
-  mkdir -p "$OUT"
   selftests lean_and_runaways_organic one_step_own_organic one_step_own_water || exit 1
   CUDA_VISIBLE_DEVICES="$MAIN_GPU" python eval/one_step_own_water.py --out "$OUT/one_step_own_water.npz" --reference full16 --models "${MODELS[@]}" \
       --runs_root "${RUNS_ROOT:-/storage3/lauren/data/water}" --workers "${WORKERS:-24}"

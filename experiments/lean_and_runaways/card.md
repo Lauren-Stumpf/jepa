@@ -1,7 +1,7 @@
 # Lean and runaways: which way does a one-step mistake point, and what happens when a rollout runs away
 
-Status (12 Dec 2026): scripts written and tested on made-up data. First independent review done and its points
-applied; second review under way. Nothing has been run on real data.
+Status (12 Dec 2026): scripts written and tested on made-up data. Two independent reviews done (the second: nothing
+blocking) and their points applied; a third review of those last changes is under way. Nothing has been run on real data.
 This card has no R number on purpose: other chats use R14 and R15.
 
 ## Why
@@ -33,21 +33,31 @@ One number separates the two, the **lean** (defined in `eval/lean_and_runaways_o
 Two exact relations: kinetic energy after the model's step minus after the exact step = mistake energy x (1 - 2 lean),
 and speed answered for a true 100 = 100 x (1 - lean x mistake energy / true kinetic energy).
 
-**The table reads from left to right only** (first review, 12 Dec). A lean of 1 does not show that the model averages:
+**The table reads from left to right only** (both reviews, 12 Dec). A lean of 1 does not show that the model averages:
 
-- Any model fitted by least squares has a lean of exactly 1 on the data it was fitted to, whatever it learned. Our
-  models are trained on the squared mistake of momentum / sqrt(mass), the weighting the lean uses. So a lean near 1 on
-  seen molecules is close to automatic. In plain words: this kind of training by itself makes the answer lose kinetic
+- A model fitted by least squares has a lean of exactly 1, whatever it learned, when four things hold: (1) its answer
+  can be rescaled freely, which is so for a model that predicts the momentum itself (for a model that predicts the
+  *change* of momentum, such as our 1 fs water model, the same holds for the change and not for the momentum);
+  (2) training reached the lowest squared mistake (stopping early or weight decay move the lean a little, to about
+  1.04 to 1.11 in the reviewer's toy cases; which epoch our `model.pt` files are is not checked yet); (3) all fitted
+  atoms are counted together, not one kind or one half; (4) the data are the fitted data. Our models are trained on
+  the squared mistake of momentum / sqrt(mass), the weighting the lean uses. So on seen molecules a lean near 1 is
+  what the training alone leads one to expect; R04's "seen" starts are new states of seen molecules, so it is an
+  expectation, not a certainty. In plain words: this kind of training by itself pushes the answer to lose kinetic
   energy equal to the energy of its mistake, on data like the training data.
 - A fixed share plus an unrelated mistake can give any lean between 0 and far above 1.
 
-What can still tell us something: the lean on **unseen** molecules and from the model's own states (not automatic),
-the **size** of the mistake energy (it sets how much is lost per step), and the easy and hard halves below.
+What can still tell us something: a clear departure from 1 on seen molecules, the lean on **unseen** molecules, the
+**size** of the mistake energy (it sets how much is lost per step), and the easy and hard halves below. The lean from
+the model's own states along a rollout would be the most telling, and is not measured here (see the end).
 
 Lauren's point (12 Dec): atoms the model finds hard should be shrunk more. The script splits the atoms of each kind
 inside every molecule into an easy and a hard half (ranked on the other starts of the same molecule, never on the
 start that is measured). "Middle of the doubt" says: lean 1 in both halves, so the hard half loses more energy.
-"Fixed share" says: the same speed answered in both halves.
+"Fixed share" says: the same speed answered in both halves. Limits of this split (second review): both halves hold the
+same molecules, so it compares atoms inside molecules, not hard with easy molecules; and a ranking made from two other
+starts is rough (in the reviewer's test, atoms that truly differed by up to four times read as 1.3 times). "The two
+halves read the same" means little unless their mistake energies clearly differ.
 
 ## Predictions, written on 12 Dec before any of these numbers was seen
 
@@ -56,20 +66,28 @@ Points 1 to 4 were written before the first review. Changes made after it (still
 1. Our 8 fs model, one step from a true state: for a true speed of 100 the hydrogens' answer is below 100. Lean above
    1/2. If averaging is the whole story: lean 1 in both halves (within two spreads), the hard half losing more.
    A lean below 1/2 would mean the shrink idea is wrong for a step from a true state.
-   *After review:* on seen molecules a lean near 1 is expected from the training alone and confirms nothing. The
-   test is the unseen molecules. There the lean may come out below 1 (a fit applied to new data).
+   *After review:* on seen molecules a lean near 1 is expected from the training alone, so it is weak support at
+   best; a clear departure from 1 there would be the surprise. The stronger test is the unseen molecules. There the
+   lean may come out below 1 (a fit applied to new data).
 2. The energy the first step adds (from a true state) equals the energy a later step adds in the rollouts that do not
    run away. If later steps lose more, part of the cooling comes from the model reading its own output.
+   *After the second review:* "the rollouts that do not run away" are chosen by how they ended, which can shift this
+   comparison by itself. The number for all rollouts in the first 192 fs (before most climbs) is given next to it.
 3. Published models against step length: lean below 1/2 at 1 fs (that model gains energy at every step), above 1/2
    from 8 fs on. At 64 fs the kinetic part is negative and the potential part positive (energy in stretched bonds).
+   *After the second review:* the lean is about kinetic energy only; "gains energy at every step" was about the
+   total. For the 1 fs model the prediction is therefore: its total energy change of one step is positive; whether
+   that sits in the kinetic part (lean below 1/2) or in the potential part is what the numbers will show.
 4. Runaways (my guess): before the climb the model answers less than 100 for a true 100, like the other rollouts. From
    the start of the climb it answers more than 100, so every step multiplies the energy and the times from 50 to 100,
    100 to 200 and 200 to 400 K are about equal. The other possibility: a bond leaves the range of the true trajectory
    first. Also a guess: runaway molecules have a larger mistake energy of the first step than the others (more than
    70 of 100 pairs, among the unseen molecules).
    *After review:* "before the climb" means "before the energy is 50 K above the rollout's lowest energy". An energy
-   that doubles at a fixed rate has no sharp start, so the answer may already be above 100 some steps earlier. The
-   lined-up curves show this; the prediction is about their shape, not about one step.
+   that doubles at a fixed rate has no sharp start, so the answer may already be above 100 some steps earlier.
+   *After the second review:* the speed answered exists at only 2 of every 16 steps after the first 256 fs, so each
+   point of its lined-up curve is a different few runaways. For that measure the prediction is about the three window
+   means (long before, just before, just after), not about the curve. The energy curves have every step.
 
 ## What is run
 
@@ -78,10 +96,13 @@ Points 1 to 4 were written before the first review. Changes made after it (still
 | A | the three parts on our 8 fs model, from the saved files of R04 and R09 | no graphics card, any machine with numpy | `python eval/lean_and_runaways_organic.py --r04 results/eval/r04/trajectories.npz --r09 results/eval/r09/rollout.npz --out results/eval/lean_and_runaways/organic8.json` |
 | B | part 1 for the six published models, from the files of the single-step check (R11) | no graphics card | `python eval/lean_and_runaways_organic.py --one_step_published results/eval/r11/one_step/model_states.npz results/eval/r11/one_step/exact_states.npz --out results/eval/lean_and_runaways/published_one_step.json` |
 | C | one step of our own 8 fs organic models (full data, three trainings on a tenth of the data) from the same 126 starts, then part 1 for them | 4 or more free graphics cards for a few minutes. NOT approved yet | `MAIN_GPU=<card> WORKER_GPUS=<cards> bash scripts/run_lean_one_step.sh organic` |
-| E | the same for our water models (16 fs, 4 fs, three 16 fs trainings on a tenth of the data), from stored states of the test runs | 1 free graphics card for about a minute, 24 processor cores for some minutes. NOT approved yet | `MAIN_GPU=<card> bash scripts/run_lean_one_step.sh water` |
+| E | the same for our water models (16 fs, 4 fs, three 16 fs trainings on a tenth of the data), from stored states of the test runs | 1 free graphics card for a few minutes (most of it reading the stored runs), 24 processor cores for seconds. NOT approved yet | `MAIN_GPU=<card> bash scripts/run_lean_one_step.sh water` |
 
 Steps C and E are started in tmux as the head of `scripts/run_lean_one_step.sh` shows. The script checks that the
-named cards are free, runs the built-in tests in the environment it will use, and refuses to replace a result.
+named cards are free, that the training environment is really active, that no other start of the same stage is
+running, runs the built-in tests in the environment it will use, and refuses to replace a result.
+Step C is written for torrnode7: PET-MAD was seen in that node's cache on 12 Dec, and the second half of the
+single-step check (R11) is the first run that uses it there. If that fails, step C goes to torrnode15.
 Our own models load in the training environment; only the PET-MAD workers use the FlashMD environment.
 
 Prediction for step C (12 Dec): the trainings on a tenth of the data have a larger mistake and answer a lower speed for
@@ -131,3 +152,31 @@ were rewritten so that the single-line faults the review planted (swapped kinds 
 for a step length, wrong box, and others) now fail.
 Not changed: the "of 100 pairs" numbers have no uncertainty (with 12 runaway molecules, 30 to 70 is what chance gives;
 said in the script). The water script and the starting script were written after this review and are in the second.
+
+**Second review, 12 Dec (another independent agent, commit c0bc30b: all of the above plus the water script and the
+starting script). Verdict: nothing blocking; no fault found in any reported measure.** It checked the four fixes with
+its own made-up cases against plain loops (291 lined-up values, the cooled-then-doubling rollout gives 64, 80, 80 fs),
+ran the water script unchanged inside a stand-in folder with made-up runs and an exactly solvable force field (the
+written file and the measures agreed with its hand calculation), ran 67 dry-run cases of the starting script (no path
+starts a program on a card without the card check), and planted 66 single-line faults.
+Applied from it:
+
+- Water check 3 could have failed with nothing wrong (an absolute limit of 1e-5 A on coordinates up to 100 A in
+  single precision). It now uses the relative form of the rollout script's own comparison.
+- The water script imported torch before making its worker processes, against its own rule. Fixed, with an assertion.
+  The models are now loaded before the stored runs are read, so the card is used right after it was checked.
+- The starting script now stops if the training environment is not active after sourcing it, if the output folder
+  cannot be made, or if another start of the same stage is running.
+- Writing: a file is given its final name by a hard link, so two programs writing at once cannot mix their files;
+  a check value that is not a number no longer stops the .json. Exit code 2 also when a model state has no energy.
+  A label that begins with "exact" or "start" is refused (it would have replaced the exact state in the file).
+- The reading of the water starts is now a function with a test (run names and start times were reached by no test).
+- Start of the climb: every runaway's own times are written, not only medians; rollouts that are no runaways but end
+  more than 500 K above their own lowest energy are named; a missing energy inside a followed rollout stops the script.
+- Wording: when a lean of 1 is automatic (four conditions, above); what the easy and hard halves can and cannot
+  show; which lined-up measures to read by window means.
+- Tests added for 8 of the 11 planted faults that had survived.
+
+Left as they are (no effect on a number): the exact states of the published models are checked against their starts
+only by position at the shortest step; a model state more than half a box from its start is logged, not counted in
+the exit code; the "of 100 pairs" numbers have no uncertainty.

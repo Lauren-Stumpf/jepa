@@ -21,8 +21,8 @@ Checks, printed with PASS or FAIL (the file is written either way):
   2. the exact step keeps the total energy: for every start, the total energy of the saved exact state differs from
      that of the start by less than 1 K per atom (energy / 1.5 kB).
 Exit code: 0 = written, both checks passed, every model state a number; 3 = written, a check failed or was not
-made; 2 = written, checks passed, but a model state is not a number (the log names the starts); anything else = an
-error or a refusal, nothing written (the message says why). Nothing is overwritten.
+made; 2 = written, checks passed, but a model state is not a number or has no potential energy (the log names the
+starts); anything else = an error or a refusal, nothing written (the message says why). Nothing is overwritten.
 
 Our own models load in the training environment (source env_train.sh); the workers run in the FlashMD environment
 (--worker_python). scripts/run_lean_one_step.sh sets both up and checks that the graphics cards are free.
@@ -156,8 +156,8 @@ def parse_models(items):
         parts = item.split("=")
         if len(parts) != 3 or not all(parts):
             raise ValueError(f"'{item}': write a model as label=model file=config")
-        if not LABEL.match(parts[0]) or parts[0] in ("exact", "start"):
-            raise ValueError(f"'{parts[0]}': a label is made of letters, digits and _ and is not 'exact' or 'start'")
+        if not LABEL.match(parts[0]) or parts[0].startswith(("exact", "start")):
+            raise ValueError(f"'{parts[0]}': a label is made of letters, digits and _ and does not begin with 'exact' or 'start' (names the file uses itself)")
         if parts[0] in [o[0] for o in out]:
             raise ValueError(f"the label '{parts[0]}' is given twice")
         out.append(tuple(parts))
@@ -167,30 +167,57 @@ def parse_models(items):
 
 
 def exit_code(out, checks):
-    """0: every check passed and every model state is a number; 3: a check failed or was not made; 2: checks passed,
-    a model state is not a number. checks: nested dicts whose leaves hold "passed"."""
+    """0: every check passed, every model state is a number and has a potential energy; 3: a check failed or was not
+    made; 2: checks passed, a model state is not a number or has no potential energy. checks: nested dicts whose
+    leaves hold "passed"."""
     def walk(c):
         return [bool(c["passed"])] if "passed" in c else [x for v in c.values() for x in walk(v)]
     groups = [walk(c) for c in checks.values()]
     if not groups or not all(g and all(g) for g in groups):
         return 3
     present = out["numbers"] > 0
-    if any(not np.isfinite(out[f"{x}_{lab}"][present]).all() for lab in out["labels"].tolist() for x in ("q", "p")):
-        return 2
+    for lab in out["labels"].tolist():
+        if not all(np.isfinite(out[f"{x}_{lab}"][present]).all() for x in ("q", "p")) or not np.isfinite(out[f"potential_eV_{lab}"]).all():
+            return 2
     return 0
 
 
+def _plain(o):
+    """For strict JSON: numbers that do not exist become None, numpy values become plain ones."""
+    if isinstance(o, dict):
+        return {str(k): _plain(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_plain(v) for v in o]
+    if isinstance(o, (bool, np.bool_)):
+        return bool(o)
+    if isinstance(o, (float, np.floating)):
+        return float(o) if np.isfinite(o) else None
+    if isinstance(o, np.integer):
+        return int(o)
+    return o
+
+
 def write(out, checks, info, path):
-    """The arrays under a temporary name, then renamed; the same for the .json next to it. Refuses to replace a file."""
+    """The arrays and, next to them, <path>.json. Each is written under a temporary name of its own and then given
+    its final name by a hard link, which fails if that name exists: a file is never replaced, also when two programs
+    write at the same moment."""
     for final in (path, path + ".json"):
         if os.path.exists(final):
             raise FileExistsError(f"{final} exists; nothing is overwritten")
-    with open(path + ".tmp", "wb") as f:
-        np.savez(f, **out)
-    os.replace(path + ".tmp", path)
-    with open(path + ".json.tmp", "w") as f:
-        json.dump({"models": info, "checks": checks}, f, indent=1, allow_nan=False)
-    os.replace(path + ".json.tmp", path + ".json")
+    folder = os.path.dirname(os.path.abspath(path))
+    made = []
+    for final, mode, dump in ((path, "wb", lambda f: np.savez(f, **out)),
+                              (path + ".json", "w", lambda f: json.dump(_plain({"models": info, "checks": checks}), f, indent=1, allow_nan=False))):
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(final) + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, mode) as f:
+                dump(f)
+            os.link(tmp, final)                                                         # FileExistsError if someone else wrote it meanwhile
+            made.append(final)
+        except FileExistsError:
+            raise FileExistsError(f"{final} appeared while this program ran; nothing is overwritten" + (f" ({made[0]} was written by this program)" if made else ""))
+        finally:
+            os.unlink(tmp)
 
 
 def selftest():
@@ -311,12 +338,13 @@ def selftest():
           and np.isnan(kinetic(np.array([[[np.nan, 2, 2]]]), np.array([[1]]))[0]))
     good = parse_models(["full=a/model.pt=c.yaml", "tenth_s0=b.pt=d.yaml"]) == [("full", "a/model.pt", "c.yaml"), ("tenth_s0", "b.pt", "d.yaml")]
     refused = 0
-    for items in (["full=a.pt"], ["full=a.pt=c.yaml", "full=b.pt=c.yaml"], ["a-b=a.pt=c.yaml"], ["exact=a.pt=c.yaml"], [], ["x==c.yaml"]):
+    for items in (["full=a.pt"], ["full=a.pt=c.yaml", "full=b.pt=c.yaml"], ["a-b=a.pt=c.yaml"], ["exact=a.pt=c.yaml"], [], ["x==c.yaml"],
+                  ["exact_16=a.pt=c.yaml"], ["start=a.pt=c.yaml"]):
         try:
             parse_models(items)
         except ValueError:
             refused += 1
-    check("the list of models is read; a bad, repeated or reserved label, a missing part and an empty list are refused", good and refused == 6)
+    check("the list of models is read; a bad, repeated or reserved label, a missing part and an empty list are refused", good and refused == 8)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "one.npz")
         write(out, checks, {"full": {"model": "m", "sha256": "x"}}, path)
@@ -334,7 +362,19 @@ def selftest():
             write(out_ok, c_ok, {}, path)
             check("a file that exists is not replaced", False)
         except FileExistsError:
-            check("a file that exists is not replaced", open(path, "rb").read() == before and not os.path.exists(path + ".tmp"))
+            check("a file that exists is not replaced, and no temporary file is left", open(path, "rb").read() == before and sorted(os.listdir(tmp)) == ["one.npz", "one.npz.json"])
+        os.unlink(path)                                                                 # the .json of another program is still there
+        try:
+            write(out_ok, c_ok, {}, path)
+            check("a .json that exists stops the writing before anything is written", False)
+        except FileExistsError:
+            check("a .json that exists stops the writing before anything is written", sorted(os.listdir(tmp)) == ["one.npz.json"])
+        path2 = os.path.join(tmp, "two.npz")
+        write(out_ok, {"c": {"passed": True, "value": float("inf"), "n": np.int64(3)}}, {}, path2)
+        check("a check value that is not a number does not stop the .json (it becomes null)", json.load(open(path2 + ".json"))["checks"]["c"] == {"passed": True, "value": None, "n": 3})
+        no_energy = dict(out_ok)
+        no_energy["potential_eV_other"] = np.where(np.arange(S) == 2, np.nan, out_ok["potential_eV_other"])
+        check("exit code 2 when a model state has no potential energy", exit_code(no_energy, c_ok) == 2)
     print("ALL PASS" if ok else "A TEST FAILED")
     return ok
 

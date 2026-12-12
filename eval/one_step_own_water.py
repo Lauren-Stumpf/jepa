@@ -25,11 +25,13 @@ Checks, printed with PASS or FAIL (the file is written either way):
      difference within 2 rounding steps of the stored file, momentum difference within 1e-2 of the momentum spread);
   2. the exact step keeps the total energy: change below 1 K per atom (energy / 1.5 kB) for every start and step length;
   3. for the model named with --reference (a 16 fs model): the step computed here equals the batched step of the
-     water rollouts (eval/rollout_water.batched_step): largest distance below 1e-5 A, largest momentum difference
-     below 1e-5 of the momentum spread.
+     water rollouts (eval/rollout_water.batched_step), with the limits of that script's own comparison
+     (check_onestep): largest coordinate difference below 1e-5 of the coordinate (or 1e-5 A below 1 A: the models
+     compute in single precision and the positions are not wrapped into the box), largest momentum difference below
+     1e-5 of the momentum spread.
 Exit code: 0 = written, every check passed, every model state a number; 3 = written, a check failed or was not
-made; 2 = written, checks passed, but a model state is not a number; anything else = an error or a refusal, nothing
-written. Nothing is overwritten.
+made; 2 = written, checks passed, but a model state is not a number or has no potential energy; anything else = an
+error or a refusal, nothing written. Nothing is overwritten.
 
   MAIN_GPU=2 bash scripts/run_lean_one_step.sh water                            (the usual way), or by hand:
   source env_train.sh
@@ -135,15 +137,53 @@ def build(numbers, cell, masses, run_of, frame_of, X0q, X0p, stored, models, exa
     else:
         label, Fb = reference
         bq, bp = Fb(X0q, X0p)
-        dq = np.linalg.norm(out[f"q_{label}"] - bq, axis=-1)
-        dp = np.linalg.norm(out[f"p_{label}"] - bp, axis=-1) / rms(X0p)
+        dq = np.abs(out[f"q_{label}"] - bq) / np.maximum(np.abs(bq), 1.0)              # relative to the coordinate, as rollout_water.check_onestep
+        dp = np.abs(out[f"p_{label}"] - bp) / rms(X0p)
         good = bool(np.isfinite(dq).all() and np.isfinite(dp).all() and dq.max() < LIMIT_STEP_Q and dp.max() < LIMIT_STEP_P)
-        checks["3_step_equals_the_batched_step_of_the_rollouts"] = {"model": label, "largest_distance_A": float(np.nanmax(dq)) if np.isfinite(dq).any() else None,
+        checks["3_step_equals_the_batched_step_of_the_rollouts"] = {"model": label, "largest_coordinate_difference_relative": float(np.nanmax(dq)) if np.isfinite(dq).any() else None,
                                                                     "largest_momentum_difference_of_the_momentum_spread": float(np.nanmax(dp)) if np.isfinite(dp).any() else None,
                                                                     "passed": good}
-        log(f"check 3: {label} against the batched step of the rollouts: largest distance {checks['3_step_equals_the_batched_step_of_the_rollouts']['largest_distance_A']} A  "
+        log(f"check 3: {label} against the batched step of the rollouts: largest coordinate difference {checks['3_step_equals_the_batched_step_of_the_rollouts']['largest_coordinate_difference_relative']} "
+            f"of the coordinate, largest momentum difference {checks['3_step_equals_the_batched_step_of_the_rollouts']['largest_momentum_difference_of_the_momentum_spread']} of the spread  "
             f"{'PASS' if good else 'FAIL'}", flush=True)
     return out, checks
+
+
+def start_indices(starts_fs):
+    """"0,500,1000" (fs within a run) -> indices of the stored frames (one every 0.25 fs). Refuses a negative or
+    repeated time and a time between two stored frames."""
+    out = []
+    for t in (float(x) for x in starts_fs.split(",")):
+        if t < 0:
+            raise ValueError(f"a start time of {t:g} fs is before the run")
+        i = 0 if t == 0 else raw_steps(t)
+        if i in out:
+            raise ValueError(f"the start time {t:g} fs is given twice")
+        out.append(i)
+    return out
+
+
+def read_starts(run_names, runs_root, start_idx, need, read_run):
+    """The stored frames of every run at the indices start_idx, and the frames `need` raw steps later (need: list of
+    numbers of raw steps). read_run(folder) -> {"q", "p" [T, N, 3], "numbers" [N], "cell" (box lengths)}. Returns
+    numbers, cell, X0q, X0p [S, N, 3], run_of [S] (the run's name), frame_of [S], stored {raw steps: (q, p)}, with
+    S = runs x start times, in the order of run_names and, inside a run, of start_idx."""
+    X0q, X0p, run_of, frame_of, stored = [], [], [], [], {n: ([], []) for n in need}
+    numbers = cell = None
+    for name in run_names:
+        r = read_run(os.path.join(runs_root, name))
+        if numbers is None:
+            numbers, cell = np.asarray(r["numbers"]), np.asarray(r["cell"], float)
+            assert len(numbers) % 3 == 0 and (numbers[0::3] == 8).all() and (numbers[1::3] == 1).all() and (numbers[2::3] == 1).all(), \
+                "atoms are not in O H H order per molecule"
+        assert np.array_equal(r["numbers"], numbers) and np.allclose(r["cell"], cell), f"{name}: other atoms or another box than the first run"
+        for i in start_idx:
+            assert i + max(need) < len(r["q"]), f"start {i} leaves no stored frame {max(need) * RAW_FS:g} fs later in {name}"
+            X0q.append(r["q"][i].copy()); X0p.append(r["p"][i].copy()); run_of.append(name); frame_of.append(i)
+            for n in need:
+                stored[n][0].append(r["q"][i + n].copy()); stored[n][1].append(r["p"][i + n].copy())
+        del r
+    return numbers, cell, np.stack(X0q), np.stack(X0p), np.array(run_of), np.array(frame_of), {n: (np.stack(a), np.stack(b)) for n, (a, b) in stored.items()}
 
 
 def make_F(model_path, config, device):
@@ -234,7 +274,38 @@ def selftest():
     check("check 2 fails for exact dynamics that loses energy; check 3 without a reference counts as not passed",
           not c["2_exact_step_keeps_the_total_energy"]["16 fs"]["passed"] and not c["3_step_equals_the_batched_step_of_the_rollouts"]["passed"])
     _, c = build(numbers, cell, masses, np.array(["r0"] * S), np.arange(S), X0q, X0p, stored, models[:3], ex, ("tenth16", batched), log=lambda *a, **k: None)
-    check("check 3 fails when the two step functions differ", not c["3_step_equals_the_batched_step_of_the_rollouts"]["passed"])
+    check("check 3 fails when the two step functions differ in the momenta", not c["3_step_equals_the_batched_step_of_the_rollouts"]["passed"]
+          and c["3_step_equals_the_batched_step_of_the_rollouts"]["largest_coordinate_difference_relative"] < 1e-9)
+    shifted = lambda Q, P: (batched(Q, P)[0] + 2e-4, batched(Q, P)[1])  # noqa: E731
+    _, c = build(numbers, cell, masses, np.array(["r0"] * S), np.arange(S), X0q, X0p, stored, models[:3], ex, ("full16", shifted), log=lambda *a, **k: None)
+    check("check 3 fails when they differ in the positions only", not c["3_step_equals_the_batched_step_of_the_rollouts"]["passed"]
+          and c["3_step_equals_the_batched_step_of_the_rollouts"]["largest_momentum_difference_of_the_momentum_spread"] < 1e-9)
+    far = lambda Q, P: (batched(Q, P)[0] * (1 + 5e-6), batched(Q, P)[1])  # noqa: E731
+    _, c = build(numbers, cell, masses, np.array(["r0"] * S), np.arange(S), X0q, X0p, stored, models[:3], ex, ("full16", far), log=lambda *a, **k: None)
+    check("check 3 is relative to the coordinate: a difference of 5e-6 of a coordinate of 10 A passes", c["3_step_equals_the_batched_step_of_the_rollouts"]["passed"])
+    bad_p = {64: (stored[64][0], stored[64][1] * 1.05), 16: stored[16]}
+    _, c = build(numbers, cell, masses, np.array(["r0"] * S), np.arange(S), X0q, X0p, bad_p, models[:3], ex, ("full16", batched), log=lambda *a, **k: None)
+    check("check 1 fails when only the stored momenta are another state's", not c["1_exact_state_equals_the_stored_frame"]["16 fs"]["passed"]
+          and c["1_exact_state_equals_the_stored_frame"]["16 fs"]["largest_position_difference_of_its_limit"] <= 1.0)
+
+    def fake_run(folder):                                                               # a stored run: frame t of run r holds the value 1000 r + t everywhere
+        r_ = int(os.path.basename(folder)[3:])
+        t_ = np.arange(9000.0)[:, None, None]
+        return {"q": 1000 * r_ + t_ + np.zeros((9000, 6, 3)), "p": -(1000 * r_ + t_) + np.zeros((9000, 6, 3)), "numbers": numbers, "cell": cell}
+    idx = start_indices("0,500,1500")
+    nb, cl, Aq, Ap, r_of, f_of, st = read_starts(["run3", "run7"], "/somewhere", idx, [4, 64], fake_run)
+    check("reading the starts: start times in fs become frame indices (500 fs = frame 2000); every start carries its own run's name; the stored frames are 4 and 64 frames later",
+          idx == [0, 2000, 6000] and list(r_of) == ["run3"] * 3 + ["run7"] * 3 and list(f_of) == [0, 2000, 6000] * 2
+          and np.array_equal(Aq[:, 0, 0], [3000, 5000, 9000, 7000, 9000, 13000]) and np.array_equal(Ap[:, 0, 0], -Aq[:, 0, 0])
+          and np.array_equal(st[4][0][:, 0, 0], Aq[:, 0, 0] + 4) and np.array_equal(st[64][1][:, 0, 0], -(Aq[:, 0, 0] + 64)) and Aq.shape == (6, 6, 3))
+    refused = 0
+    for bad_s in ("0,-500", "0,500,500", "0,0.3"):
+        try:
+            start_indices(bad_s)
+        except (ValueError, AssertionError):
+            refused += 1
+    check("a negative, repeated or off-grid start time is refused; a start too close to the end of a run too",
+          refused == 3 and _raises(lambda: read_starts(["run3"], "/x", [8990], [64], fake_run)))
     check("exit code: an empty group of checks does not count as passed", exit_code(fine, {"a": {}, "b": {"passed": True}}) == 3
           and exit_code(fine, {"a": {"x": {"passed": True}}, "b": {"passed": True}}) == 0 and exit_code(fine, {}) == 3)
     check("raw steps: 16 fs = 64, 1 fs = 4; 0.3 fs is refused", raw_steps(16.0) == 64 and raw_steps(1.0) == 4 and _raises(lambda: raw_steps(0.3)))
@@ -301,41 +372,29 @@ def main():
     import shutil
     assert shutil.which("i-pi-driver"), "i-pi-driver is not on PATH (source env_train.sh first)"
     from eval.qtip4pf_ase import read_run
-    from eval.rollout_water import check_order
     run_names = json.load(open(args.manifest))["split"]["runs"][args.split]
-    start_idx = [raw_steps(float(s)) if float(s) > 0 else 0 for s in args.starts_fs.split(",")]
-
+    try:
+        start_idx = start_indices(args.starts_fs)
+    except (ValueError, AssertionError) as e:
+        ap.error(str(e))
     # the model configs are read before anything is loaded, to know which stored frames are needed
     import yaml
     steps = {label: float(yaml.safe_load(open(config))["architecture"]["training"]["timestep"]) for label, _, config in named}
     need = sorted(set(raw_steps(T) for T in steps.values()))
-    X0q, X0p, run_of, frame_of, stored = [], [], [], [], {n: ([], []) for n in need}
-    numbers = cell = None
-    for name in run_names:
-        r = read_run(os.path.join(args.runs_root, name))
-        if numbers is None:
-            numbers, cell = r["numbers"], np.asarray(r["cell"], float)
-            check_order(numbers)
-        assert (r["numbers"] == numbers).all() and np.allclose(r["cell"], cell), f"{name}: other atoms or another box than the first run"
-        for i in start_idx:
-            assert i + max(need) < len(r["q"]), f"start {i} leaves no stored frame {max(need) * RAW_FS:g} fs later in {name}"
-            X0q.append(r["q"][i].copy()); X0p.append(r["p"][i].copy()); run_of.append(name); frame_of.append(i)
-            for n in need:
-                stored[n][0].append(r["q"][i + n].copy()); stored[n][1].append(r["p"][i + n].copy())
-        del r
-    X0q, X0p = np.stack(X0q), np.stack(X0p)
-    stored = {n: (np.stack(a), np.stack(b)) for n, (a, b) in stored.items()}
-    print(f"{len(X0q)} starts from {len(run_names)} {args.split} runs", flush=True)
+    masses_z = {int(k): float(v) for k, v in yaml.safe_load(open(named[0][2]))["architecture"]["training"]["masses"].items()}
+    first = read_run(os.path.join(args.runs_root, run_names[0]))                        # only for the atoms and the box, which the pool needs
+    numbers, cell = np.asarray(first["numbers"]), np.asarray(first["cell"], float)
+    del first
+    masses = np.array([masses_z[int(z)] for z in numbers])
 
     from eval.exact_pool_water import ExactWater
-    masses_z = {int(k): float(v) for k, v in yaml.safe_load(open(named[0][2]))["architecture"]["training"]["masses"].items()}
-    masses = np.array([masses_z[int(z)] for z in numbers])
+    assert "torch" not in sys.modules, "torch was imported before the worker processes were made"
     exact = ExactWater(args.workers, numbers, cell, masses)                             # before torch is imported: the workers never see the graphics card
     try:
         import torch
         device = "cuda" if torch.cuda.is_available() else "cpu"
         models, info, reference = [], {}, None
-        for label, model_path, config in named:
+        for label, model_path, config in named:                                         # the models first: the card is used right after it was checked
             F, T, mz, diff, model = make_F(model_path, config, device)
             assert mz == masses_z, f"{label}: its config has other masses than the first model's"
             assert T == steps[label]
@@ -347,7 +406,10 @@ def main():
                 assert T == 16.0 and not diff, "the reference model for check 3 must be a 16 fs model that predicts the momentum itself"
                 from eval.rollout_error_water import make_F as make_batched
                 reference = (label, make_batched(model, numbers, cell, masses, device))
-        out, checks = build(numbers, cell, masses, np.array(run_of), np.array(frame_of), X0q, X0p, stored, models, exact, reference)
+        numbers2, cell2, X0q, X0p, run_of, frame_of, stored = read_starts(run_names, args.runs_root, start_idx, need, read_run)
+        assert np.array_equal(numbers2, numbers) and np.allclose(cell2, cell)
+        print(f"{len(X0q)} starts from {len(run_names)} {args.split} runs", flush=True)
+        out, checks = build(numbers, cell, masses, run_of, frame_of, X0q, X0p, stored, models, exact, reference)
     finally:
         exact.close()
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

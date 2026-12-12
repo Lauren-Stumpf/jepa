@@ -26,10 +26,15 @@ step of the saved model rollout). For hydrogens, heavier atoms and all atoms, an
                                     In every case: kinetic energy of F - kinetic energy of G = mistake energy x (1 - 2 lean),
                                     and speed answered = 100 x (1 - lean x mistake energy / true kinetic energy).
   What a lean of 1 does NOT show. The values above say what each kind of answer gives; the reverse does not hold.
-    - Any fit that minimises the squared mistake has lean exactly 1 on the data it was fitted to, whatever it has
-      learned: the models are trained on the squared mistake of momentum / sqrt(mass), which is the weighting used
-      here. A lean near 1 on seen molecules therefore says little more than that training reached its optimum. The
-      information is in the unseen molecules, in the size of the mistake energy, and in the two halves below.
+    - A fit that minimises the squared mistake has lean exactly 1, whatever it has learned, when four things hold:
+      its answer can be rescaled freely (a model that predicts the momentum itself, with a linear last layer; for a
+      model that predicts the CHANGE of momentum the same holds for the change, not for the momentum); training has
+      reached the minimum of the plain squared mistake (stopping early or weight decay move it); the sum is over all
+      the fitted atoms (not one kind, one half or some of the starts); and the data are the fitted data. The models
+      are trained on the squared mistake of momentum / sqrt(mass), which is the weighting used here. So on seen
+      molecules a lean near 1 is what the training alone leads one to expect (R04's seen starts are new states of
+      seen molecules, so not exactly). A clear departure from 1 would be the news there. The information is in the
+      unseen molecules, in the size of the mistake energy, and in the two halves below.
     - A fixed share of the truth plus an unrelated mistake gives any lean between 0 and 1 / (1 - a).
     - The lean of a pool of atoms is the mean of its parts' leans weighted by their mistake energy.
   Sets of starts: all; seen and unseen molecules; the colder and the hotter half of the starts (temperature of the
@@ -42,7 +47,12 @@ step of the saved model rollout). For hydrogens, heavier atoms and all atoms, an
   the atoms of its kind in the same molecule ("easy" otherwise, so every molecule gives both halves the same
   number of atoms, or one more easy atom). The measures above are then taken separately for the two halves, on
   the starts that were left out of the ranking. The ranking is by the absolute mistake: whether the hard half
-  answers a lower speed also depends on its true kinetic energy, which is given.
+  answers a lower speed also depends on its true kinetic energy, which is given. What the halves can show:
+  whether, inside a molecule, the atoms of one kind with the larger mistakes on other starts differ in lean or in
+  speed answered. They cannot compare hard and easy molecules (both halves hold the same molecules; the sets do
+  that). A ranking from one or two other starts is rough: "the two halves read the same" means little unless
+  their mistake energies clearly differ. An atom's half is decided per start; atoms with equal rank, and a kind
+  with a single atom, go to "easy"; "heavier atoms" pools carbon, nitrogen and oxygen.
 
 Part 2. The energy one step adds (R09: the total energy of the model's state is saved at every step, and exact
 dynamics keeps it, so the change from one state to the next is the mistake of that one step in energy). Per
@@ -65,7 +75,12 @@ eval/direct_measures_organic.py).
      stays more than 50 K per atom above that lowest value. Then the time from 50 to 100, 100 to 200 and 200 to
      400 K above the lowest value (equal times: the energy doubles at a fixed rate; times that double: it rises
      at a fixed rate). An energy that doubles at a fixed rate has no sharp start: "before the climb" means
-     "before 50 K", and the lined-up curves of d show whether the rise was under way earlier;
+     "before 50 K", and the lined-up curves of d show whether the rise was under way earlier. A single low
+     state followed by a long level stretch more than 50 K above it puts the start at that low state, and the
+     lowest of several hundred noisy values lies below the typical level, which mostly moves the first interval:
+     every runaway's own times are written next to the medians. Counted as well: the other rollouts that end
+     more than 500 K above their own lowest energy (they are not runaways by the rule above, which counts from
+     the start);
   d. everything R09 saved, lined up on the start of the climb (48 steps before to 48 after): energy, kinetic and
      potential change per step, the longest and shortest bond against the range the true trajectory of the same
      start shows in 192 fs, the closest pair of atoms, the speed and displacement answered for a true 100 from
@@ -73,7 +88,9 @@ eval/direct_measures_organic.py).
      size of the mistake and how alike it is to the mistake one step before. A measure of a STEP is placed at
      the state the step ends in: offset 0 is the step that first took the energy over the limit, and "just
      before" (offsets -16 to -1) holds only steps that ended before the climb. Next to every runaway value: the
-     mean over the rollouts that neither run away nor stop, at the same steps.
+     mean over the rollouts that neither run away nor stop, at the same steps. The measures against an exact step
+     exist at 2 of every 16 steps after the first 32, so at each offset a different few runaways are averaged:
+     for those measures read the window means (long before, just before, just after), not the shape of the curve.
 
 Checks. The two files must hold the same starts (otherwise the script stops and writes nothing). Printed with
 PASS or FAIL, results written either way: the kinetic energy R09 saved at the start and after one step equals
@@ -108,7 +125,7 @@ from breakdown_water import FS, KB  # noqa: E402
 from direct_measures_organic import RUNAWAY_K, formula, masses_of, write_json  # noqa: E402
 
 WINDOWS = ((0, 1), (1, 24), (24, 125), (125, None))      # steps [from, to): the first step; to 192 fs; to 1 ps; the rest
-ONSET_K = 50.0               # the climb starts at the first step from which the energy stays this far above the start (K per atom)
+ONSET_K = 50.0               # the climb starts at the first state from which the energy stays this far above the rollout's lowest energy (K per atom)
 ONSET_OTHER = (25.0, 100.0)  # the same with other limits, to see how much the answer depends on the limit
 CLIMB_K = (50.0, 100.0, 200.0, 400.0)
 SPAN = 48                    # steps before and after the start of the climb that are lined up
@@ -276,8 +293,9 @@ def rollout_arrays(z9):
     S = numbers.shape[0]
     last = np.array([np.flatnonzero(alive[:, s])[-1] for s in range(S)])
     dE = (K + P - (K + P)[0]) / unit
+    assert np.isfinite(dE[alive]).all(), "a followed state has no energy"
+    assert all(alive[:last[s] + 1, s].all() for s in range(S)), "a rollout is followed again after it stopped"
     fin = dE[last, np.arange(S)]
-    assert np.isfinite(fin).all(), "a rollout has no energy at its last followed step"
     run = fin > RUNAWAY_K
     stopped = z9["broke_step"] >= 0
     lowest = np.array([np.nanmin(dE[:last[s] + 1, s]) for s in range(S)])               # at most 0: the start itself counts
@@ -446,7 +464,10 @@ def part_three(z4, z9, r, onset, a, terms, rng):
     run, done, stride = r["run"], r["done"], r["stride"]
     names = sorted(set(molecule.tolist()))
     first = {q: np.flatnonzero(molecule == q) for q in names}
-    out = {"limit_K": RUNAWAY_K, "rollouts": int(S), "runaways": int(run.sum())}
+    climbed = (r["dE"][r["last"], np.arange(S)] - r["lowest"]) > RUNAWAY_K
+    out = {"limit_K": RUNAWAY_K, "rollouts": int(S), "runaways": int(run.sum()), "stopped_without_running_away": int((~run & r["stopped"]).sum()),
+           "neither": int(r["neither"].sum()),
+           "not_runaways_that_end_more_than_the_limit_above_their_own_lowest_energy": [int(s) for s in np.flatnonzero(~run & climbed)]}
 
     # a. the molecules
     out["molecules"] = [{"molecule": str(q), "formula": formula(numbers[rows[0]]), "atoms": int((numbers[rows[0]] > 0).sum()),
@@ -519,6 +540,9 @@ def part_three(z4, z9, r, onset, a, terms, rng):
     cl["time_between_limits_fs"] = {f"{int(CLIMB_K[i])} to {int(CLIMB_K[i + 1])} K": float(np.median((cross[i + 1] - cross[i])[full]) * stride) if full.any() else None
                                     for i in range(len(CLIMB_K) - 1)}
     cl["runaways_that_pass_every_limit"] = int(full.sum())
+    cl["each_runaway"] = [{"start": int(s), "molecule": str(molecule[s]), "lowest_energy_K": float(r["lowest"][s]),
+                           "first_state_that_stays_above_fs": {str(int(v)): (float(cross[i, j] * stride) if cross[i, j] >= 0 else None) for i, v in enumerate(CLIMB_K)}}
+                          for j, s in enumerate(rows)]
     out["start_of_the_climb"] = cl
 
     # d. lined up on the start of the climb
@@ -768,7 +792,7 @@ def selftest():
           abs(v["speed_answered_for_a_true_100"] - 200 / 3) < 1e-9 and abs(v["change_of_momentum_answered_for_a_true_100"] - 50) < 1e-9
           and abs(v["displacement_answered_for_a_true_100"] - 50) < 1e-9 and abs(v["lean"] - 1.5) < 1e-12
           and abs(v["mistake_energy_K"] - 1.0 / per) < 1e-9 and abs(v["kinetic_energy_minus_exact_K"] - (-2.0 / per)) < 1e-9
-          and abs(v["true_kinetic_energy_K"] - 4.5 / per) < 1e-9
+          and abs(v["true_kinetic_energy_K"] - 4.5 / per) < 1e-9 and abs(v["true_velocity_A_per_ps"] - 1.5 * VEL) < 1e-9 and abs(v["true_displacement_A"] - 0.2) < 1e-12
           and abs(v["mistake_velocity_A_per_ps"] - np.sqrt(2) / 2 * VEL) < 1e-9 and abs(v["mistake_position_A"] - np.sqrt(0.02)) < 1e-12)
 
     res = {}
@@ -815,6 +839,8 @@ def selftest():
           np.allclose(rank[:3], [[3.0, 53.5, 40.0, 41.0], [2.5, 52.5, 30.0, 45.0], [1.5, 6.0, 20.0, 16.0]]) and np.isnan(rank[3:]).all() and left == 1
           and np.array_equal(hard[:3], [[False, True, False, True], [False, True, False, True], [False, True, True, False]])
           and np.array_equal(easy[:3], ~hard[:3]) and not hard[3:].any() and not easy[3:].any())
+    _, hard_t, easy_t, _ = hard_atoms(np.array([[1.0, 5.0, 3.0], [4.0, 4.0, 9.0], [4.0, 4.0, 2.0]]), np.array([[1, 1, 1]] * 3), np.array(["a"] * 3), np.ones(3, bool))
+    check("ranking: atoms with the same rank as the median are easy (start 0: ranks 4, 4, 5.5)", np.array_equal(hard_t[0], [False, False, True]) and np.array_equal(easy_t[0], [True, True, False]))
     rank2, _, _, left2 = hard_atoms(e2m[:3], np.array([[1, 1, 6, 8], [1, 6, 6, 8], [1, 1, 6, 8]]), np.array(["a", "a", "a"]), np.ones(3, bool))
     check("ranking: a molecule whose starts list different atoms is left out", np.isnan(rank2).all() and left2 == 3)
     big = e2m.copy()
@@ -835,7 +861,15 @@ def selftest():
     cl = out["runaways"]["start_of_the_climb"]
     check("time between limits for an energy that doubles every 10 steps, counted from each rollout's lowest energy: 64, 80, 80 fs",
           cl["time_between_limits_fs"] == {"50 to 100 K": 64.0, "100 to 200 K": 80.0, "200 to 400 K": 80.0} and cl["runaways_that_pass_every_limit"] == int(run.sum())
-          and np.allclose(cl["lowest_energy_before_the_climb_K"]["each"], -known["cooled"][run]) and np.allclose(cl["starts_at_fs"]["each"], 8.0 * known["onset"][run]))
+          and np.allclose(cl["lowest_energy_before_the_climb_K"]["each"], -known["cooled"][run]) and np.allclose(cl["starts_at_fs"]["each"], 8.0 * known["onset"][run])
+          and cl["with_other_limits_median_fs"] == {"25.0": 8.0 * np.median(known["onset"][run]), "100.0": 8.0 * np.median(known["onset"][run]) + 64.0}
+          and [c_["first_state_that_stays_above_fs"] for c_ in cl["each_runaway"]] == [{"50": 8.0 * o, "100": 8.0 * o + 64, "200": 8.0 * o + 144, "400": 8.0 * o + 224}
+                                                                                    for o in known["onset"][run]]
+          and [c_["start"] for c_ in cl["each_runaway"]] == list(np.flatnonzero(run)))
+    rr = out["runaways"]
+    check("the three sets of rollouts are counted, and a rollout that is no runaway but ends far above its own lowest energy would be named (none here)",
+          rr["runaways"] == int(run.sum()) and rr["stopped_without_running_away"] == 1 and rr["neither"] == len(run) - int(run.sum()) - 1
+          and rr["not_runaways_that_end_more_than_the_limit_above_their_own_lowest_energy"] == [])
     li = out["runaways"]["lined_up_on_the_start_of_the_climb"]
     M = li["measures"]
     t0 = SPAN
@@ -911,6 +945,28 @@ def selftest():
           and mols[0]["group"] == "seen" and mols[-1]["group"] == "unseen"
           and pairs_in_100([1, 2, 3], [2, 0]) == 100 * 4.5 / 6 and pairs_in_100([np.nan], [1]) is None)
     bm = b["measures"]
+    # part 3 b for one molecule, written out again: the last molecule (its three starts all run away)
+    mrows = np.flatnonzero(z4["molecule"] == z4["molecule"][-1])
+    pres = z4["numbers"][mrows] > 0
+    mm = np.where(pres, masses_of(z4["numbers"][mrows]), 1.0)
+    p0_, G_, F_ = (np.where(pres[:, :, None], x, 0.0) for x in (z4["truth_p"][0][mrows], z4["truth_p"][1][mrows], z4["truth_p"][1][mrows] + z4["model_dp"][1][mrows].astype(float)))
+    T_by_hand = np.mean([(p0_[i] ** 2).sum(-1)[pres[i]].__truediv__(mm[i][pres[i]]).sum() / (3 * KB * pres[i].sum()) for i in range(3)])
+    vmax = (np.sqrt(((F_ - G_) ** 2).sum(-1)) / mm)[pres].max() * VEL
+    e_first = np.mean([known["rel"][1, s] - known["rel"][0, s] for s in mrows])
+    feats = [m_ for m_ in mols if m_["molecule"] == str(z4["molecule"][-1])][0]
+    only_last = analyse({k_: (v_[:, mrows] if k_.startswith(("truth", "model")) else (v_[mrows] if np.ndim(v_) else v_)) for k_, v_ in z4.items()},
+                        {k_: (v_[mrows] if (np.ndim(v_) == 1 and len(v_) == len(run)) or k_ == "numbers" else (v_[:, mrows] if np.ndim(v_) >= 2 else v_)) for k_, v_ in z9.items()})
+    one_mol = only_last["one_step_from_a_true_state"]
+    check("one molecule by hand: the temperature of its starts (the middle one is the median), and the same file cut to that molecule still runs",
+          feats["starts_that_run_away"] == 3 and abs(one_mol["temperature_of_the_starts_K"]["median"] - np.median(
+              [(p0_[i] ** 2).sum(-1)[pres[i]].__truediv__(mm[i][pres[i]]).sum() / (3 * KB * pres[i].sum()) for i in range(3)])) < 1e-9
+          and only_last["runaways"]["runaways"] == 3 and only_last["runaways"]["neither"] == 0)
+    three = only_last["runaways"]["molecules_with_some_starts_running_away"] == [] and only_last["runaways"]["before_anything_goes_wrong"]["all molecules"]["runaway_molecules"] == 1
+    bl = only_last["runaways"]["before_anything_goes_wrong"]["all molecules"]["measures"]
+    check("one molecule by hand: temperature, largest velocity mistake of one atom and energy change of the first step in part 3 b",
+          three and abs(bl["temperature_of_the_starts_K"]["median_runaway_molecules"] - T_by_hand) < 1e-9
+          and abs(bl["largest_velocity_mistake_of_one_atom_A_per_ps"]["median_runaway_molecules"] - vmax) < 1e-6 * vmax
+          and abs(bl["energy_change_of_the_first_step_K"]["median_runaway_molecules"] - e_first) < 1e-9)
     check("before anything goes wrong: the runaway molecules (all unseen here, made with twice the mistake) have the larger one-step mistake against every "
           "seen molecule (20 of the 35 others: about 79 of 100 pairs); inside the unseen molecules alone the difference is gone",
           65 < bm["mistake_energy_K"]["of_100_pairs_runaway_larger"] < 92 and bm["atoms"]["median_other_molecules"] >= 8
@@ -968,9 +1024,11 @@ def selftest():
     own = own_models({"numbers": z4["numbers"], "split": z4["split"], "molecule": z4["molecule"], "q0": q0, "p0": p0, "q_exact": Gq, "p_exact": Gp,
                       "potential_eV_exact": VG, "labels": np.array(["full", "tenth_s0"]), "q_full": Fq, "p_full": Fp, "potential_eV_full": VF,
                       "q_tenth_s0": Gq, "p_tenth_s0": 0.9 * np.where(present[:, :, None], Gp, 0.0), "potential_eV_tenth_s0": VG}, np.random.default_rng(0))
-    check("our own models: read by label; a model that answers 0.9 of the true momentum reads 90",
+    en_own = {k_: own[k_]["energy_of_the_models_state_minus_the_exact_states_K"]["all starts"] for k_ in own}
+    check("our own models: read by label; a model that answers 0.9 of the true momentum reads 90; each model with its own potential energy (+2 K and 0)",
           list(own) == ["full", "tenth_s0"] and abs(own["tenth_s0"]["sets"]["all starts"]["hydrogens"]["speed_answered_for_a_true_100"][0] - 90) < 1e-9
-          and abs(own["full"]["sets"]["all starts"]["all atoms"]["lean"][0] - ref["lean"][0]) < 1e-9)
+          and abs(own["full"]["sets"]["all starts"]["all atoms"]["lean"][0] - ref["lean"][0]) < 1e-9
+          and abs(en_own["full"]["potential"][0] - 2.0) < 1e-9 and abs(en_own["tenth_s0"]["potential"][0]) < 1e-12)
     no_h = np.where(z4["numbers"] == 1, 6, z4["numbers"])
     only = one_step_report(no_h, z4["split"], z4["molecule"], q0, p0, Gq, Gp, Fq, Fp, VG, VF, np.random.default_rng(0))
     try:
