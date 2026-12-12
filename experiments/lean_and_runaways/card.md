@@ -175,7 +175,7 @@ Applied from it:
   more than 500 K above their own lowest energy are named; a missing energy inside a followed rollout stops the script.
 - Wording: when a lean of 1 is automatic (four conditions, above); what the easy and hard halves can and cannot
   show; which lined-up measures to read by window means.
-- Tests added for 8 of the 11 planted faults that had survived.
+- Tests added for 10 of the 11 planted faults that had survived (the eleventh changes nothing on these files).
 
 Left as they are (no effect on a number): the exact states of the published models are checked against their starts
 only by position at the shortest step; a model state more than half a box from its start is logged, not counted in
