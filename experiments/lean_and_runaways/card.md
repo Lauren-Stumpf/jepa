@@ -205,6 +205,6 @@ The code is left exactly as reviewed. Small points, recorded and not changed:
   catch a fault (the two new assertions, the list of non-runaways that end far above their lowest energy when it is
   not empty, the folder of the temporary file).
 - If a start is killed after its states file is written, a new start is refused and the measures are run by hand
-  (the command of step D below the table in the head of the starting script).
+  (`python eval/lean_and_runaways_organic.py --one_step_own <the states file> --out <the result>`).
 - Wording in headers: exit code 2 also covers "no potential energy"; the climb starts at the state after a single
   low state, not at it.
