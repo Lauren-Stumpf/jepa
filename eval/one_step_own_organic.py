@@ -20,10 +20,15 @@ Checks, printed with PASS or FAIL (the file is written either way):
      distance of an atom below 1e-4 A, largest momentum difference below 1e-4 of the largest momentum of the start;
   2. the exact step keeps the total energy: for every start, the total energy of the saved exact state differs from
      that of the start by less than 1 K per atom (energy / 1.5 kB).
-Exit code: 0 = written, both checks passed; 3 = written, a check failed or was not made; anything else = an error
-or a refusal, nothing written (the message says why). Nothing is overwritten.
+Exit code: 0 = written, both checks passed, every model state a number; 3 = written, a check failed or was not
+made; 2 = written, checks passed, but a model state is not a number (the log names the starts); anything else = an
+error or a refusal, nothing written (the message says why). Nothing is overwritten.
 
-  python eval/one_step_own_organic.py --out results/eval/lean_and_runaways/one_step_own.npz --worker_gpus 0,1,2,3 \
+Our own models load in the training environment (source env_train.sh); the workers run in the FlashMD environment
+(--worker_python). scripts/run_lean_one_step.sh sets both up and checks that the graphics cards are free.
+
+  MAIN_GPU=2 WORKER_GPUS=3,4,5 bash scripts/run_lean_one_step.sh organic        (the usual way), or by hand:
+  python eval/one_step_own_organic.py --out results/eval/lean_and_runaways/one_step_own.npz --worker_gpus 3,4,5 \
       --reference full \
       --models full=results/runs/flashmd_organic8_scratch/model.pt=configs/flashmd_organic8_scratch.yaml \
                tenth_s0=results/runs/flashmd_organic8_scratch_10pct_s0/model.pt=configs/flashmd_organic8_scratch_10pct_s0.yaml
@@ -161,8 +166,25 @@ def parse_models(items):
     return out
 
 
+def exit_code(out, checks):
+    """0: every check passed and every model state is a number; 3: a check failed or was not made; 2: checks passed,
+    a model state is not a number. checks: nested dicts whose leaves hold "passed"."""
+    def walk(c):
+        return [bool(c["passed"])] if "passed" in c else [x for v in c.values() for x in walk(v)]
+    groups = [walk(c) for c in checks.values()]
+    if not groups or not all(g and all(g) for g in groups):
+        return 3
+    present = out["numbers"] > 0
+    if any(not np.isfinite(out[f"{x}_{lab}"][present]).all() for lab in out["labels"].tolist() for x in ("q", "p")):
+        return 2
+    return 0
+
+
 def write(out, checks, info, path):
-    """The arrays under a temporary name, then renamed; the same for the .json next to it."""
+    """The arrays under a temporary name, then renamed; the same for the .json next to it. Refuses to replace a file."""
+    for final in (path, path + ".json"):
+        if os.path.exists(final):
+            raise FileExistsError(f"{final} exists; nothing is overwritten")
     with open(path + ".tmp", "wb") as f:
         np.savez(f, **out)
     os.replace(path + ".tmp", path)
@@ -189,35 +211,46 @@ def selftest():
     for k in range(3):
         tq[k][present], tp[k][present] = rng.normal(size=(present.sum(), 3)), rng.normal(size=(present.sum(), 3))
 
-    def model(shift):
+    cells = [np.eye(3) * (30 + s) for s in range(S)]
+
+    def pot(start, q_):                                                                 # stand-in potential: depends on the atoms and on the box it is given
+        return float((np.asarray(start["numbers"], float) * (q_ ** 2).sum(-1)).sum() * 0.01 + start["cell"][0, 0] * 0.001)
+
+    def model(shift):                                                                   # stand-in model: also depends on the atoms and on the box
         def F(states):
-            return [q + shift for _, q, _ in states], [p * (1 - shift) for _, _, p in states]
+            for st, q_, _ in states:
+                assert len(st["numbers"]) == len(q_)
+            return ([q_ + shift * (1 + 0.01 * st["cell"][0, 0]) + 1e-4 * np.asarray(st["numbers"], float)[:, None] for st, q_, _ in states],
+                    [p_ * (1 - shift) for _, _, p_ in states])
         return F
 
-    class Workers:                                                                      # stand-in: potential = sum of squared positions; total energy kept by construction below
+    def by_hand(shift, s):                                                              # what model(shift) gives for start s, written out again
+        n = n_atoms[s]
+        return tq[0, s, :n] + shift * (1 + 0.01 * (30 + s)) + 1e-4 * numbers[s, :n, None], tp[0, s, :n] * (1 - shift)
+
+    class Workers:
         def __init__(self):
             self.calls, self.last_energies = 0, None
 
         def __call__(self, states, n_raw):
             assert n_raw == 0
             self.calls += 1
-            self.last_energies = [float((q ** 2).sum()) for _, q, _ in states]
-            return [q for _, q, _ in states], [p for _, _, p in states]
+            self.last_energies = [pot(st, q_) for st, q_, _ in states]
+            return [q_ for _, q_, _ in states], [p_ for _, _, p_ in states]
+    start_of = [{"numbers": numbers[s, :n_atoms[s]], "cell": cells[s]} for s in range(S)]
     # make the exact step keep the total energy: scale the momenta of frame 1
-    k0 = kinetic(tp[0], numbers) + np.array([(tq[0, s, :n_atoms[s]] ** 2).sum() for s in range(S)])
-    v1 = np.array([(tq[1, s, :n_atoms[s]] ** 2).sum() for s in range(S)])
-    k1 = kinetic(tp[1], numbers)
-    tq[1] *= np.sqrt(np.minimum(1.0, 0.5 * k0 / v1))[:, None, None]                    # the potential of frame 1 is at most half the total energy
-    v1 = np.array([(tq[1, s, :n_atoms[s]] ** 2).sum() for s in range(S)])
-    tp[1] *= np.sqrt((k0 - v1) / k1)[:, None, None]
+    v0 = np.array([pot(start_of[s], tq[0, s, :n_atoms[s]]) for s in range(S)])
+    v1 = np.array([pot(start_of[s], tq[1, s, :n_atoms[s]]) for s in range(S)])
+    e0 = kinetic(tp[0], numbers) + v0
+    assert (e0 - v1 > 0).all()
+    tp[1] *= np.sqrt((e0 - v1) / kinetic(tp[1], numbers))[:, None, None]
     F_ref = model(0.01)
-    rq, rp = F_ref([(None, tq[0, s, :n_atoms[s]], tp[0, s, :n_atoms[s]]) for s in range(S)])
     dq, dp = np.full((3, S, nmax, 3), np.nan, np.float32), np.full((3, S, nmax, 3), np.nan, np.float32)
     for s in range(S):
-        dq[1, s, :n_atoms[s]], dp[1, s, :n_atoms[s]] = rq[s] - tq[1, s, :n_atoms[s]], rp[s] - tp[1, s, :n_atoms[s]]
+        rq, rp = by_hand(0.01, s)
+        dq[1, s, :n_atoms[s]], dp[1, s, :n_atoms[s]] = rq - tq[1, s, :n_atoms[s]], rp - tp[1, s, :n_atoms[s]]
     z = {"numbers": numbers, "split": np.array(["train"] * 3 + ["test"] * 3), "molecule": np.array(list("aabbcc")), "frame": np.arange(S),
          "truth_q": tq, "truth_p": tp, "model_dq": dq, "model_dp": dp}
-    cells = [np.eye(3) * 30] * S
 
     def broken(states):                                                                 # a model whose state for the second start is not a number
         q, p = model(0.02)(states)
@@ -226,23 +259,37 @@ def selftest():
     w = Workers()
     lines = []
     out, checks = build(z, n_atoms, cells, {"full": F_ref, "other": model(0.02), "broken": broken}, w, "full", log=lambda *a, **k: lines.append(a[0]))
-    check("layout: the starts, the exact states, one state and one potential energy per label; padding stays not a number",
+    check("layout: the starts, the exact states, one state per label; every start is given to the model with its own atoms and box; padding stays not a number",
           list(out["labels"]) == ["full", "other", "broken"] and np.array_equal(out["q0"][present], tq[0][present]) and np.array_equal(out["q_exact"][present], tq[1][present])
-          and np.isnan(out["q_full"][~present]).all() and np.allclose(out["q_other"][present], tq[0][present] + 0.02)
-          and np.allclose(out["p_other"][present], tp[0][present] * 0.98))
-    check("potential energies: of the starts, of the exact states and of every model state",
-          np.allclose(out["potential_eV_start"], [(tq[0, s, :n_atoms[s]] ** 2).sum() for s in range(S)])
-          and np.allclose(out["potential_eV_exact"], v1) and np.allclose(out["potential_eV_other"], [((tq[0, s, :n_atoms[s]] + 0.02) ** 2).sum() for s in range(S)]))
+          and np.isnan(out["q_full"][~present]).all()
+          and all(np.allclose(out["q_other"][s, :n_atoms[s]], by_hand(0.02, s)[0], atol=1e-12) and np.allclose(out["p_other"][s, :n_atoms[s]], by_hand(0.02, s)[1])
+                  for s in range(S)))
+    wrong_box = [pot({"numbers": start_of[s]["numbers"], "cell": cells[(s + 1) % S]}, tq[0, s, :n_atoms[s]]) for s in range(S)]
+    check("potential energies: of the starts, of the exact states and of every model state, each with its own atoms and box",
+          np.allclose(out["potential_eV_start"], v0, atol=1e-12) and np.allclose(out["potential_eV_exact"], v1, atol=1e-12)
+          and np.allclose(out["potential_eV_other"], [pot(start_of[s], by_hand(0.02, s)[0]) for s in range(S)], atol=1e-12)
+          and not np.allclose(out["potential_eV_start"], wrong_box, atol=1e-6))
     check("a model state that is not a number is kept, named in the log, and has no potential energy; the other starts have one",
           np.isnan(out["q_broken"][1, :3]).all() and np.isnan(out["potential_eV_broken"][1]) and np.isfinite(np.delete(out["potential_eV_broken"], 1)).all()
           and any("broken" in ln and "[1]" in ln for ln in lines))
     check("check 1 passes for the model the file was made with, check 2 for an exact step that keeps the energy",
           checks["1_reference_model_gives_R04s_first_step"]["passed"] and checks["1_reference_model_gives_R04s_first_step"]["largest_distance_A"] < 1e-6
           and checks["2_exact_step_keeps_the_total_energy"]["passed"])
+    check("exit code 2 when the checks pass and a model state is not a number", exit_code(out, checks) == 2)
+    out_ok, c_ok = build(z, n_atoms, cells, {"full": F_ref, "other": model(0.02)}, Workers(), "full", log=lambda *a, **k: None)
+    check("exit code 0 when the checks pass and every state is a number", exit_code(out_ok, c_ok) == 0)
     _, c2 = build(z, n_atoms, cells, {"full": model(0.02)}, Workers(), "full", log=lambda *a, **k: None)
-    check("check 1 fails for another model", not c2["1_reference_model_gives_R04s_first_step"]["passed"] and c2["2_exact_step_keeps_the_total_energy"]["passed"])
+    check("check 1 fails for another model (exit code 3)", not c2["1_reference_model_gives_R04s_first_step"]["passed"] and c2["2_exact_step_keeps_the_total_energy"]["passed"]
+          and exit_code(out_ok, c2) == 3)
+
+    def momenta_only(states):                                                           # the reference model's positions with other momenta
+        q, p = F_ref(states)
+        return q, [x * 1.001 for x in p]
+    _, c2b = build(z, n_atoms, cells, {"full": momenta_only}, Workers(), "full", log=lambda *a, **k: None)
+    check("check 1 fails when only the momenta differ", not c2b["1_reference_model_gives_R04s_first_step"]["passed"]
+          and c2b["1_reference_model_gives_R04s_first_step"]["largest_distance_A"] < 1e-6)
     _, c3 = build(z, n_atoms, cells, {"full": F_ref}, Workers(), None, log=lambda *a, **k: None)
-    check("check 1 without a reference model counts as not passed", not c3["1_reference_model_gives_R04s_first_step"]["passed"])
+    check("check 1 without a reference model counts as not passed (exit code 3)", not c3["1_reference_model_gives_R04s_first_step"]["passed"] and exit_code(out_ok, c3) == 3)
     _, c3b = build(z, n_atoms, cells, {"full": broken}, Workers(), "full", log=lambda *a, **k: None)
     check("check 1 fails when the reference model's state is not a number", not c3b["1_reference_model_gives_R04s_first_step"]["passed"])
     z_bad = dict(z)
@@ -282,6 +329,12 @@ def selftest():
               set(back) == set(out) and list(res) == ["full", "other", "broken"] and res["broken"]["starts_left_out_because_the_model_returned_no_number"] == [1]
               and res["other"]["sets"]["all starts"]["all atoms"]["starts"] == S and abs(res["other"]["sets"]["all starts"]["hydrogens"]["mistake_position_A"][0]) > 0
               and info["checks"]["2_exact_step_keeps_the_total_energy"]["passed"] and not os.path.exists(path + ".tmp"))
+        before = open(path, "rb").read()
+        try:
+            write(out_ok, c_ok, {}, path)
+            check("a file that exists is not replaced", False)
+        except FileExistsError:
+            check("a file that exists is not replaced", open(path, "rb").read() == before and not os.path.exists(path + ".tmp"))
     print("ALL PASS" if ok else "A TEST FAILED")
     return ok
 
@@ -346,7 +399,7 @@ def main():
         exact.close()
     write(out, checks, info, args.out)
     print("wrote", args.out, flush=True)
-    sys.exit(0 if all(c["passed"] for c in checks.values()) else 3)
+    sys.exit(exit_code(out, checks))
 
 
 if __name__ == "__main__":

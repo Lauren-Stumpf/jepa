@@ -23,45 +23,69 @@ step of the saved model rollout). For hydrogens, heavier atoms and all atoms, an
                                            outcomes the model cannot tell apart): the kinetic energy falls by the
                                            mistake energy. A model that answers a fixed share a of the truth,
                                            F = a G, has lean 1 / (1 - a), far above 1.
-                                    In every case: kinetic energy of F - kinetic energy of G = mistake energy x (1 - 2 lean).
+                                    In every case: kinetic energy of F - kinetic energy of G = mistake energy x (1 - 2 lean),
+                                    and speed answered = 100 x (1 - lean x mistake energy / true kinetic energy).
+  What a lean of 1 does NOT show. The values above say what each kind of answer gives; the reverse does not hold.
+    - Any fit that minimises the squared mistake has lean exactly 1 on the data it was fitted to, whatever it has
+      learned: the models are trained on the squared mistake of momentum / sqrt(mass), which is the weighting used
+      here. A lean near 1 on seen molecules therefore says little more than that training reached its optimum. The
+      information is in the unseen molecules, in the size of the mistake energy, and in the two halves below.
+    - A fixed share of the truth plus an unrelated mistake gives any lean between 0 and 1 / (1 - a).
+    - The lean of a pool of atoms is the mean of its parts' leans weighted by their mistake energy.
+  Sets of starts: all; seen and unseen molecules; the colder and the hotter half of the starts (temperature of the
+  true start, a property of the input); and starts whose rollout runs away or not. The last two sets are chosen by
+  what the model did later, which can shift the lean by itself: read them with that in mind.
   Uncertainty: molecules are drawn again with replacement (their starts stay together); the spread of the
-  result over the draws is given as "+-".
+  result over the draws is given as "+-" (one standard deviation: a value two spreads away is still unremarkable).
   Easy and hard atoms of one kind: an atom is ranked by its squared momentum mistake / mass averaged over the
   OTHER starts of its molecule (never the start that is measured), and is "hard" if that is above the median of
-  its kind. The measures above are then taken separately for the two halves, on the starts that were left out
-  of the ranking.
+  the atoms of its kind in the same molecule ("easy" otherwise, so every molecule gives both halves the same
+  number of atoms, or one more easy atom). The measures above are then taken separately for the two halves, on
+  the starts that were left out of the ranking. The ranking is by the absolute mistake: whether the hard half
+  answers a lower speed also depends on its true kinetic energy, which is given.
 
 Part 2. The energy one step adds (R09: the total energy of the model's state is saved at every step, and exact
 dynamics keeps it, so the change from one state to the next is the mistake of that one step in energy). Per
-set of rollouts and per window of steps, in kelvin per atom and step: total, kinetic and potential. The first
-step starts from a true state; there the kinetic change is also given against the exact step (R04), and the
-rest of the total change is the potential part.
+set of rollouts and per window of steps, in kelvin per atom and step: total, kinetic and potential. Only the
+total is the model's mistake: kinetic and potential are changes along the model's path and include the natural
+exchange between the two. The first step starts from a true state; there the kinetic change is also given against
+the exact step (R04), and the rest of the total change is the potential part (it includes whatever the exact step
+itself does not keep; eval/one_step_own_organic.py's check 2 measures that).
 
 Part 3. Runaways (total energy more than 500 K per atom above the start at the last followed step, as in
 eval/direct_measures_organic.py).
   a. the molecules: formula, atoms, seen or unseen, how many of the starts run away;
-  b. is a runaway molecule different before anything has gone wrong (its size, its elements, the temperature
-     of its starts, the model's one-step mistake from the true start)? Per measure: the median over the runaway
-     molecules, over the others, and of 100 pairs (one runaway molecule, one other) in how many the runaway's
-     value is the larger (50 = no difference);
-  c. the start of the climb: the first step from which the energy stays more than 50 K per atom above the
-     start; the time it then takes from 50 to 100, 100 to 200 and 200 to 400 K (equal times: the energy
-     doubles at a fixed rate; times that double: it rises at a fixed rate);
+  b. is a runaway molecule (a molecule of which at least one start runs away) different before anything has
+     gone wrong (its size, its elements, the temperature of its starts, the model's one-step mistake from the
+     true start)? Per measure: the median over the runaway molecules, over the others, and of 100 pairs (one
+     runaway molecule, one other) in how many the runaway's value is the larger (50 = no difference; with a
+     dozen runaway molecules, values between about 30 and 70 are what chance gives);
+  c. the start of the climb. Many rollouts lose energy first, so the climb is counted from the rollout's own
+     lowest energy, not from its start: the start of the climb is the first saved state from which the energy
+     stays more than 50 K per atom above that lowest value. Then the time from 50 to 100, 100 to 200 and 200 to
+     400 K above the lowest value (equal times: the energy doubles at a fixed rate; times that double: it rises
+     at a fixed rate). An energy that doubles at a fixed rate has no sharp start: "before the climb" means
+     "before 50 K", and the lined-up curves of d show whether the rise was under way earlier;
   d. everything R09 saved, lined up on the start of the climb (48 steps before to 48 after): energy, kinetic and
      potential change per step, the longest and shortest bond against the range the true trajectory of the same
      start shows in 192 fs, the closest pair of atoms, the speed and displacement answered for a true 100 from
-     the model's own state, the size of the mistake and how alike it is to the mistake one step before. Next
-     to every runaway value: the mean over the rollouts that neither run away nor stop, at the same steps.
+     the model's own state (as R09 saved them: for the heavier atoms without the masses, unlike part 1), the
+     size of the mistake and how alike it is to the mistake one step before. A measure of a STEP is placed at
+     the state the step ends in: offset 0 is the step that first took the energy over the limit, and "just
+     before" (offsets -16 to -1) holds only steps that ended before the climb. Next to every runaway value: the
+     mean over the rollouts that neither run away nor stop, at the same steps.
 
-Checks, printed with PASS or FAIL (results are written either way): the two files hold the same starts; the
-kinetic energy R09 saved at the start and after one step equals the one computed here from R04.
+Checks. The two files must hold the same starts (otherwise the script stops and writes nothing). Printed with
+PASS or FAIL, results written either way: the kinetic energy R09 saved at the start and after one step equals
+the one computed here from R04.
 
 One step of other models. Part 1, and the energy of the model's state against the exact state (total, kinetic,
 potential; kelvin per atom, pooled as in part 2), can also be taken from files that hold one step of several
 models from the same starts:
   --one_step_published MODEL_STATES EXACT_STATES   the two files of eval/one_step_published_organic.py (one step of
                                                    each published model, 1 to 64 fs, and the exact states)
-  --one_step_own FILE                              the file of eval/one_step_own_organic.py (our own 8 fs models)
+  --one_step_own FILE                              the file of eval/one_step_own_organic.py (our own 8 fs models) or
+                                                   of eval/one_step_own_water.py (our own water models)
 
   python eval/lean_and_runaways_organic.py --r04 results/eval/r04/trajectories.npz --r09 results/eval/r09/rollout.npz \
       --out results/eval/lean_and_runaways/organic8.json
@@ -100,8 +124,8 @@ VEL = FS * 1000.0            # a velocity in the files' units -> A per ps
 
 def one_step_arrays(z4):
     """R04's arrays -> the true start (q0, p0), the exact state 8 fs later (Gq, Gp) and the model's (Fq, Fp), each
-    [S, nmax, 3] with zeros where there is no atom; m [S, nmax] (1 where there is no atom); use [S]: the model's
-    step holds numbers for every atom of the start."""
+    [S, nmax, 3] with zeros where there is no atom; m [S, nmax] (1 where there is no atom; ASE's standard masses
+    unless the arrays hold "masses"); use [S]: the model's step holds numbers for every atom of the start."""
     numbers = z4["numbers"]
     present = numbers > 0
 
@@ -115,7 +139,12 @@ def one_step_arrays(z4):
     dq, dp = np.asarray(z4["model_dq"][1], float), np.asarray(z4["model_dp"][1], float)
     use = np.array([bool(np.isfinite(dq[s][present[s]]).all() and np.isfinite(dp[s][present[s]]).all()) for s in range(len(numbers))])
     Fq, Fp = Gq + np.nan_to_num(fill(dq)), Gp + np.nan_to_num(fill(dp))
-    return {"q0": q0, "p0": p0, "Gq": Gq, "Gp": Gp, "Fq": Fq, "Fp": Fp, "m": np.where(present, masses_of(numbers), 1.0), "use": use}
+    if "masses" in z4:                                       # a file that brings its own masses (water: i-PI's, which made its data)
+        m = np.asarray(z4["masses"], float)
+        assert m.shape == numbers.shape and (m[present] > 0).all(), "the masses of the file do not fit its atoms"
+    else:
+        m = masses_of(numbers)
+    return {"q0": q0, "p0": p0, "Gq": Gq, "Gp": Gp, "Fq": Fq, "Fp": Fp, "m": np.where(present, m, 1.0), "use": use}
 
 
 def atom_terms(a):
@@ -143,6 +172,7 @@ def measures(t):
             "displacement_answered_for_a_true_100": 100 * div(g["dFqdGq"], g["dGq2"]),
             "lean": -div(g["Ge"], g["ee"]),
             "mistake_energy_K": div(g["ee"], per_atom),
+            "true_kinetic_energy_K": div(g["GG"], per_atom),
             "kinetic_energy_minus_exact_K": div(g["FF"] - g["GG"], per_atom),
             "mistake_velocity_A_per_ps": np.sqrt(div(g["ev2"], g["n"])) * VEL,
             "true_velocity_A_per_ps": np.sqrt(div(g["Gv2"], g["n"])) * VEL,
@@ -161,7 +191,7 @@ def report(terms, mask, molecule, rows, rng, draws=DRAWS):
     [value, spread over draws of molecules]; "atoms", "starts", "molecules"."""
     per_start = (terms * mask[:, :, None]).sum(1)
     M = by_molecule_sums(per_start, molecule, rows)
-    out = {"atoms": int(mask[rows].sum()), "starts": int(len(rows)), "molecules": int(len(M))}
+    out = {"atoms": int(mask[rows].sum()), "starts": int(len(rows)), "molecules": int((M[:, 0] > 0).sum())}
     if out["atoms"] == 0:
         return out
     value = measures(M.sum(0))
@@ -173,32 +203,31 @@ def report(terms, mask, molecule, rows, rng, draws=DRAWS):
     return out
 
 
-def hard_atoms(e2m, numbers, molecule):
-    """e2m [S, nmax]: every atom's squared momentum mistake / mass. Returns rank [S, nmax]: the mean of e2m over the
-    other starts of the same molecule (NaN: no atom, or the molecule has one start, or its starts do not list the
-    same atoms in the same order); hard, easy [S, nmax] bool: rank above / at or below the median of the atom's
-    kind (hydrogen, heavier); and the number of starts left out."""
+def hard_atoms(e2m, numbers, molecule, use):
+    """e2m [S, nmax]: every atom's squared momentum mistake / mass; use [S]: the starts that have one. Returns
+    rank [S, nmax]: the mean of e2m over the OTHER usable starts of the same molecule (NaN: no atom, or no other
+    usable start, or the molecule's starts do not list the same atoms in the same order); hard, easy [S, nmax] bool:
+    rank above / at or below the median over the atoms of the same kind (hydrogen, heavier) in the same start;
+    and the number of usable starts without a rank."""
     S = len(numbers)
+    assert S == len(molecule) == len(use)
     rank = np.full(e2m.shape, np.nan)
-    left_out = 0
     for q in sorted(set(molecule.tolist())):
-        rows = np.flatnonzero(molecule == q)
+        rows = np.flatnonzero((molecule == q) & use)
         if len(rows) < 2 or not all(np.array_equal(numbers[rows[0]], numbers[r]) for r in rows):
-            left_out += len(rows)
             continue
-        tot = e2m[rows].sum(0)
         for r in rows:
-            rank[r] = (tot - e2m[r]) / (len(rows) - 1)
+            rank[r] = e2m[rows[rows != r]].mean(0)
     rank[numbers == 0] = np.nan
     hard, easy = np.zeros(e2m.shape, bool), np.zeros(e2m.shape, bool)
-    for kind in (numbers == 1, numbers > 1):
-        got = kind & np.isfinite(rank)
-        if got.any():
-            med = np.median(rank[got])
-            hard |= got & (rank > med)
-            easy |= got & (rank <= med)
-    assert S == len(molecule)
-    return rank, hard, easy, left_out
+    for r in range(S):
+        for kind in (numbers[r] == 1, numbers[r] > 1):
+            got = kind & np.isfinite(rank[r])
+            if got.any():
+                med = np.median(rank[r][got])
+                hard[r] |= got & (rank[r] > med)
+                easy[r] |= got & (rank[r] <= med)
+    return rank, hard, easy, int((use & ~np.isfinite(rank).any(1)).sum())
 
 
 def part_one(z4, run, rng):
@@ -209,17 +238,24 @@ def part_one(z4, run, rng):
     use = a["use"]
     kinds = {"hydrogens": numbers == 1, "heavier atoms": numbers > 1, "all atoms": numbers > 0}
     sets = {"all starts": use, "seen molecules": use & (split == "train"), "unseen molecules": use & (split == "test")}
+    present = numbers > 0
+    T0 = (np.where(present, (a["p0"] ** 2).sum(-1) / a["m"], 0.0)).sum(1) / (3 * KB * present.sum(1))      # temperature of the true start (K)
+    if use.sum() > 1:
+        mid = np.median(T0[use])
+        sets.update({"colder half of the starts": use & (T0 <= mid), "hotter half of the starts": use & (T0 > mid)})
     if run is not None:
         sets.update({"starts whose rollout runs away": use & run, "starts whose rollout does not run away": use & ~run})
-    out = {"starts_left_out_because_the_model_returned_no_number": [int(s) for s in np.flatnonzero(~use)], "sets": {}}
+    out = {"starts_left_out_because_the_model_returned_no_number": [int(s) for s in np.flatnonzero(~use)],
+           "temperature_of_the_starts_K": {"median": float(np.median(T0[use])) if use.any() else None, "lowest": float(T0[use].min()) if use.any() else None,
+                                           "highest": float(T0[use].max()) if use.any() else None}, "sets": {}}
     for sname, rows in sets.items():
         rows = np.flatnonzero(rows)
         if len(rows):
             out["sets"][sname] = {kname: report(terms, kmask, molecule, rows, rng) for kname, kmask in kinds.items()}
     e2m = terms[:, :, TERMS.index("ee")]
-    rank, hard, easy, left_out = hard_atoms(np.where(use[:, None], e2m, np.nan), numbers, molecule)
+    rank, hard, easy, left_out = hard_atoms(e2m, numbers, molecule, use)
     rows = np.flatnonzero(use)
-    out["easy_and_hard_atoms"] = {"starts_left_out_of_the_ranking": int(left_out), "halves": {
+    out["easy_and_hard_atoms"] = {"usable_starts_without_a_ranking": int(left_out), "halves": {
         kname: {"easy": report(terms, kmask & easy, molecule, rows, rng), "hard": report(terms, kmask & hard, molecule, rows, rng)}
         for kname, kmask in list(kinds.items())[:2]}}
     return out, a, terms
@@ -244,12 +280,20 @@ def rollout_arrays(z9):
     assert np.isfinite(fin).all(), "a rollout has no energy at its last followed step"
     run = fin > RUNAWAY_K
     stopped = z9["broke_step"] >= 0
+    lowest = np.array([np.nanmin(dE[:last[s] + 1, s]) for s in range(S)])               # at most 0: the start itself counts
     return {"done": done, "unit": unit, "alive": alive, "K": K, "P": P, "dE": dE, "last": last, "run": run, "stopped": stopped,
+            "lowest": lowest, "rise": dE - lowest[None],
             "neither": ~run & ~stopped, "stride": float(z9["stride_fs"]), "N": N}
 
 
+def climb_starts(r, limit):
+    """Per rollout: the first saved state from which the energy stays more than `limit` above the rollout's own
+    lowest energy; -1 for a rollout that is not a runaway."""
+    return np.where(r["run"], onset_steps(r["rise"], r["last"], limit), -1)
+
+
 def onset_steps(dE, last, limit):
-    """dE [T, S]: energy above the start (K per atom); last [S]: the last followed step. Per start: the first step
+    """dE [T, S]: energy above a reference (K per atom); last [S]: the last followed step. Per start: the first step
     from which the energy stays above `limit` up to the last followed step (one past the last step at which it is
     not above; a step without an energy counts as not above); -1 if the rollout does not end above the limit."""
     out = np.full(dE.shape[1], -1)
@@ -459,12 +503,18 @@ def part_three(z4, z9, r, onset, a, terms, rng):
     # c. the start of the climb
     rows = np.flatnonzero(run)
     ctrl = np.flatnonzero(r["neither"])
+    if len(rows) == 0:
+        out["start_of_the_climb"], out["lined_up_on_the_start_of_the_climb"] = None, None
+        return out
     on = onset[rows]
     assert (on >= 1).all(), "a runaway without a start of its climb"
-    cl = {"limit_K": ONSET_K, "starts_at_fs": {"earliest": float(on.min() * stride), "median": float(np.median(on) * stride), "latest": float(on.max() * stride),
-                                                "each": [float(v * stride) for v in on]},
-          "with_other_limits_median_fs": {str(v): float(np.median(onset_steps(r["dE"], r["last"], v)[rows]) * stride) for v in ONSET_OTHER}}
-    cross = np.array([onset_steps(r["dE"], r["last"], v) for v in CLIMB_K])[:, rows]                       # [limits, runaways]
+    low = r["lowest"][rows]
+    cl = {"limit_K_above_the_rollouts_lowest_energy": ONSET_K,
+          "lowest_energy_before_the_climb_K": {"median": float(np.median(low)), "lowest": float(low.min()), "each": [float(v) for v in low]},
+          "starts_at_fs": {"earliest": float(on.min() * stride), "median": float(np.median(on) * stride), "latest": float(on.max() * stride),
+                           "each": [float(v * stride) for v in on]},
+          "with_other_limits_median_fs": {str(v): float(np.median(climb_starts(r, v)[rows]) * stride) for v in ONSET_OTHER}}
+    cross = np.array([climb_starts(r, v) for v in CLIMB_K])[:, rows]                                        # [limits, runaways]
     full = (cross >= 0).all(0)
     cl["time_between_limits_fs"] = {f"{int(CLIMB_K[i])} to {int(CLIMB_K[i + 1])} K": float(np.median((cross[i + 1] - cross[i])[full]) * stride) if full.any() else None
                                     for i in range(len(CLIMB_K) - 1)}
@@ -472,11 +522,11 @@ def part_three(z4, z9, r, onset, a, terms, rng):
     out["start_of_the_climb"] = cl
 
     # d. lined up on the start of the climb
-    def pad(x):                                                                                             # [done, S] -> [done + 1, S]
-        return np.concatenate([x, np.full((1, S), np.nan)], axis=0)
+    def pad(x):                                            # a measure of the step from state k to k + 1, [done, S] -> [done + 1, S], placed at state k + 1
+        return np.concatenate([np.full((1, S), np.nan), x], axis=0)
     hi, lo = truth_bond_range(z4)
     mH = masses_of(np.array([[1]]))[0, 0]
-    Q = {"energy_above_the_start_K": r["dE"],
+    Q = {"energy_above_the_start_K": r["dE"], "energy_above_its_lowest_K": r["rise"],
          "kinetic_change_K_per_step": pad(dK / r["unit"]), "potential_change_K_per_step": pad(dP / r["unit"]),
          "total_change_K_per_step": pad((dK + dP) / r["unit"]),
          "longest_bond_against_the_longest_in_the_true_trajectory": z9["state_bond_ratio_longest"][:done + 1] / hi[None],
@@ -493,6 +543,7 @@ def part_three(z4, z9, r, onset, a, terms, rng):
     lined = {"offsets_in_steps": list(range(-SPAN, SPAN + 1)), "step_fs": stride, "runaways": int(len(rows)), "others": int(len(ctrl)), "measures": {}}
     for k, X_ in Q.items():
         X_ = np.where(r["alive"], np.asarray(X_, float), np.nan)
+        assert X_.shape == (done + 1, S)
         a_, n_, c_ = lined_up(X_, onset, rows, ctrl)
         lined["measures"][k] = {"runaways": a_, "runaways_with_a_value": n_, "others_at_the_same_steps": c_,
                                 "long_before": window_mean(a_, n_, c_, SPAN, -SPAN, BEFORE[0]),
@@ -519,16 +570,17 @@ def file_checks(z4, z9, a, terms):
 
 def analyse(z4, z9, seed=0):
     rng = np.random.default_rng(seed)
+    assert all(np.shape(z4[k]) == np.shape(z9[k]) and np.array_equal(z4[k], z9[k]) for k in ("numbers", "molecule", "split")), \
+        "the two files do not hold the same starts"
     r = rollout_arrays(z9)
-    onset = onset_steps(r["dE"], r["last"], ONSET_K)
+    onset = climb_starts(r, ONSET_K)
     one, a, terms = part_one(z4, r["run"], rng)
     checks = file_checks(z4, z9, a, terms)
-    assert checks["the_two_files_hold_the_same_starts"], "the two files do not hold the same starts"
     return {"checks": checks, "one_step_from_a_true_state": one, "energy_per_step": part_two(z9, r, onset, a, terms, rng),
             "runaways": part_three(z4, z9, r, onset, a, terms, rng)}
 
 
-def one_step_report(numbers, split, molecule, q0, p0, Gq, Gp, Fq, Fp, VG, VF, rng):
+def one_step_report(numbers, split, molecule, q0, p0, Gq, Gp, Fq, Fp, VG, VF, rng, masses=None):
     """Part 1 for one model, and the energy of its state against the exact state. q0, p0: the true starts; Gq, Gp:
     the exact states after the model's step length; Fq, Fp: the model's states (a start whose state is not a number
     is left out); VG, VF [S]: potential energy (eV) of the exact and of the model's state."""
@@ -536,6 +588,8 @@ def one_step_report(numbers, split, molecule, q0, p0, Gq, Gp, Fq, Fp, VG, VF, rn
     zero = np.where(present[:, :, None], 0.0, np.nan) * np.ones((1, 1, 3))
     z = {"numbers": numbers, "split": split, "molecule": molecule, "truth_q": np.stack([q0, Gq]), "truth_p": np.stack([p0, Gp]),
          "model_dq": np.stack([zero, np.asarray(Fq, float) - np.asarray(Gq, float)]), "model_dp": np.stack([zero, np.asarray(Fp, float) - np.asarray(Gp, float)])}
+    if masses is not None:
+        z["masses"] = masses
     one, a, terms = part_one(z, None, rng)
     unit = 1.5 * KB * present.sum(1)
     kin = 0.5 * (terms[:, :, TERMS.index("FF")].sum(1) - terms[:, :, TERMS.index("GG")].sum(1))
@@ -557,26 +611,41 @@ def published_models(m, e, rng):
     """m, e: the arrays of model_states.npz and exact_states.npz -> {"<step> fs": one_step_report}."""
     steps = sorted(int(k[2:]) for k in m if k.startswith("q_") and k[2:].isdigit())
     assert steps, "the file of model states holds no step length"
+    present = m["numbers"] > 0
+    for step in steps:                                      # the file of exact states names no starts: it must at least fit these
+        assert e[f"q_{step}"].shape == m["q0"].shape and np.isfinite(e[f"q_{step}"][present]).all(), f"the exact states at {step} fs do not fit the starts"
+    moved = np.linalg.norm(np.asarray(e[f"q_{steps[0]}"], float) - np.asarray(m["q0"], float), axis=-1)[present].max()
+    assert moved < 0.25 * steps[0], (f"an atom of the exact state at {steps[0]} fs is {moved:.2f} A from its start (more than 250 A per ps): "
+                                     "the two files do not hold the same starts in the same order")
     return {f"{step} fs": one_step_report(m["numbers"], m["split"], m["molecule"], m["q0"], m["p0"], e[f"q_{step}"], e[f"p_{step}"], m[f"q_{step}"], m[f"p_{step}"],
                                           e[f"potential_eV_{step}"], e[f"model_potential_eV_{step}"], rng) for step in steps}
 
 
 def own_models(f, rng):
-    """f: the arrays of eval/one_step_own_organic.py's file -> {label: one_step_report}."""
-    return {str(lab): one_step_report(f["numbers"], f["split"], f["molecule"], f["q0"], f["p0"], f["q_exact"], f["p_exact"], f[f"q_{lab}"], f[f"p_{lab}"],
-                                      f["potential_eV_exact"], f[f"potential_eV_{lab}"], rng) for lab in f["labels"].tolist()}
+    """f: the arrays of the file of eval/one_step_own_organic.py (one exact state for all models: q_exact, ...) or of
+    eval/one_step_own_water.py (models of several step lengths: step_fs per label and q_exact_<step>, ...; its own
+    masses) -> {label: one_step_report}."""
+    out = {}
+    for i, lab in enumerate(f["labels"].tolist()):
+        x = "exact" if "step_fs" not in f else "exact_%d" % int(f["step_fs"][i])
+        assert "step_fs" not in f or float(f["step_fs"][i]) == int(f["step_fs"][i]), "a step length that is not a whole number of fs"
+        out[str(lab)] = one_step_report(f["numbers"], f["split"], f["molecule"], f["q0"], f["p0"], f[f"q_{x}"], f[f"p_{x}"], f[f"q_{lab}"], f[f"p_{lab}"],
+                                        f[f"potential_eV_{x}"], f[f"potential_eV_{lab}"], rng, masses=f["masses"] if "masses" in f else None)
+    return out
 
 
 def print_one_step(name, one):
     for sname, kinds in one["sets"].items():
         for kname, w in kinds.items():
+            if "lean" not in w:
+                continue
             print(f"{name}, {sname}, {kname}: for a true speed of 100 the model answers {w['speed_answered_for_a_true_100'][0]:.2f} +- "
                   f"{w['speed_answered_for_a_true_100'][1]:.2f}; lean {w['lean'][0]:.2f} +- {w['lean'][1]:.2f}; mistake energy {w['mistake_energy_K'][0]:.2f} K; "
                   f"kinetic energy against the exact step {w['kinetic_energy_minus_exact_K'][0]:+.2f} K")
     for kname, h in one["easy_and_hard_atoms"]["halves"].items():
         for x in ("easy", "hard"):
             w = h[x]
-            if w["atoms"]:
+            if "lean" in w:
                 print(f"{name}, {x} {kname}: answers {w['speed_answered_for_a_true_100'][0]:.2f} +- {w['speed_answered_for_a_true_100'][1]:.2f} for 100; "
                       f"lean {w['lean'][0]:.2f} +- {w['lean'][1]:.2f}; mistake energy {w['mistake_energy_K'][0]:.2f} K")
     for sname, v in one.get("energy_of_the_models_state_minus_the_exact_states_K", {}).items():
@@ -595,76 +664,90 @@ R09_KEYS = ("steps_done", "stride_fs", "numbers", "split", "molecule", "alive_at
 # ----------------------------------------------------------------------------------------------------------------
 
 def made_up(rng, n_mol=40, steps=200, kind="noise"):
-    """Made-up files in the layouts of R04 and R09. Every molecule has 3 starts. kind: how the model's step is made
-    ("noise": truth + a random mistake; "centre": the truth is the answer + a random part; "share": 0.9 x truth)."""
+    """Made-up files in the layouts of R04 and R09. Every molecule has 3 starts and is a chain of atoms 1 A apart.
+    kind: how the model's step is made ("noise": truth + a random mistake; "centre": the truth is the answer + a
+    random part; "share": 0.9 x truth). Unseen molecules have twice the mistake of seen ones; every second atom
+    has three times the mistake of its neighbours. The true trajectory has four frames: the start, the exact step,
+    every bond 5% longer, every bond 10% shorter."""
     S, nmax = 3 * n_mol, 12
     numbers = np.zeros((S, nmax), np.int32)
     molecule = np.array([f"mol{i:02d}" for i in range(n_mol) for _ in range(3)])
     split = np.array(["train" if i < n_mol // 2 else "test" for i in range(n_mol) for _ in range(3)])
     for i in range(n_mol):
-        n = int(rng.integers(6, nmax + 1))
+        n = int(rng.integers(8, nmax + 1))
         row = np.array([6, 8, 7][: 1 + i % 3] + [6] * 2 + [1] * (n - 3 - i % 3))
         numbers[3 * i:3 * i + 3, :n] = row
     present = numbers > 0
     m = np.where(present, masses_of(numbers), 1.0)
-    hard = (np.arange(nmax)[None] % 2 == 0) & present                                   # every second atom has a mistake three times larger
-    q = np.full((3, S, nmax, 3), np.nan)
-    p = np.full((3, S, nmax, 3), np.nan)
-    q[0][present] = rng.normal(size=(present.sum(), 3)) * 3
-    p[0][present] = (rng.normal(size=(present.sum(), 3)) * np.sqrt(m[present] * 0.03)[:, None])
-    size = (np.sqrt(m * 0.03) * np.where(hard, 0.45, 0.15))[:, :, None]
+    hard = (np.arange(nmax)[None] % 2 == 0) & present
+    q = np.full((4, S, nmax, 3), np.nan)
+    p = np.full((4, S, nmax, 3), np.nan)
+    chain = np.zeros((S, nmax, 3))
+    chain[:, :, 0] = np.arange(nmax)[None]
+    centre = rng.uniform(-5, 5, size=(S, 1, 3))
+    q0 = chain + 0.02 * rng.normal(size=chain.shape)
+    p0 = rng.normal(size=chain.shape) * np.sqrt(m * 0.03)[:, :, None]
+    size = (np.sqrt(m * 0.03) * np.where(hard, 0.45, 0.15) * np.where(split == "test", 2.0, 1.0)[:, None])[:, :, None]
     if kind == "centre":
-        Fp = p[0] * 0.8 + rng.normal(size=p[0].shape) * np.sqrt(m * 0.01)[:, :, None]
-        Gp = Fp + rng.normal(size=p[0].shape) * size
+        Fp = p0 * 0.8 + rng.normal(size=p0.shape) * np.sqrt(m * 0.01)[:, :, None]
+        Gp = Fp + rng.normal(size=p0.shape) * size
     else:
-        Gp = p[0] * 0.8 + rng.normal(size=p[0].shape) * np.sqrt(m * 0.01)[:, :, None]
-        Fp = 0.9 * Gp if kind == "share" else Gp + rng.normal(size=p[0].shape) * size
-    Gq = q[0] + 0.1 * rng.normal(size=q[0].shape)
-    Fq = Gq + 0.01 * rng.normal(size=q[0].shape)
-    q[1], p[1] = Gq, Gp
-    q[2], p[2] = q[0] + 0.2 * (Gq - q[0]), p[0]
+        Gp = p0 * 0.8 + rng.normal(size=p0.shape) * np.sqrt(m * 0.01)[:, :, None]
+        Fp = 0.9 * Gp if kind == "share" else Gp + rng.normal(size=p0.shape) * size
+    Gq = q0 + 0.005 * rng.normal(size=q0.shape)
+    Fq = Gq + 0.01 * rng.normal(size=q0.shape)
+    for k, (a, b) in enumerate(((q0, p0), (Gq, Gp), (1.05 * q0, p0), (0.9 * q0, p0))):
+        q[k][present], p[k][present] = (a + centre)[present], b[present]
     dq, dp = np.full(q.shape, np.nan, np.float32), np.full(q.shape, np.nan, np.float32)
     dq[0][present], dp[0][present] = 0, 0
-    dq[1], dp[1] = (Fq - Gq).astype(np.float32), (Fp - Gp).astype(np.float32)
+    dq[1][present], dp[1][present] = (Fq - Gq)[present], (Fp - Gp)[present]
     z4 = {"numbers": numbers, "split": split, "molecule": molecule, "stride_fs": np.array(8.0), "truth_q": q, "truth_p": p, "model_dq": dq, "model_dp": dp}
 
     N = present.sum(1)
     unit = 1.5 * KB * N
-    Fp32 = np.where(present[:, :, None], Gp + dp[1].astype(float), 0.0)
+    Fp32 = np.where(present[:, :, None], np.nan_to_num(p[1]) + np.nan_to_num(dp[1].astype(float)), 0.0)
     K = np.zeros((steps + 1, S))
-    K[0] = (np.where(present, (np.nan_to_num(p[0]) ** 2).sum(-1) / m, 0.0)).sum(1) / 2
+    K[0] = (np.where(present, (p0 ** 2).sum(-1) / m, 0.0)).sum(1) / 2
     K[1:] = ((Fp32 ** 2).sum(-1) / m * present).sum(1) / 2
-    P = np.zeros((steps + 1, S))
     run = np.zeros(S, bool)
     run[3 * (n_mol - 4):] = True                                                        # the last four molecules: every start runs away
     run[3 * (n_mol - 5)] = True                                                         # one more molecule: one start of three
-    onset = np.where(run, 40 + 7 * (np.arange(S) % 5), -1)
+    onset = np.where(run, 33 + 8 * (np.arange(S) % 5), -1)
+    cooled = np.where(run & (np.arange(S) % 2 == 0), 125.0, 0.0)                        # every second runaway loses 125 K per atom before it climbs
     k = np.arange(steps + 1)[:, None]
-    climb = np.where(run[None] & (k >= onset[None]), 60.0 * 2.0 ** ((k - onset[None]) / 10.0), 0.0)        # K per atom above the start
-    E = (K[0] + P[0])[None] + climb * unit[None] + np.where(run[None], 0.0, 0.2 * k * unit[None])           # the others: +0.2 K per step
-    P = E - K
+    rel = np.where(k < onset[None], -cooled[None] * k / np.maximum(onset[None] - 1, 1), -cooled[None] + 60.0 * 2.0 ** ((k - onset[None]) / 10.0))
+    rel = np.where(run[None], rel, 0.2 * k)                                             # the others: +0.2 K per atom and step
     alive = np.ones((steps + 1, S), bool)
     broke = np.full(S, -1)
     s_stop = 3 * (n_mol - 1)                                                            # one runaway is stopped at step 150
     alive[151:, s_stop], broke[s_stop] = False, 150
-    s_dip = 3 * (n_mol - 2)                                                             # one runaway is above the limit early, then below again
-    E[5:9, s_dip] += 80.0 * unit[s_dip]
-    P = E - K
-    P[~alive], Kf = np.nan, K.copy()
-    Kf[~alive] = np.nan
-    meas = (np.arange(steps)[:, None, None] < 32) | ((np.arange(steps)[:, None, None] % 16) < 2)
-    off = (np.arange(steps)[:, None] - onset[None]).astype(float)                       # steps since the start of the climb (runaways)
-    share = np.where(run[None], np.where(off >= 0, 1.2, 0.97), 0.98)[:, :, None] * np.ones((1, 1, 2))
-    share = np.where(meas & alive[:-1, :, None], share, np.nan)
-    bond = np.where(run[None], 1.0 + 0.001 * np.clip(np.arange(steps + 1)[:, None] - onset[None], 0, None), 1.0)
+    s_dip = 3 * (n_mol - 2) + 1                                                         # one runaway is above the limit early, then below again
+    rel[5:9, s_dip] += 80.0
+    s_quiet = 0                                                                         # one rollout stops at step 100 without running away (+3 K per step)
+    rel[:, s_quiet] = 3.0 * k[:, 0]
+    alive[101:, s_quiet], broke[s_quiet] = False, 100
+    E = (K[0])[None] + rel * unit[None]
+    P, Kf = E - K, K.copy()
+    P[~alive], Kf[~alive] = np.nan, np.nan
+    step = np.arange(steps)[:, None]
+    meas = ((step < 32) | ((step % 16) < 2)) & alive[:-1] & alive[1:]
+    climbing = run[None] & (step >= onset[None] - 1)                                    # the step from state onset - 1 is the first that adds energy
+
+    def two(h, x):                                                                      # [steps, S, 2]: hydrogens, heavier atoms; NaN where not measured
+        return np.where(meas[:, :, None], np.stack([h, x], axis=-1), np.nan)
+    share = two(np.where(climbing, 1.20, np.where(run[None], 0.97, 0.98)), np.where(climbing, 1.19, np.where(run[None], 0.96, 0.97)))
+    one = np.ones((steps, S))
+    lags = np.array([0.5, 0.3, 0.1])[None, None, :, None]
+    alike = np.where(meas[:, :, None, None], lags + np.array([0.0, 0.05])[None, None, None, :], np.nan)
+    bond = np.where(run[None], 1.05 * (1.0 + 0.001 * np.clip(k - onset[None], 0, None)), 1.0)
     z9 = {"steps_done": np.array(steps), "stride_fs": np.array(8.0), "numbers": numbers, "split": split, "molecule": molecule, "alive_at": alive,
           "broke_step": broke, "state_potential_eV": P, "state_kinetic_eV": Kf, "state_bond_ratio_longest": np.where(alive, bond, np.nan),
-          "state_bond_ratio_shortest": np.where(alive, 1.0, np.nan), "state_closest_pair_A": np.where(alive, 1.0, np.nan),
-          "mistake_position_A": np.where(np.isfinite(share), 0.01, np.nan), "mistake_momentum": np.where(np.isfinite(share), 0.02, np.nan),
-          "share_of_true_momentum": share, "share_of_true_displacement": share,
-          "alike_position": np.where(np.isfinite(share), 0.5, np.nan)[:, :, None, :] * np.ones((1, 1, 3, 1)),
-          "alike_momentum": np.where(np.isfinite(share), 0.5, np.nan)[:, :, None, :] * np.ones((1, 1, 3, 1))}
-    return z4, z9, {"run": run, "onset": onset, "hard": hard, "s_stop": s_stop, "s_dip": s_dip, "unit": unit}
+          "state_bond_ratio_shortest": np.where(alive, 0.45, np.nan), "state_closest_pair_A": np.where(alive, 1.0, np.nan),
+          "mistake_position_A": two(0.01 * one, 0.004 * one), "mistake_momentum": two(0.02 * one, 0.05 * one),
+          "share_of_true_momentum": share, "share_of_true_displacement": share - 0.5,
+          "alike_position": alike + 0.2, "alike_momentum": alike}
+    return z4, z9, {"run": run, "onset": onset, "hard": hard, "s_stop": s_stop, "s_dip": s_dip, "s_quiet": s_quiet, "unit": unit, "cooled": cooled, "rel": rel,
+                    "alive": alive, "meas": meas}
 
 
 def selftest():
@@ -681,10 +764,11 @@ def selftest():
          "q0": np.zeros((1, 1, 3)), "Gq": np.array([[[0.2, 0, 0]]]), "Fq": np.array([[[0.1, 0.1, 0]]])}
     v = measures(atom_terms(a)[0, 0])
     per = 2 * 1.5 * KB
-    check("one atom by hand: speed 66.67, change 50, displacement 50, lean 1.5, mistake energy and kinetic change",
+    check("one atom by hand: speed 66.67, change 50, displacement 50, lean 1.5, mistake energy, true kinetic energy and kinetic change",
           abs(v["speed_answered_for_a_true_100"] - 200 / 3) < 1e-9 and abs(v["change_of_momentum_answered_for_a_true_100"] - 50) < 1e-9
           and abs(v["displacement_answered_for_a_true_100"] - 50) < 1e-9 and abs(v["lean"] - 1.5) < 1e-12
           and abs(v["mistake_energy_K"] - 1.0 / per) < 1e-9 and abs(v["kinetic_energy_minus_exact_K"] - (-2.0 / per)) < 1e-9
+          and abs(v["true_kinetic_energy_K"] - 4.5 / per) < 1e-9
           and abs(v["mistake_velocity_A_per_ps"] - np.sqrt(2) / 2 * VEL) < 1e-9 and abs(v["mistake_position_A"] - np.sqrt(0.02)) < 1e-12)
 
     res = {}
@@ -692,17 +776,26 @@ def selftest():
         z4, z9, known = made_up(np.random.default_rng(2), kind=kind)
         res[kind] = (analyse(z4, z9), z4, z9, known)
     for kind, (out, z4, z9, known) in res.items():
-        allv = out["one_step_from_a_true_state"]["sets"]["all starts"]
-        ident = all(abs(w["kinetic_energy_minus_exact_K"][0] - w["mistake_energy_K"][0] * (1 - 2 * w["lean"][0])) < 1e-6 * abs(w["mistake_energy_K"][0])
-                    for sets in out["one_step_from_a_true_state"]["sets"].values() for w in sets.values())
-        check(f"{kind}: kinetic change = mistake energy x (1 - 2 lean) in every set and kind of atom", ident)
-        check(f"{kind}: the checks between the two files pass", all(v for k, v in out["checks"].items() if k.endswith("agrees") or k.startswith("the_two")))
+        one = out["one_step_from_a_true_state"]
+        allv = one["sets"]["all starts"]
+        every = [w for sets in one["sets"].values() for w in sets.values()] + [h[x] for h in one["easy_and_hard_atoms"]["halves"].values() for x in h]
+        check(f"{kind}: kinetic change = mistake energy x (1 - 2 lean), and speed = 100 x (1 - lean x mistake energy / true kinetic energy), everywhere",
+              all(abs(w["kinetic_energy_minus_exact_K"][0] - w["mistake_energy_K"][0] * (1 - 2 * w["lean"][0])) < 1e-6 * abs(w["mistake_energy_K"][0])
+                  and abs(w["speed_answered_for_a_true_100"][0] - 100 * (1 - w["lean"][0] * w["mistake_energy_K"][0] / w["true_kinetic_energy_K"][0])) < 1e-6
+                  for w in every) and len(every) == 7 * 3 + 4)
+        check(f"{kind}: the checks between the two files pass", out["checks"]["kinetic_energy_at_the_start_agrees"] and out["checks"]["kinetic_energy_after_one_step_agrees"])
         lean, sp = allv["all atoms"]["lean"], allv["hydrogens"]["speed_answered_for_a_true_100"]
+        h = one["easy_and_hard_atoms"]["halves"]["hydrogens"]
         if kind == "noise":
             check("noise: lean 0 within 4 spreads, spread below 0.1; speed answered 100 within 4 spreads", abs(lean[0]) < 4 * lean[1] and lean[1] < 0.1 and abs(sp[0] - 100) < 4 * sp[1])
+            se, un = one["sets"]["seen molecules"]["all atoms"], one["sets"]["unseen molecules"]["all atoms"]
+            check("noise: unseen molecules (made with twice the mistake) have about four times the mistake energy of seen ones; 20 molecules each",
+                  3 < un["mistake_energy_K"][0] / se["mistake_energy_K"][0] < 5 and se["molecules"] == 20 and un["molecules"] == 20 and se["starts"] == 60)
+            co, ho = one["sets"]["colder half of the starts"]["all atoms"], one["sets"]["hotter half of the starts"]["all atoms"]
+            check("noise: the colder and hotter halves split the starts in two, and the hotter half has the larger true kinetic energy",
+                  co["starts"] + ho["starts"] == 120 and abs(co["starts"] - ho["starts"]) <= 1 and ho["true_kinetic_energy_K"][0] > co["true_kinetic_energy_K"][0])
         if kind == "centre":
             check("centre: lean 1 within 4 spreads, spread below 0.1; speed answered below 100", abs(lean[0] - 1) < 4 * lean[1] and lean[1] < 0.1 and sp[0] < 100 - 4 * sp[1])
-            h = out["one_step_from_a_true_state"]["easy_and_hard_atoms"]["halves"]["hydrogens"]
             check("centre: the ranking finds the atoms with the larger mistake (hard half: mistake energy more than 3 times the easy half's)",
                   h["hard"]["mistake_energy_K"][0] > 3 * h["easy"]["mistake_energy_K"][0])
             check("centre: lean 1 in both halves, and the hard half answers a lower speed",
@@ -710,70 +803,136 @@ def selftest():
                   and h["hard"]["speed_answered_for_a_true_100"][0] < h["easy"]["speed_answered_for_a_true_100"][0] - 1)
         if kind == "share":
             check("share: speed answered 90 and lean 10 exactly", abs(sp[0] - 90) < 1e-4 and abs(lean[0] - 10) < 1e-3)
-            h = out["one_step_from_a_true_state"]["easy_and_hard_atoms"]["halves"]["hydrogens"]
             check("share: the two halves answer the same speed", abs(h["hard"]["speed_answered_for_a_true_100"][0] - h["easy"]["speed_answered_for_a_true_100"][0]) < 1e-4)
 
     out, z4, z9, known = res["noise"]
-    # the ranking never uses the measured start
-    e2m = np.array([[1.0, 5.0], [2.0, 7.0], [4.0, 100.0], [9.0, 9.0]])
-    nums = np.array([[1, 1], [1, 1], [1, 1], [1, 1]])
-    rank, hard, easy, left = hard_atoms(e2m, nums, np.array(["a", "a", "a", "b"]))
-    check("ranking by hand: mean of the other starts; a molecule with one start is left out",
-          np.allclose(rank[:3], [[3.0, 53.5], [2.5, 52.5], [1.5, 6.0]]) and np.isnan(rank[3]).all() and left == 1 and hard.sum() == 3 and easy.sum() == 3
-          and not hard[3].any() and not easy[3].any())
-    rank2, _, _, left2 = hard_atoms(e2m[:3], np.array([[1, 1], [1, 6], [1, 1]]), np.array(["a", "a", "a"]))
+    # the ranking: only other usable starts, and the median inside the start, per kind of atom
+    e2m = np.array([[1.0, 5.0, 10.0, 20.0], [2.0, 7.0, 30.0, 12.0], [4.0, 100.0, 50.0, 70.0], [9.0, 9.0, 9.0, 9.0], [3.0, 1.0, 1.0, 1.0]])
+    nums = np.array([[1, 1, 6, 8]] * 5)
+    mol = np.array(["a", "a", "a", "b", "a"])
+    rank, hard, easy, left = hard_atoms(e2m, nums, mol, np.array([True, True, True, True, False]))
+    check("ranking by hand: mean of the other usable starts; hard = above the median of its kind inside the start; one start alone has no rank",
+          np.allclose(rank[:3], [[3.0, 53.5, 40.0, 41.0], [2.5, 52.5, 30.0, 45.0], [1.5, 6.0, 20.0, 16.0]]) and np.isnan(rank[3:]).all() and left == 1
+          and np.array_equal(hard[:3], [[False, True, False, True], [False, True, False, True], [False, True, True, False]])
+          and np.array_equal(easy[:3], ~hard[:3]) and not hard[3:].any() and not easy[3:].any())
+    rank2, _, _, left2 = hard_atoms(e2m[:3], np.array([[1, 1, 6, 8], [1, 6, 6, 8], [1, 1, 6, 8]]), np.array(["a", "a", "a"]), np.ones(3, bool))
     check("ranking: a molecule whose starts list different atoms is left out", np.isnan(rank2).all() and left2 == 3)
+    big = e2m.copy()
+    big[0] *= 1e6
+    rank3, hard3, _, _ = hard_atoms(big, nums, mol, np.array([True, True, True, True, False]))
+    check("ranking: the measured start's own mistake changes neither its rank nor its halves", np.array_equal(rank3[0], rank[0]) and np.array_equal(hard3[0], hard[0]))
 
     r = rollout_arrays(z9)
-    onset = onset_steps(r["dE"], r["last"], ONSET_K)
-    check("runaways and the start of the climb are found, also after an early rise that came back and for a stopped rollout",
-          np.array_equal(r["run"], known["run"]) and np.array_equal(onset[known["run"]], known["onset"][known["run"]]) and (onset[~known["run"]] == -1).all()
-          and r["last"][known["s_stop"]] == 150 and r["stopped"][known["s_stop"]] and not r["neither"][known["s_stop"]])
-    check("onset by hand", np.array_equal(onset_steps(np.array([[0.0, 0, 0], [60, 60, 10], [10, 70, 70], [70, np.nan, 20], [80, 90, 51]]).reshape(5, 3),
-                                                      np.array([4, 4, 4]), 50.0), [3, 4, 4]))
+    onset = climb_starts(r, ONSET_K)
+    run = known["run"]
+    check("runaways and the start of the climb are found: after cooling first, after an early rise that came back, for a stopped rollout; none for the others",
+          np.array_equal(r["run"], run) and np.array_equal(onset[run], known["onset"][run]) and (onset[~run] == -1).all()
+          and r["last"][known["s_stop"]] == 150 and r["stopped"][known["s_stop"]] and not r["neither"][known["s_stop"]]
+          and not r["neither"][known["s_quiet"]] and not r["run"][known["s_quiet"]] and np.allclose(r["lowest"][run], -known["cooled"][run])
+          and r["neither"].sum() == len(run) - run.sum() - 1)
+    check("onset by hand (the last time the energy is not above the limit, not the first time it is above)",
+          np.array_equal(onset_steps(np.array([[0.0, 0, 0], [60, 60, 10], [10, 70, 70], [70, np.nan, 20], [80, 90, 51]]).reshape(5, 3), np.array([4, 4, 4]), 50.0), [3, 4, 4]))
     cl = out["runaways"]["start_of_the_climb"]
-    check("time between limits for an energy that doubles every 10 steps: 64, 80, 80 fs",
-          cl["time_between_limits_fs"] == {"50 to 100 K": 64.0, "100 to 200 K": 80.0, "200 to 400 K": 80.0} and cl["runaways_that_pass_every_limit"] == int(known["run"].sum()))
+    check("time between limits for an energy that doubles every 10 steps, counted from each rollout's lowest energy: 64, 80, 80 fs",
+          cl["time_between_limits_fs"] == {"50 to 100 K": 64.0, "100 to 200 K": 80.0, "200 to 400 K": 80.0} and cl["runaways_that_pass_every_limit"] == int(run.sum())
+          and np.allclose(cl["lowest_energy_before_the_climb_K"]["each"], -known["cooled"][run]) and np.allclose(cl["starts_at_fs"]["each"], 8.0 * known["onset"][run]))
     li = out["runaways"]["lined_up_on_the_start_of_the_climb"]
-    e = li["measures"]["energy_above_the_start_K"]
+    M = li["measures"]
     t0 = SPAN
-    check("lined up: energy 0 one step before the climb, 60 at its start, 120 ten steps later; the others at the same steps",
-          abs(e["runaways"][t0 - 1]) < 1e-6 and abs(e["runaways"][t0] - 60) < 1e-6 and abs(e["runaways"][t0 + 10] - 120) < 1e-6
-          and e["runaways_with_a_value"][t0] == int(known["run"].sum())
-          and abs(e["others_at_the_same_steps"][t0] - 0.2 * known["onset"][known["run"]].mean()) < 1e-6)
-    sh = li["measures"]["speed_answered_for_a_true_100_hydrogens"]
-    rows = np.flatnonzero(known["run"])
-    n_meas = sum(1 for s in rows if (known["onset"][s] < 32 or known["onset"][s] % 16 < 2))
-    check("lined up: a measure saved only at some steps is averaged over the runaways that have it (97 before, 120 after, 98 for the others)",
-          sh["runaways_with_a_value"][t0] == n_meas and abs(sh["just_before"][0] - 97) < 1e-9 and abs(sh["just_after"][0] - 120) < 1e-9
-          and abs(sh["just_after"][1] - 98) < 1e-9 and abs(sh["long_before"][0] - 97) < 1e-9)
+    rows, others = np.flatnonzero(run), np.flatnonzero(r["neither"])
+    e, eh = M["energy_above_the_start_K"], M["energy_above_its_lowest_K"]
+    check("lined up, energy above the lowest: 0 one step before the climb, 60 at its start, 120 ten steps later; above the start: lower by the cooling",
+          abs(eh["runaways"][t0 - 1]) < 1e-6 and abs(eh["runaways"][t0] - 60) < 1e-6 and abs(eh["runaways"][t0 + 10] - 120) < 1e-6
+          and abs(e["runaways"][t0] - (60 - known["cooled"][rows].mean())) < 1e-6 and e["runaways_with_a_value"][t0] == len(rows))
+    check("lined up: the others are the rollouts that neither run away nor stop, at the same steps (+0.2 K per step)",
+          abs(e["others_at_the_same_steps"][t0] - 0.2 * known["onset"][rows].mean()) < 1e-6 and li["others"] == len(others) and li["runaways"] == len(rows))
+    tc = M["total_change_K_per_step"]
+    want_before = np.mean([-known["cooled"][s] / (known["onset"][s] - 1) for s in rows])
+    check("lined up, a measure of a step sits at the state the step ends in: the step that takes the energy over the limit is at offset 0 (+60 K), "
+          "and 'just before' holds only the cooling steps",
+          abs(tc["runaways"][t0] - 60) < 1e-6 and abs(tc["runaways"][t0 - 1] - want_before) < 1e-6 and abs(tc["just_before"][0] - want_before) < 1e-6
+          and tc["runaways"][t0 - SPAN] is not None and abs(tc["others_at_the_same_steps"][t0] - 0.2) < 1e-6)
+    sh, sx = M["speed_answered_for_a_true_100_hydrogens"], M["speed_answered_for_a_true_100_heavier_atoms"]
+    n_meas = int(sum(known["meas"][known["onset"][s] - 1, s] for s in rows))
+    check("lined up, a measure saved only at some steps: counted where it exists; hydrogens 97 before and 120 from the step that starts the climb, "
+          "heavier atoms 96 and 119, the others 98 and 97",
+          0 < n_meas < len(rows) and sh["runaways_with_a_value"][t0] == n_meas and abs(sh["runaways"][t0] - 120) < 1e-9
+          and abs(sh["just_before"][0] - 97) < 1e-9 and abs(sh["just_after"][0] - 120) < 1e-9 and abs(sh["long_before"][0] - 97) < 1e-9
+          and abs(sx["just_before"][0] - 96) < 1e-9 and abs(sx["just_after"][0] - 119) < 1e-9 and abs(sh["just_after"][1] - 98) < 1e-9 and abs(sx["just_after"][1] - 97) < 1e-9
+          and abs(M["displacement_answered_for_a_true_100_hydrogens"]["just_after"][0] - 70) < 1e-9)
+    mH = masses_of(np.array([[1]]))[0, 0]
+    check("lined up: mistake sizes by kind of atom, the hydrogen velocity (momentum / mass), and 'like the one before' is the lag of one step",
+          abs(M["position_mistake_A_hydrogens"]["just_before"][0] - 0.01) < 1e-12 and abs(M["position_mistake_A_heavier_atoms"]["just_before"][0] - 0.004) < 1e-12
+          and abs(M["velocity_mistake_A_per_ps_hydrogens"]["just_before"][0] - 0.02 / mH * VEL) < 1e-9
+          and abs(M["momentum_mistake_like_the_one_before_hydrogens"]["just_before"][0] - 0.5) < 1e-12
+          and abs(M["momentum_mistake_like_the_one_before_heavier_atoms"]["just_before"][0] - 0.55) < 1e-12
+          and abs(M["position_mistake_like_the_one_before_hydrogens"]["just_before"][0] - 0.7) < 1e-12)
+    hi, lo = truth_bond_range(z4)
+    lb, sb = M["longest_bond_against_the_longest_in_the_true_trajectory"], M["shortest_bond_against_the_shortest_in_the_true_trajectory"]
+    check("bonds: the true trajectory's range is 1.05 and 0.9 for every start; the rollout's longest bond is read against 1.05, its shortest against 0.9",
+          np.allclose(hi, 1.05) and np.allclose(lo, 0.9) and abs(lb["runaways"][t0 + 10] - 1.01) < 1e-9 and abs(lb["runaways"][t0 - 1] - 1.0) < 1e-9
+          and abs(lb["others_at_the_same_steps"][t0] - 1 / 1.05) < 1e-9 and abs(sb["runaways"][t0] - 0.5) < 1e-9)
     a_, n_, c_ = lined_up(np.array([[1.0, 10], [2, 20], [3, 30], [np.nan, 40]]), np.array([2, -1]), [0], [1], span=2)
     check("lined up by hand", a_ == [1.0, 2.0, 3.0, None, None] and n_ == [1, 1, 1, 0, 0] and c_ == [10.0, 20.0, 30.0, None, None]
           and window_mean(a_, n_, c_, 2, -2, 0) == [1.5, 15.0, 2] and window_mean(a_, n_, c_, 2, 1, 3) == [None, None, 0])
-    w = out["energy_per_step"]["sets"]["rollouts that neither run away nor stop"]["windows"]
-    check("energy per step: +0.2 K per atom and step for the others in every window after the first step",
+
+    def by_hand(rows_, lo_, hi_, before_climb):                                         # plain loops over the made-up energies (K per atom)
+        num = den = 0.0
+        for s in rows_:
+            for k in range(lo_, hi_):
+                if known["alive"][k, s] and known["alive"][k + 1, s] and (not before_climb or k + 1 < known["onset"][s]):
+                    num += (known["rel"][k + 1, s] - known["rel"][k, s]) * known["unit"][s]
+                    den += known["unit"][s]
+        return num / den if den else None
+    sets = out["energy_per_step"]["sets"]
+    w = sets["rollouts that neither run away nor stop"]["windows"]
+    check("energy per step: +0.2 K per atom and step for the others in every window",
           all(abs(w[k]["total"][0] - 0.2) < 1e-9 for k in w) and list(w) == ["steps 0 to 0", "steps 1 to 23", "steps 24 to 124", "steps 125 to 199"])
-    wr = out["energy_per_step"]["sets"]["runaways, before the climb starts"]["windows"]
-    check("energy per step: 0 for the runaways before the climb (the early rise that came back sums to 0)", all(abs(v["total"][0]) < 1e-9 for v in wr.values() if v["total"][2])
-          and wr["steps 125 to 199"]["total"] == [None, None, 0] and wr["steps 1 to 23"]["total"][2] > 0)
-    f = out["energy_per_step"]["first_step_against_the_exact_step"]["rollouts that neither run away nor stop"]
-    all_ = out["one_step_from_a_true_state"]["sets"]["starts whose rollout does not run away"]["all atoms"]
-    check("first step: kinetic part against the exact step equals part 1's, and total = kinetic + potential",
+    wr, wa = sets["runaways, before the climb starts"]["windows"], sets["all rollouts"]["windows"]
+    spans = {"steps 0 to 0": (0, 1), "steps 1 to 23": (1, 24), "steps 24 to 124": (24, 125), "steps 125 to 199": (125, 200)}
+    check("energy per step against plain loops: the runaways before their climb (the last step before it is left out), and all rollouts with the stopped ones",
+          all((wr[k]["total"][0] is None and by_hand(rows, *spans[k], True) is None) or abs(wr[k]["total"][0] - by_hand(rows, *spans[k], True)) < 1e-9 for k in wr)
+          and wr["steps 125 to 199"]["total"] == [None, None, 0] and wr["steps 1 to 23"]["total"][2] > 0 and wr["steps 1 to 23"]["total"][0] < 0
+          and all(abs(wa[k]["total"][0] - by_hand(range(len(run)), *spans[k], False)) < 1e-6 * abs(wa[k]["total"][0]) for k in wa))
+    f = out["energy_per_step"]["first_step_against_the_exact_step"]["all rollouts"]
+    all_ = out["one_step_from_a_true_state"]["sets"]["all starts"]["all atoms"]
+    check("first step: the kinetic part against the exact step is part 1's number for the same starts, and total = kinetic + potential",
           abs(f["total"][0] - f["kinetic_against_the_exact_step"][0] - f["potential_against_the_exact_step"][0]) < 1e-9
-          and abs(pooled_per_step((0.5 * (atom_terms(one_step_arrays(z4))[:, :, 3] - atom_terms(one_step_arrays(z4))[:, :, 1]).sum(1))[None], known["unit"], z4["molecule"],
-                                  np.flatnonzero(~known["run"]), rng)[0] - all_["kinetic_energy_minus_exact_K"][0]) < 1e-9)
+          and abs(f["kinetic_against_the_exact_step"][0] - all_["kinetic_energy_minus_exact_K"][0]) < 1e-9 and abs(all_["kinetic_energy_minus_exact_K"][0]) > 1.0
+          and abs(f["total"][0] - by_hand(range(len(run)), 0, 1, False)) < 1e-9)
     check("pooled per step by hand: (1 + 3 + 5) eV over 1.5 kB x (2 x 2 + 1 x 4) atoms",
           abs(pooled_per_step(np.array([[1.0, 5.0], [3.0, np.nan]]), 1.5 * KB * np.array([2, 4]), np.array(["a", "b"]), np.array([0, 1]), rng)[0] - 9 / (1.5 * KB * 8)) < 1e-9)
     b = out["runaways"]["before_anything_goes_wrong"]["all molecules"]
-    check("molecules: 5 runaway molecules of 40, one of them with one start of three; pairs in 100 by hand",
+    mols = out["runaways"]["molecules"]
+    check("molecules: 5 runaway molecules of 40, one of them with one start of three; the climb is named only for runaways; pairs in 100 by hand",
           b["runaway_molecules"] == 5 and b["other_molecules"] == 35 and len(out["runaways"]["molecules_with_some_starts_running_away"]) == 1
-          and sum(m_["starts_that_run_away"] for m_ in out["runaways"]["molecules"]) == int(known["run"].sum())
+          and sum(m_["starts_that_run_away"] for m_ in mols) == int(run.sum())
+          and all((t is not None) == bool(run[3 * i + j]) for i, m_ in enumerate(mols) for j, t in enumerate(m_["climb_starts_at_fs"]))
+          and mols[0]["group"] == "seen" and mols[-1]["group"] == "unseen"
           and pairs_in_100([1, 2, 3], [2, 0]) == 100 * 4.5 / 6 and pairs_in_100([np.nan], [1]) is None)
-    hi, lo = truth_bond_range(z4)
-    check("bond range of the true trajectory is at least 1 at its largest and at most 1 at its smallest", (hi[np.isfinite(hi)] >= 1).all() and (lo[np.isfinite(lo)] <= 1).all())
+    bm = b["measures"]
+    check("before anything goes wrong: the runaway molecules (all unseen here, made with twice the mistake) have the larger one-step mistake against every "
+          "seen molecule (20 of the 35 others: about 79 of 100 pairs); inside the unseen molecules alone the difference is gone",
+          65 < bm["mistake_energy_K"]["of_100_pairs_runaway_larger"] < 92 and bm["atoms"]["median_other_molecules"] >= 8
+          and 20 < out["runaways"]["before_anything_goes_wrong"]["unseen molecules only"]["measures"]["mistake_energy_K"]["of_100_pairs_runaway_larger"] < 80)
     bad = dict(z9)
     bad["state_kinetic_eV"] = z9["state_kinetic_eV"] * 1.01
     check("a file whose kinetic energy does not match is reported", not file_checks(z4, bad, one_step_arrays(z4), atom_terms(one_step_arrays(z4)))["kinetic_energy_at_the_start_agrees"])
+    other = dict(z9)
+    other["molecule"] = np.roll(z9["molecule"], 3)
+    short = {k_: (v_[:-3] if np.ndim(v_) == 1 and len(v_) == len(run) else v_) for k_, v_ in z9.items()}
+    refused = 0
+    for zz in (other, short):
+        try:
+            analyse(z4, zz)
+        except AssertionError as err:
+            refused += "do not hold the same starts" in str(err)
+    check("files with other starts, or another number of starts, stop the script with a clear message", refused == 2)
+    calm = {k_: (np.where(np.isfinite(v_), np.minimum(v_, z9["state_potential_eV"][0][None]), np.nan) if k_ == "state_potential_eV" else v_) for k_, v_ in z9.items()}
+    quiet = analyse(z4, calm)
+    check("a file without a runaway gives parts 1 and 2 and says there is no climb", quiet["runaways"]["runaways"] == 0 and quiet["runaways"]["start_of_the_climb"] is None
+          and "starts whose rollout runs away" not in quiet["one_step_from_a_true_state"]["sets"])
+
     # one step of other models, from the files of the two one-step scripts
     present = z4["numbers"] > 0
     q0, p0, Gq, Gp = z4["truth_q"][0], z4["truth_p"][0], z4["truth_q"][1], z4["truth_p"][1]
@@ -783,8 +942,9 @@ def selftest():
     VF = VG + 2.0 * known["unit"]                                                       # the model's state: potential 2 K per atom above the exact state's
     Fp_bad, VF_bad = Fp.copy(), VF.copy()
     Fp_bad[0, 0, 0], VF_bad[1] = np.nan, np.nan                                         # start 0: no model state; start 1: no potential energy
-    m = {"numbers": z4["numbers"], "split": z4["split"], "molecule": z4["molecule"], "q0": q0, "p0": p0, "q_8": Fq, "p_8": Fp, "q_16": Fq, "p_16": Fp_bad}
-    e = {"q_8": Gq, "p_8": Gp, "potential_eV_8": VG, "model_potential_eV_8": VF, "q_16": Gq, "p_16": Gp, "potential_eV_16": VG, "model_potential_eV_16": VF_bad}
+    G16q = Gq + 0.5                                                                     # another exact state for the second step length
+    m = {"numbers": z4["numbers"], "split": z4["split"], "molecule": z4["molecule"], "q0": q0, "p0": p0, "q_8": Fq, "p_8": Fp, "q_16": G16q + 0.002, "p_16": Fp_bad}
+    e = {"q_8": Gq, "p_8": Gp, "potential_eV_8": VG, "model_potential_eV_8": VF, "q_16": G16q, "p_16": Gp, "potential_eV_16": VG, "model_potential_eV_16": VF_bad}
     pub = published_models(m, e, np.random.default_rng(0))
     ref = out["one_step_from_a_true_state"]["sets"]["all starts"]["all atoms"]
     w8, en8 = pub["8 fs"]["sets"]["all starts"]["all atoms"], pub["8 fs"]["energy_of_the_models_state_minus_the_exact_states_K"]["all starts"]
@@ -793,15 +953,34 @@ def selftest():
           and abs(en8["potential"][0] - 2.0) < 1e-9 and abs(en8["total"][0] - en8["kinetic"][0] - 2.0) < 1e-9
           and abs(en8["kinetic"][0] - w8["kinetic_energy_minus_exact_K"][0]) < 1e-9 and en8["starts"] == S)
     w16 = pub["16 fs"]
+    check("other models: every step length is read against its own exact state (position mistake 0.002 x sqrt(3) A at 16 fs)",
+          abs(w16["sets"]["all starts"]["all atoms"]["mistake_position_A"][0] - 0.002 * np.sqrt(3)) < 1e-9)
     check("other models: a start without a model state is left out of everything, one without a potential energy only of the energies",
           w16["starts_left_out_because_the_model_returned_no_number"] == [0] and w16["starts_without_a_potential_energy"] == [1]
           and w16["sets"]["all starts"]["all atoms"]["starts"] == S - 1 and w16["energy_of_the_models_state_minus_the_exact_states_K"]["all starts"]["starts"] == S - 2)
+    m1 = {"numbers": z4["numbers"], "split": z4["split"], "molecule": z4["molecule"], "q0": q0, "p0": p0, "q_1": Fq, "p_1": Fp}
+    e1 = {"q_1": np.roll(Gq, 3, axis=0), "p_1": np.roll(Gp, 3, axis=0), "potential_eV_1": VG, "model_potential_eV_1": VF}
+    try:
+        published_models(m1, e1, np.random.default_rng(0))
+        check("other models: exact states that belong to other starts are refused", False)
+    except AssertionError as err:
+        check("other models: exact states that belong to other starts are refused", "same starts" in str(err) or "do not fit" in str(err))
     own = own_models({"numbers": z4["numbers"], "split": z4["split"], "molecule": z4["molecule"], "q0": q0, "p0": p0, "q_exact": Gq, "p_exact": Gp,
                       "potential_eV_exact": VG, "labels": np.array(["full", "tenth_s0"]), "q_full": Fq, "p_full": Fp, "potential_eV_full": VF,
                       "q_tenth_s0": Gq, "p_tenth_s0": 0.9 * np.where(present[:, :, None], Gp, 0.0), "potential_eV_tenth_s0": VG}, np.random.default_rng(0))
     check("our own models: read by label; a model that answers 0.9 of the true momentum reads 90",
           list(own) == ["full", "tenth_s0"] and abs(own["tenth_s0"]["sets"]["all starts"]["hydrogens"]["speed_answered_for_a_true_100"][0] - 90) < 1e-9
           and abs(own["full"]["sets"]["all starts"]["all atoms"]["lean"][0] - ref["lean"][0]) < 1e-9)
+    no_h = np.where(z4["numbers"] == 1, 6, z4["numbers"])
+    only = one_step_report(no_h, z4["split"], z4["molecule"], q0, p0, Gq, Gp, Fq, Fp, VG, VF, np.random.default_rng(0))
+    try:
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            print_one_step("no hydrogens", only)
+        check("a file without hydrogens is reported and printed without an error", only["sets"]["all starts"]["hydrogens"]["atoms"] == 0)
+    except Exception:  # noqa: BLE001
+        check("a file without hydrogens is reported and printed without an error", False)
     print("ALL PASS" if ok else "A TEST FAILED")
     return ok
 
@@ -855,8 +1034,10 @@ def main():
     for sname, v in out["energy_per_step"]["sets"].items():
         print(f"energy per step, {sname}: " + "; ".join(f"{k} {w['total'][0]:+.3f} K" for k, w in v["windows"].items() if w["total"][0] is not None))
     cl = out["runaways"]["start_of_the_climb"]
-    print(f"runaways: {out['runaways']['runaways']} of {out['runaways']['rollouts']}; the climb starts at {cl['starts_at_fs']['median']:.0f} fs (median), "
-          f"{cl['starts_at_fs']['earliest']:.0f} to {cl['starts_at_fs']['latest']:.0f} fs; time between limits {cl['time_between_limits_fs']}")
+    print(f"runaways: {out['runaways']['runaways']} of {out['runaways']['rollouts']}" + ("" if cl is None else
+          f"; lowest energy before the climb {cl['lowest_energy_before_the_climb_K']['median']:.0f} K (median); the climb starts at "
+          f"{cl['starts_at_fs']['median']:.0f} fs (median), {cl['starts_at_fs']['earliest']:.0f} to {cl['starts_at_fs']['latest']:.0f} fs; "
+          f"time between limits {cl['time_between_limits_fs']}"))
     print("wrote", args.out)
 
 
