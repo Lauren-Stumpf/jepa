@@ -1,8 +1,8 @@
 # Lean and runaways: which way does a one-step mistake point, and what happens when a rollout runs away
 
-Status (12 Dec 2026): scripts written and tested on made-up data. Three independent reviews done. The third found
-every file fit to run as it is; the code is left exactly as it was reviewed (commit 1f402cc). Nothing has been run
-on real data.
+Status (14 Dec 2026): steps A, B and C run on 14 Dec with the code exactly as reviewed (commit efdeb78 on the cluster;
+the python files are those of 1f402cc). Results are at the end of this card. Step E (water) ran on 14 Dec as well.
+Lauren approved steps C and E in writing on 14 Dec ("yes to everything").
 This card has no R number on purpose: other chats use R14 and R15.
 
 ## Why
@@ -208,3 +208,126 @@ The code is left exactly as reviewed. Small points, recorded and not changed:
   (`python eval/lean_and_runaways_organic.py --one_step_own <the states file> --out <the result>`).
 - Wording in headers: exit code 2 also covers "no potential energy"; the climb starts at the state after a single
   low state, not at it.
+
+## Results, 14 Dec 2026
+
+All on the 126 organic starts of R04 (42 molecules, 3 starts each; 63 starts from molecules our own models saw in
+training, as new states, and 63 from molecules they never saw). "One step" is one model step from a true state,
+compared with the exact simulation (PET-MAD 1.0.0) over the same time from the same state. Energies are in kelvin per
+atom (energy / 1.5 kB). "+-" is the spread over draws of molecules. Files: `results/eval/lean_and_runaways/` on the
+cluster (`own_one_step.json`, `one_step_own.npz`), and `organic8.json`, `published_one_step.json` computed on the
+laptop from copies of the saved files (same script, same checksum).
+
+### Step B: the six published models, one step (all atoms, all 126 starts)
+
+Checks of the single-step run (R11): a, b and c all passed (exact states against R04's file within 8e-6 A; the 8 fs
+model step equals R11's first rollout step to 2e-9 A).
+
+| step | answer for a true speed of 100 | lean | energy of the mistake | kinetic energy against the exact step | total energy against the exact step |
+|---|---|---|---|---|---|
+| 1 fs | 100.00 | -0.00 +- 0.22 | 1.3 K | +1.3 K | +1.5 K |
+| 4 fs | 99.79 | 0.15 +- 0.11 | 11.0 K | +7.6 K | +9.4 K |
+| 8 fs | 99.28 | 1.44 +- 0.23 | 3.9 K | -7.3 K | -10.7 K |
+| 16 fs | 99.16 | 1.19 +- 0.17 | 5.4 K | -7.5 K | -8.2 K |
+| 32 fs | 95.93 | 1.01 +- 0.07 | 31.7 K | -32.3 K | -32.1 K |
+| 64 fs | 84.48 | 0.81 +- 0.03 | 146.4 K | -91.1 K | +232 K (potential +323 K) |
+
+- Prediction 3 held: lean below 1/2 at 1 fs (and at 4 fs), above 1/2 from 8 fs on; at 64 fs the kinetic part is negative
+  and the potential part positive.
+- At 1 and 4 fs the model behaves like our controls: the mistake is unrelated to the motion (lean 0) and the kinetic
+  energy rises by about the energy of the mistake. At 8 to 32 fs it behaves like a least-squares answer (lean about 1)
+  and the kinetic energy falls by about the energy of the mistake.
+- The 4 fs model's one-step mistake is larger than the 8 fs model's (hydrogen velocity 7.8 against 3.6 A per ps;
+  mistake energy 11.0 against 3.9 K). A shorter step is not more accurate per step for these models.
+- One step against the rollout (R11, 192 fs, energy per step): 1 fs +1.5 against +4.5 in the rollout; 4 fs +9.4 against
+  +11 to +13; 8 fs -10.7 against -9 to -12; 16 fs -8.2 against -11; 32 fs -32 against -21 to -22; 64 fs +232 (very
+  uneven between starts) against +150 to +275. From 4 fs up, one step from a true state accounts for the rollout's
+  change per step. At 1 fs the rollout gains three times more per step than one step does.
+- Easy and hard halves, where the ranking separates them (32 fs hydrogens: mistake energy 29 against 41 K): the same
+  lean (0.94 and 0.92) and a lower speed in the hard half (96.9 against 95.4). That is the pattern of "middle of the
+  doubt", not of a fixed share.
+- "Seen" and "unseen" refer to our own training split and mean nothing for the published models.
+
+### Steps A and C: our own 8 fs models, one step
+
+Check 1 of step C passed (the full model's step equals R04's saved first step to 4e-6 A). **Check 2 failed against its
+limit**: the exact simulation's total energy changes over the 8 fs by more than 1 K per atom in 6 of 126 starts
+(largest 2.0 K; median 0.14 K; mean -0.03 K). All six are very hot starts (900 to 1,800 K) of small molecules, and the
+size of the change goes with the start temperature (correlation 0.54). This is the energy wobble of the simulation's
+own time stepping, which grows with temperature; the limit of 1 K was a guess of mine and too tight for the hottest
+starts. The kinetic numbers and the lean do not use this energy. The total and potential numbers below are averages
+over 126 starts and carry it as an error of about 0.03 K per atom.
+
+| model | answer for a true speed of 100 | lean | energy of the mistake | kinetic energy against the exact step |
+|---|---|---|---|---|
+| all the data | 99.90 +- 0.07 | 0.48 +- 0.29 | 1.7 K | +0.1 K |
+| a tenth of the data, training 1 | 99.40 +- 0.11 | 0.88 +- 0.15 | 5.3 K | -4.1 K |
+| a tenth of the data, training 2 | 99.35 +- 0.10 | 0.94 +- 0.14 | 5.3 K | -4.7 K |
+| a tenth of the data, training 3 | 99.40 +- 0.12 | 0.87 +- 0.13 | 5.4 K | -4.0 K |
+
+- Prediction for step C held: the trainings on a tenth of the data have three times the mistake energy, answer a lower
+  speed and lose 4 to 5 K of kinetic energy in one step; the full model loses none. The three trainings agree.
+- Lauren's point (harder atoms shrink more) holds in all three tenth-data trainings: hard hydrogens (mistake energy
+  about 6.4 K) answer 99.0 to 99.1, easy ones (about 4.3 K) answer 99.3 to 99.5, with the same lean.
+- Prediction 1 for the full model: only partly testable. Its mistake is so small that the lean is poorly fixed
+  (0.48 +- 0.29; seen molecules -0.38 +- 0.57, unseen 0.89 +- 0.31). On seen molecules it is NOT near 1, against what
+  the reviews led me to expect, but the spread does not exclude it.
+
+### Step A: energy per step along the 5 ps rollouts of the full model (R09)
+
+| rollouts | first step, from a true state | steps 2 to 24 | steps 25 to 125 | steps 126 to 625 |
+|---|---|---|---|---|
+| 92 that neither run away nor stop | +0.7 K | -2.2 K | -1.5 K | -0.5 K |
+| 30 runaways, before their climb | +4.1 K | -0.1 K | -0.6 K | +0.1 K |
+| all 126 | +1.6 K | -1.7 K | -0.8 K | +0.9 K |
+
+- **Prediction 2 did not hold.** One step from a true state does not cool. From the second step on the model loses
+  about 2 K per atom at every step. The cooling of our own model appears only once it is fed its own output.
+- In numbers: from a true state the model answers 99.9 for a true 100; from its own states 99.7 (R09's measure).
+  Removing 0.3 in 100 of the speed at 755 K takes about 4.5 K of kinetic energy per step; the mistake itself gives
+  back 2 to 3 K. The balance is the -2 K that is measured.
+
+### Step A: runaways
+
+- 30 runaways, 4 rollouts stopped without running away, 92 neither. Four of the non-runaways (starts 15, 24, 78, 87)
+  end more than 500 K above their own lowest energy: they cooled far first and then climbed.
+- They differ from the first step: it adds +4.1 K per atom against +0.7 K for the others. By molecule, the one-step
+  mistake energy is larger for runaway molecules in 69 of 100 pairs (65 of 100 among unseen molecules only). The guess
+  "more than 70 of 100 among the unseen" did not hold; the difference is modest.
+- They never cool. Before the climb their energy is level (0.0 K per step, where the others lose 1.8 K per step at the
+  same steps); from the start of the climb they gain 4.6 K per atom and step (kinetic +1.6, potential +3.0).
+- The climb is steady, not doubling: 188, 264 and 560 fs from 50 to 100, 100 to 200 and 200 to 400 K above the lowest
+  energy. Start of the climb: 444 fs (median), between 48 and 2,344 fs.
+- **Prediction 4 did not hold.** The model does not start to answer more than 100: hydrogens 99.0 long before, 99.3
+  just before and 99.5 just after the start of the climb (others 99.7). No bond is outside the range of the true
+  trajectory before the climb (longest bond 0.95 of the true trajectory's longest, as for the others).
+- What differs along the rollout: the mistakes are larger (hydrogen velocity 2.6 against 1.7 A per ps; hydrogen
+  position 0.011 against 0.007 A) and more alike from one step to the next (0.49 against 0.30 for hydrogen momenta).
+- Among unseen molecules the runaways are those that start colder (680 K against 1,010 K, median).
+
+Reading (a hypothesis that fits these numbers, not a result): every step does two things. The answer is slightly too
+short, which removes energy, more when the molecule is hot. The mistake itself adds energy, more when the mistake is
+large. In most rollouts the first wins and they cool. In the runaways the mistakes are about one and a half times
+larger, so the energy they add is more than twice as large, and it wins. Measuring the lean itself along a rollout
+(new run with cards) would test this directly.
+
+### Step E: our own water models, one step (112 starts: 4 start times in each of the 28 test runs; all atoms)
+
+All three checks passed (exact state against the stored frame at 4 and 16 fs; the exact step keeps the total energy to
+0.25 K per atom; the step function equals the batched step of the rollouts to 3e-7 of a coordinate). Exit code 0.
+
+| model | answer for a true speed of 100 | lean | energy of the mistake | kinetic energy against the exact step | total |
+|---|---|---|---|---|---|
+| 16 fs, all the data | 99.95 +- 0.01 | 0.92 +- 0.18 | 0.16 K | -0.14 K | -0.18 K |
+| 4 fs, all the data | 100.00 | not fixed (mistake too small) | 0.01 K | 0.00 K | +0.02 K |
+| 16 fs, a tenth of the data, training 1 | 96.26 +- 0.08 | 1.01 +- 0.02 | 11.1 K | -11.4 K | +11.7 K |
+| 16 fs, a tenth of the data, training 2 | 96.78 +- 0.06 | 1.02 +- 0.02 | 9.5 K | -9.9 K | +7.5 K |
+| 16 fs, a tenth of the data, training 3 | 96.14 +- 0.08 | 1.04 +- 0.02 | 11.2 K | -12.0 K | +7.3 K |
+
+- Prediction for step E held: the 16 fs model answers 99.95 (99.93 for hydrogens), in the range the averaging chat
+  measured another way; the trainings on a tenth of the data answer much less (96.1 to 96.8).
+- In the three tenth-data trainings the lean is 1 to within 0.02 to 0.04: the kinetic energy lost in one step equals
+  the energy of the mistake. Their total energy still rises, because the positions are wrong enough to add 17 to 23 K
+  of potential energy.
+- As predicted, the easy and hard halves read the same in the liquid (hydrogen mistake energies 13.1 against 13.3 K):
+  the split says nothing for water.

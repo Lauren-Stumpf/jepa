@@ -132,3 +132,12 @@ I expected the short steps to be the accurate ones and the damage to grow with t
 - 8 fs longest bonds against R10's card: the published model's start 59 at 2.23 times and our model's start 120 at 2.47 times, as in R10. By the rule of bonds.json (bonds found at the first time), a second rollout of the published 8 fs model, start 96, reaches 2.02 times; R10's analysis did not count that pair as a bond.
 
 **In the report.** Section 9 of "Failure modes of our FlashMD rollouts" has four graphs of these results against the step length.
+
+**Single-step check, run 12 and 14 Dec 2026 on torrnode7** (first half 12 Dec, second half 14 Dec; code 5c739e4).
+Checks a, b and c passed; exit code 0. Total energy of the model's state against the exact state after ONE step, kelvin
+per atom (126 starts): 1 fs +1.5, 4 fs +9.4, 8 fs -10.7, 16 fs -8.2, 32 fs -32, 64 fs +232 (kinetic -91, potential
++323). Hydrogen position mistake after one step: 0.003, 0.008, 0.016, 0.025, 0.075 and 0.19 A. So the 1 fs and 4 fs
+models already gain energy in a single step, and the 4 fs model's single step is less accurate than the 8 fs model's
+in velocity (7.7 against 3.4 A per ps for hydrogens). In the 192 fs rollouts the 1 fs model gained 4.5 K per atom and
+step, three times what one step from a true state adds. The full table, with the lean, is in
+`experiments/lean_and_runaways/card.md`.
