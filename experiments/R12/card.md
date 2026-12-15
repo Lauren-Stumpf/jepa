@@ -109,10 +109,28 @@ Two chats had each planned organic models at other step lengths: this card (4, 1
 its trainings has started). They become one set, so that the ten models differ in the step length and in nothing else.
 
 1. **Data: one run.** `data/make_organic_strides.py` now keeps the exact state of every trajectory at every fs from 1
-   to 64 (changed 15 Dec, under review). One run computes all 52,500 trajectories (`organic --compute_only`), about a
-   quarter longer than before (the earlier estimate was 12 hours on five cards, so about 15). Then
-   `write --strides 1,4,8,9,11,12,15,16,32,64 --out_root data/organic_steps` writes the ten data sets from the same
-   trajectories. Node: torrnode7 (PET-MAD ran there on 14 Dec; hard links and locks work on its disk).
+   to 64 (changed 15 Dec; reviewed the same day: fit to run as it is, see Reviews). One run computes all 52,500
+   trajectories, about a quarter longer than one uninterrupted run (the earlier estimate was 12 hours on five cards,
+   so about 15). The ten data sets are then written from the same trajectories. Node: torrnode7 (PET-MAD ran there on
+   14 Dec). Commands, in this order and no other (rules below):
+
+   ```
+   ANY_NODE=1 WORKER_GPUS=<five free cards> bash scripts/run_r12_data.sh timing >> results/r12_data.log 2>&1
+   ANY_NODE=1 WORKER_GPUS=<five free cards> bash scripts/run_r12_data.sh organic --compute_only >> results/r12_data.log 2>&1
+   bash scripts/run_r12_data.sh write --strides 1,4,8,9,11,12,15,16,32,64 --out_root data/organic_steps >> results/r12_data.log 2>&1
+   ```
+
+   Rules that the review of 15 Dec added to those under "Order of the work":
+   - Never a plain `organic` or `write` (without `--compute_only`, or without `--strides` and `--out_root`): it would
+     put the four default sets into `data/`, and the starting script then refuses every later organic or write stage
+     until those four folders are moved.
+   - `ANY_NODE=1` is needed on torrnode7: the starting script otherwise insists on torrnode15.
+   - The timing sample is run again first with this version: earlier rates do not include the extra quarter. Its
+     typical 8 fs difference should be near 1e-7 A; a value ten times larger would still pass the limit and would
+     point at the hand-over between pieces.
+   - One writing for all ten sets, with one set of limit options, so that the same pairs are in every set.
+   - The wrapper `data/make_r15_pairs.py` of the vibration branch must not be run against this version of the script.
+   - Disk: the blocks need about 4 GB and the ten data sets about 0.5 GB each, about 10 GB in all.
 2. **A check that costs nothing:** the new 1, 8, 9, 11, 12 and 15 fs targets must equal those the vibration chat wrote
    on 11 Dec (`data/r15/organic<S>`) to the rounding of the files. They come from two separate runs of the dynamics.
 3. **Models: eleven trainings from one recipe.** The config of our 8 fs model with only the step length, the data
@@ -136,6 +154,23 @@ models were trained can only be told with models that differ in the step length 
 
 - Data scripts (data/make_organic_strides.py, scripts/run_r12_data.sh): first review 7 Dec, nothing blocking. It found the targets, signs, units, scaling, frame order and layout right by test, and the 8 fs check too weak (only the typical pair was limited, at 1e-3 Å, and only at the end). Fixed on 11 Dec: the limits above, judged after every block; the pass over the input before anything is computed; the sample spread over all 21 test molecules instead of the first one; cards named and checked every time; the two further looks; the water pairs checked against the stored runs as the 1, 4 and 16 fs pairs were; a real pair of the authors' file in the built-in tests. Second review 11 Dec, nothing blocking: 91 hand-written pairs went through the unmodified program and the real worker pool with stand-in workers and matched the reviewer's own integrator to the rounding of the file in all 364 combinations of pair and step length; no way was found to write a wrong target or to lose finished work. Its points were fixed on 11 Dec: options that would replace the checked cards are refused; a stage that only writes needs no cards; the limits are applied to every block again at writing, so a block computed under looser limits cannot get in under stricter ones; a hot reference run can no longer stop the computing (before, more than 10 flagged pairs in a block of 500 did); the sample covers all 210 molecules and the hottest starts instead of the 21 test molecules; existing blocks are compared with the input before any worker is started; a result stopped by a check ends with exit code 3. Third review 11 Dec: nothing blocking; the timing, organic and write stages and the water stage fit to run as they are. In its own whole-program tests (a clean run, a kill while computing and while writing, a wrong dynamics, odd pairs of three kinds, loose limits then default limits, the sample with the hottest starts) the written data equalled its own truth to the rounding of the file, no worker was started on a card that had not been looked at, and no finished block was lost. Its one point to settle before running is a rule for the person, not a change of code: the rules above under "Order of the work". Small points left as they are, so that what runs is what was reviewed: a shortened option such as `--self` or `--help` after the stage runs only the built-in tests or the help text and the stage then reports exit code 0 (nothing is started or written); the message for a missing block at the write stage names an option that stage refuses; the header of the run script does not list exit code 2 (a mistyped option); the 60 hottest starts can come from as few as 3 reference runs; a block of 500 stops only from 250 pairs off.
 - Configs and the starting script (scripts/make_r12_configs.py, scripts/launch_r12.sh): first review 7 Dec, nothing blocking; its points fixed on 7 Dec; on 11 Dec the starting script also asks that the water pairs passed their check. Second review 11 Dec, nothing blocking: the seven configs are byte for byte what the generator builds and differ from their base config in exactly six entries (the step, the three data paths, the run name, the logging project); in 77 cases the starting script started nothing when a requirement had failed for any model. Its points were fixed on 11 Dec: the documented command prints the starting script's own exit code; a training that failed is started again only if its card is still free (before, it was started again after five minutes whatever had happened to the card; the older launchers keep the old behaviour); the cards are numbered as nvidia-smi numbers them; a run folder that cannot be written is said so. Third review 11 Dec: nothing blocking; the starting script with the supervisor fit to run as it is. `REQUIRE_FREE_CARD=1` reaches the supervisor through tmux; a card taken during the five minutes after a failure is not used again; the six older callers of the supervisor behave as before. Small points left as they are: only the exact value 1 turns the card rule on; a passing failure of nvidia-smi at a restart ends the supervisor (it fails closed); after a supervisor's refusal the files `gpu` and `host` of that run stay and make the starting script on the other node stop with a message; the reboot hook of the older experiments (scripts/launch_all.sh) counts a card with one run of ours as free for small runs, which matters only if a node reboots while older unfinished runs exist (there are none).
+
+- **Change of 15 Dec (the state kept every 1 fs; `--strides`), reviewed the same day by an independent agent: both
+  files fit to run as they are, nothing blocking.** It ran the real program with real worker processes in stand-in
+  mode through the starting script: the two planned commands on 1,160 pairs with a kill in the middle of the computing
+  and one during the writing, old blocks, flagged pairs, the timing stage. Every written target (11,600 for the ten
+  planned step lengths, forward and reversed frame) equalled its own uninterrupted run to the rounding of the file.
+  A trajectory taken in 64 pieces through 15 worker processes was bit for bit the same as one uninterrupted call
+  (74,240 states). With the real potential it expects differences of the size two separate runs already have (about
+  3e-8 A at 8 fs, 4e-7 A at 64 fs in its simulation). 30 planted faults: 25 caught by the built-in tests, the other
+  5 by its whole-program runs. Cost as stated: 321 force evaluations per pair (258 for one uninterrupted run), about
+  4 GB of blocks. The code is left exactly as reviewed (b826a1e). Small points, not changed:
+  - the starting script refuses a second writing once `data/organic4`, `16`, `32`, `64` exist (rule above);
+  - a block of the earlier version is refused with a KeyError and not with the intended message, and the built-in
+    test of that refusal uses a made-up old block; nothing is computed, written or mixed in either way;
+  - nothing compares the states after 8 fs with an independent reference, as before the change; the energy and the
+    half-box look exist at every fs, and step 2 of the plan compares up to 15 fs with the vibration chat's data;
+  - written targets are tested by the built-in tests at 1, 4, 9, 16, 32 and 64 fs only.
 
 ## For Lauren to decide (answered on 3 Dec: the seven models as listed; Part A is included)
 
