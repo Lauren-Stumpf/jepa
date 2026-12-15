@@ -1,6 +1,6 @@
 # R12: our own models at other step lengths
 
-Status: agreed on 3 Dec 2026; nothing has run. The data scripts, the seven training configs and the script that starts the trainings are written and have had three rounds of independent review (7 Dec and twice on 11 Dec; nothing blocking in any round). The third round found every stage fit to run as it is, so the code is left exactly as it was reviewed (commit 3241c67; later commits change only the cards). Before the seven trainings are started Lauren is asked again, because on 8 Dec she said that model experiments wait for the next round. Lauren, 3 Dec 2026: "happy with those 7 models and cost - train model and generate the organic data, do the different timesteps and also do it for the sympeltic and original flashmd" and "time is not a problem". So: the seven models of Part B as listed (organic 64 fs included), the organic data up to 64 fs, and Part A. An organic 1 fs model was offered and not asked for; it is not in. New code is reviewed by an independent agent before it runs. The published models (the original family and the newer and symplectic ones) and a symplectic model of our own are separate cards (R11, R13).
+Status: agreed on 3 Dec 2026; nothing has run. The data scripts, the seven training configs and the script that starts the trainings are written and have had three rounds of independent review (7 Dec and twice on 11 Dec; nothing blocking in any round). The third round found every stage fit to run as it is, so the code is left exactly as it was reviewed (commit 3241c67; later commits change only the cards). Before the seven trainings are started Lauren is asked again, because on 8 Dec she said that model experiments wait for the next round. Lauren, 3 Dec 2026: "happy with those 7 models and cost - train model and generate the organic data, do the different timesteps and also do it for the sympeltic and original flashmd" and "time is not a problem". So: the seven models of Part B as listed (organic 64 fs included), the organic data up to 64 fs, and Part A. An organic 1 fs model was offered and not asked for; it is not in. New code is reviewed by an independent agent before it runs. The published models (the original family and the newer and symplectic ones) and a symplectic model of our own are separate cards (R11, R13). Update 15 Dec: the organic part is now planned as one set of ten step lengths with the vibration chat (section "One set of organic models" below), and the data script keeps the state every 1 fs (under review).
 
 **Why this exists:** our organic model steps 8 fs and our main water model 16 fs. Every failure mode found so far (R07 to R10) was measured at one step length. This card trains the same kind of model at other step lengths with one recipe, so that each failure mode can be read against the length of the step. R11 does the same for the published models, which need no training.
 
@@ -101,6 +101,36 @@ Three looks at every one of the 52,500 exact trajectories:
 3. **Is the total energy kept?** Kinetic plus potential energy at each time against the start. This is recorded and printed, not judged, because its usual size over 64 fs of these molecules has not been measured; the sample of step 3 gives it.
 
 A pair is flagged if its trajectory gave a value that is not a number, if its 8 fs state is above the single-pair limit, or if an atom moved more than half the box height. The computing goes on past flagged pairs, however many, as long as the typical pair of the block agrees (it also stops if more than half of a block's trajectories are not a number). The reason: the data hold a few very hot reference runs of 25 pairs in a row (E10 found three runs that do not keep their energy, the hottest at 1,890 K), nobody knows yet whether exact dynamics reproduces their 8 fs targets, and they must not stop a night's run. The data sets are not written while any pair is flagged: the script lists the pairs and stops (exit code 3), and what to do with them is decided with Lauren. The script can leave pairs out of all four data sets and list them in the manifests (`bash scripts/run_r12_data.sh write --leave_out_at_most N`, no graphics card); the starting script refuses the smaller sets as it stands, and accepting them is a change of that script.
+
+## One set of organic models with the vibration chat (plan of 15 Dec 2026; Lauren said yes to planning it on 14 Dec; nothing starts without a further yes)
+
+Two chats had each planned organic models at other step lengths: this card (4, 16, 32, 64 fs) and the vibration chat
+(1, 8, 9, 11, 12 and 15 fs; it made its data on 11 Dec with an adapted copy of the data script, in `data/r15/`; none of
+its trainings has started). They become one set, so that the ten models differ in the step length and in nothing else.
+
+1. **Data: one run.** `data/make_organic_strides.py` now keeps the exact state of every trajectory at every fs from 1
+   to 64 (changed 15 Dec, under review). One run computes all 52,500 trajectories (`organic --compute_only`), about a
+   quarter longer than before (the earlier estimate was 12 hours on five cards, so about 15). Then
+   `write --strides 1,4,8,9,11,12,15,16,32,64 --out_root data/organic_steps` writes the ten data sets from the same
+   trajectories. Node: torrnode7 (PET-MAD ran there on 14 Dec; hard links and locks work on its disk).
+2. **A check that costs nothing:** the new 1, 8, 9, 11, 12 and 15 fs targets must equal those the vibration chat wrote
+   on 11 Dec (`data/r15/organic<S>`) to the rounding of the files. They come from two separate runs of the dynamics.
+3. **Models: eleven trainings from one recipe.** The config of our 8 fs model with only the step length, the data
+   folder and the run name changed: 1, 4, 8, 9, 11, 12, 15, 16, 32 and 64 fs, plus a second 1 fs model that predicts
+   the change of each momentum where the first predicts the momentum itself (Lauren, 8 Dec: models that do not
+   predict the same thing are not compared; this pair measures what that choice does). The 8 fs model is trained again
+   on the new pairs, as agreed in the vibration chat, so that all ten see data made the same way. The time-reversed
+   copy of every pair stays in the training data (Lauren, 11 Dec). About 13.5 hours each on one card.
+4. **Still to write and review before any training:** the config generator and the starting script for these eleven
+   (the reviewed ones of this card cover 4, 16, 32 and 64 fs from `data/organic<S>`; the organic part is replaced, the
+   three water models stay parked).
+5. **Then, on the trained models:** the one-step measurements of `experiments/lean_and_runaways` (how much of the
+   true speed the answer holds, the energy of the mistake, what one step does to the energy) and the 192 fs rollouts
+   of R04, for each step length.
+
+What the measurements of 14 Dec add to the reasons for this set: in the published models the 1 fs and 4 fs steps gain
+energy in a single step and the 8 to 32 fs steps lose it. Whether that comes from the step length or from how those
+models were trained can only be told with models that differ in the step length alone.
 
 ## Reviews
 
