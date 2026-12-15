@@ -23,13 +23,15 @@
 #                  the workers' logs.
 #                  Exit code 0: as expected. 3: the 8 fs states do not agree or a pair is flagged; to be understood
 #                  before the long run. 1: an error or a refusal.
-# Stage "organic": the same pass over the input, then the exact states at 4, 8, 16, 32 and 64 fs for all 52,500
-#                  starting states of data/organic8, in blocks of 500 that are saved in data/organic_strides_work;
-#                  then the data sets data/organic4, data/organic16, data/organic32 and data/organic64.
+# Stage "organic": the same pass over the input, then the exact state at every fs from 1 to 64 for all 52,500
+#                  starting states of data/organic8, in blocks of 500 that are saved in data/organic_strides_work
+#                  (about 4 GB); then the data sets of the step lengths asked for: by default data/organic4,
+#                  data/organic16, data/organic32 and data/organic64. With --compute_only it stops after the blocks.
 #                  Exit code 0: written. 3: stopped by a check, nothing wrong written (the log says which check; a
 #                  start with the same command goes on from the finished blocks). 1: an error or a refusal.
-# Stage "write":   only the writing of the four data sets from blocks that are all there (after a stop by a check, for
-#                  example with --leave_out_at_most N). No graphics card, no worker; either node. If a block is
+# Stage "write":   only the writing of data sets from blocks that are all there (after a stop by a check, for example
+#                  with --leave_out_at_most N, or to write further step lengths from the same trajectories with
+#                  --strides and another --out_root). No graphics card, no worker; either node. If a block is
 #                  missing it says so and ends with exit code 1. Exit codes otherwise as for "organic".
 # Stage "water":   pairs for steps of 8, 32 and 64 fs cut from the 280 stored simulation runs by the script that
 #                  made the 1, 4 and 16 fs pairs (data/water/parse_runs.py); then two checks of every new set: its
@@ -42,6 +44,8 @@
 # Options after the stage are handed on to data/make_organic_strides.py (timing, organic and write), for example
 #     ... bash scripts/run_r12_data.sh organic --limit_typical_A 1e-6 >> ...
 #     ... bash scripts/run_r12_data.sh write --leave_out_at_most 2 >> ...
+#     ... bash scripts/run_r12_data.sh organic --compute_only >> ...
+#     ... bash scripts/run_r12_data.sh write --strides 1,4,8,9,11,12,15,16,32,64 --out_root data/organic_steps >> ...
 # Options that would change the cards, the workers or the mode (--worker..., --timing..., --selftest) are refused.
 # Nothing is overwritten or deleted: a data folder that exists stops the stage that would write it. Folders named
 # data/organic<S>.partial_<time> and files named rejected_* in data/organic_strides_work are left by a writing or a
