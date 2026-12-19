@@ -337,6 +337,49 @@ trial of the same node. The code is left exactly as reviewed. Its notes, for who
   refuses a card that holds memory and looks again before every run, but a run in flight would share the card if that
   person started meanwhile. The first start therefore uses card 1 only and leaves card 0 free.
 
+## Graphs and table: `eval/paper_water_graphs.py`
+
+Reads the record file `md.out` of every run (and `summary.json` where there is one) and writes nothing into the
+folders of the runs. It makes: the temperature table of the thermostat-on runs beside the paper's numbers, as text
+and as a picture; for each of the four settings of thermostat and energy fix a picture of kinetic, potential and
+total energy against time (settings as in the paper) and a four-panel picture for rotation and drift removal on and
+off. Commands and the meaning of every curve are at the top of the file.
+
+The paper's numbers are read from `experiments/paper_water/authors_table.txt`, an unchanged copy of
+`plotting/table.txt` from the authors' archive (Materials Cloud, doi 10.24435/materialscloud:b7-xq, licence CC BY 4.0;
+sha256 2b9175d66a671f9db3ec652aa6996075303b2f944aab1585c65f6caf0fa7535c). The archive holds no record files of their
+water runs, so their table cannot be recomputed, only read.
+
+What the review of this script established (sixth look, 19 Dec, against i-PI 3.3.1 with a stand-in model):
+
+- Columns and units are as the script takes them; `kinetic_md(O)` and `kinetic_md(H)` are plain sums over the atoms of
+  that kind; column 4 is the plain temperature plus 450/192 K when drift removal is on.
+- The table is computed as the authors computed theirs (mean of the whole run; their tool's mean is the plain mean).
+  Our uncertainty is from blocks of 5 ps, which is long enough (their correlation times are 34 to 72 fs).
+- **Column 3 of the record file.** With the energy fix off, in every setting, its change is the energy that the
+  model's own steps have put in so far (tested: 0.16495270 against 0.16495268 Hartree over 100 steps). With the fix
+  on and drift removal on it is only the whole-box energy the model's steps made; with the fix on and drift removal
+  off it is constant. So the script draws it for fix-off runs only.
+- Temperatures in the pictures count 191 atoms' worth of motion (the box as a whole is at rest), 192 only with the
+  thermostat on and drift removal off. The run summaries and this card count 192: the start of the runs without
+  thermostat is 479.65 K here and 482.16 K in the pictures.
+
+Review record of the script: sixth look (commit 20657e1): not fit; four faults in the pictures (a cross on runs that
+had reached their planned length; lines that did not begin at the shared start; the 450 K line 2.34 K too high for the
+scale drawn; unfinished runs shown as ordinary points in the table picture). Repaired. Seventh look (c938f96): fit for
+the table, the table picture and pictures without vertical limits; two faults with limits (a run that ended outside
+the range had no mark; labels at the first place a line left the range, on top of each other). Repaired (faefdc4).
+Eighth look (faefdc4): both repaired; one fault left (labels of two or more ended runs in one panel could lie on each
+other). Repaired (1e364ff): labels inside a panel are placed by their own width so that none lies on another.
+**Ninth look, 19 Dec (1e364ff): fit to be used on the results.** The code is left exactly as reviewed.
+
+Left as it is, none of it gives a wrong or misleading picture (from the ninth look): in a four-panel picture a label
+of an ended run can be written to the left of its point without need and reach past the panel's left side; labels of
+runs that end at nearly the same height can stand several rows from their lines (they stay joined by a thin line); a
+label can cover another run's cross (that run's own label still says "ended at"); a right-edge label can lie on the
+last number of the time axis. If one of these spoils a picture of the real runs, repair it then, with a review.
+
 ## Results
 
-(none yet)
+(none yet; the login host of the cluster did not answer from the laptop on the evening of 19 Dec, so the first runs
+have not been read)
