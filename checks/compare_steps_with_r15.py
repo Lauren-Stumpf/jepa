@@ -185,7 +185,7 @@ def selftest():
         said = []
         ok &= check("two sets with the same numbers agree", run(f"{tmp}/new", f"{tmp}/old", (1,), log=said.append))
         ok &= check("and the line gives the frames and says the inputs are identical", "12 frames" in said[0] and "the same in both files" in said[0])
-        # one atom of a 4-atom molecule (validation pair 2 has 3 + 2 % 3 = 5 atoms) moved by d: root mean square over the atoms d / sqrt(5)
+        # one atom of a 5-atom molecule (validation pair 2 has 3 + 2 % 3 = 5 atoms) moved by d: root mean square over the atoms d / sqrt(5)
         write("old", 8); write("new", 8, shift_A=3e-4 * np.sqrt(5), shift_pair=("val", 2))
         said = []
         res = run(f"{tmp}/new", f"{tmp}/old", (8,), log=said.append)
