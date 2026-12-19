@@ -233,7 +233,20 @@ took it; one spelling per set length; prediction 6 amended as marked above. Not 
 runs are about 10 GB on the network disk; `kill` of the start script alone leaves its workers running (stop a start
 with `tmux kill-session`).
 
-**Third look (the changed lines): (to be filled in)**
+**Third look, 19 Dec (the same agent; commit b1fa893, the lines changed since ff3124e): fit to run as it is.**
+No blocking finding. Twelve healthy runs of every kind ended as planned with complete `md.out` (the new step-count
+test gives no false alarm); a file named EXIT inside the last chunk, a kill signal and a second signal all end
+without a summary; a start whose runs all fail uses at most one claim per card; the set is refused without a complete
+trial of the same node. The code is left exactly as reviewed. Its notes, for whoever runs this:
+
+- An earlier complete trial on a node still counts after the code changes: run the trial again on the card to be used.
+- There is no gentle way to hand a card back between runs: `kill` of a run ends that run and stops its card.
+- A set length with more than six digits would be rounded in the folder name (not an issue for 100 ps).
+- Not verifiable before the trial: the real flashmd stepping functions with i-PI 3.3.1, the `metatomic` interface
+  and PET-MAD 1.0.0 on a graphics card. The trial is the first joint run.
+- Cards 0 and 1 of torrnode7 were another person's on 3 Dec (note in `scripts/run_r11_one_step.sh`). The script
+  refuses a card that holds memory and looks again before every run, but a run in flight would share the card if that
+  person started meanwhile. The first start therefore uses card 1 only and leaves card 0 free.
 
 ## Results
 
