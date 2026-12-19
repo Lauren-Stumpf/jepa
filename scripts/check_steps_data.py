@@ -40,6 +40,17 @@ def sha256(path):
     return h.hexdigest()
 
 
+# what every manifest must say alike: the frames and pairs, the pairs left out, the 8 fs check and its limits, the
+# masses, the input files, and how and with which code the trajectories were made
+ALIKE = ("frames", "pairs", "left_out", "check_8_fs_against_the_authors_target", "masses", "input_sha256", "limits_of_the_8_fs_check",
+         "loosest_limits_any_block_was_computed_with", "exact_dynamics", "code_version", "made_from", "trajectories", "targets")
+
+
+def config_reads(cfg, folder):
+    """True if the config reads its training, validation and test file from this folder."""
+    return all(cfg[part]["systems"]["read_from"] == f"{folder}/{f}" for part, f in (("training_set", "train.xyz"), ("validation_set", "val.xyz"), ("test_set", "test.xyz")))
+
+
 def check(root="data/organic_steps", configs="configs", left_out_told=0, full=FULL, hash_files=True, log=print):
     ok, ref = True, None
     mans = {}
@@ -53,10 +64,10 @@ def check(root="data/organic_steps", configs="configs", left_out_told=0, full=FU
         cfg = yaml.safe_load(open(os.path.join(configs, f"flashmd_organic{s}_steps.yaml")))
         good = m["step_fs"] == s and sorted(m["written_together_with_the_step_lengths_fs"]) == sorted(STEPS) and not m.get("momenta_as_difference", False)
         good = good and {str(k): float(v) for k, v in cfg["architecture"]["training"]["masses"].items()} == m["masses"]
-        good = good and cfg["training_set"]["systems"]["read_from"] == f"{root}/organic{s}/train.xyz"
+        good = good and config_reads(cfg, f"{root}/organic{s}") and cfg["architecture"]["model"].get("predict_momenta_as_difference", False) is False
         if hash_files:
             good = good and all(os.path.exists(os.path.join(d, f)) and sha256(os.path.join(d, f)) == m["sha256"][f] for f in FILES)
-        same = (m["frames"], m["pairs"], m["left_out"], m["check_8_fs_against_the_authors_target"], m["masses"], m["input_sha256"], m["limits_of_the_8_fs_check"])
+        same = tuple(m[k] for k in ALIKE)
         if ref is None:
             ref = same
             for split, c in m["check_8_fs_against_the_authors_target"].items():
@@ -81,8 +92,9 @@ def check(root="data/organic_steps", configs="configs", left_out_told=0, full=FU
     c, one = json.load(open(path)), mans[1]
     cfg = yaml.safe_load(open(os.path.join(configs, "flashmd_organic1_steps_change.yaml")))
     good = (c.get("momenta_as_difference") is True and c["made_from_set_sha256"] == one["sha256"] and c["step_fs"] == 1 and c["frames"] == one["frames"]
-            and c["left_out"] == one["left_out"] and c["masses"] == one["masses"] and c["sha256"] != one["sha256"]
-            and cfg["architecture"]["model"]["predict_momenta_as_difference"] is True and cfg["training_set"]["systems"]["read_from"] == f"{root}/organic1_change/train.xyz")
+            and c["left_out"] == one["left_out"] and c["masses"] == one["masses"] and all(c["sha256"][f] != one["sha256"][f] for f in FILES)
+            and all(c[k] == one[k] for k in ALIKE)
+            and cfg["architecture"]["model"]["predict_momenta_as_difference"] is True and config_reads(cfg, f"{root}/organic1_change"))
     if hash_files:
         good = good and all(os.path.exists(os.path.join(d, f)) and sha256(os.path.join(d, f)) == c["sha256"][f] for f in FILES)
     log(f"{d}: step {c['step_fs']} fs, frames {c['frames']}, the change of the momentum as target, made from the 1 fs set that is there: "
