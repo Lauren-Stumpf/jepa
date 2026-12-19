@@ -120,6 +120,13 @@ def main():
         ok &= check("refused: one set written together with other step lengths", not with_manifest("organic4", lambda m: m.update(written_together_with_the_step_lengths_fs=[4, 16, 32, 64])))
         ok &= check("refused: one set whose manifest names another step", not with_manifest("organic15", lambda m: m.update(step_fs=16)))
         ok &= check("refused: one set with another 8 fs check", not with_manifest("organic32", lambda m: m["check_8_fs_against_the_authors_target"]["val"].update(pairs=1)))
+        ok &= check("refused: one set made by another version of the code", not with_manifest("organic8", lambda m: m.update(code_version="another")))
+        ok &= check("refused: one set made with another dynamics", not with_manifest("organic16", lambda m: m.update(exact_dynamics="another")))
+        ok &= check("refused: one set whose blocks were computed with looser limits",
+                    not with_manifest("organic1", lambda m: m["loosest_limits_any_block_was_computed_with"].update(largest_A=1.0)))
+        ok &= check("refused: a change set whose validation file is the unchanged 1 fs file",
+                    not with_manifest("organic1_change", lambda m: m["sha256"].update({"val.xyz": json.load(open(f"{out_root}/organic1/manifest.json"))["sha256"]["val.xyz"]})))
+        ok &= check("refused: a change set made by another version of the code", not with_manifest("organic1_change", lambda m: m.update(code_version="another")))
         ok &= check("refused: a change set made from another 1 fs set", not with_manifest("organic1_change", lambda m: m["made_from_set_sha256"].update({"val.xyz": "0" * 64})))
         ok &= check("refused: a change set that does not say it holds the change", not with_manifest("organic1_change", lambda m: m.update(momenta_as_difference=False)))
         # a file that is not the one its manifest describes
@@ -136,6 +143,10 @@ def main():
         keep = open(cpath).read()
         open(cpath, "w").write(keep.replace("data/organic_steps/organic16/train.xyz", "data/organic16/train.xyz"))
         ok &= check("refused: a config that reads its training file from another folder", not csd.check(out_root, "configs", 0, full, log=quiet))
+        open(cpath, "w").write(keep.replace("data/organic_steps/organic16/test.xyz", "data/organic_steps/organic32/test.xyz"))
+        ok &= check("refused: a config that reads its test file from another set", not csd.check(out_root, "configs", 0, full, log=quiet))
+        open(cpath, "w").write(keep.replace("predict_momenta_as_difference: false", "predict_momenta_as_difference: true"))
+        ok &= check("refused: a momentum config that asks for the change of the momentum", "predict_momenta_as_difference: false" in keep and not csd.check(out_root, "configs", 0, full, log=quiet))
         open(cpath, "w").write(keep)
         ok &= check("after all that, the sets still pass", csd.check(out_root, "configs", 0, full, log=quiet))
 

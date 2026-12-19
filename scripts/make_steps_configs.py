@@ -125,10 +125,16 @@ def main():
     todo = [(os.path.join(ROOT, "configs", f"{name}.yaml"), name, text) for name, text in built.values()]
     among, pair, ok = differences({m: text for m, (_, text) in built.items()})
     if args.check:
-        bad = [name for path, name, text in todo if not os.path.exists(path) or open(path).read() != text]
-        print("every config equals what this script builds" if not bad else f"configs that are missing or differ: {bad}")
-        print(f"entries in which the ten momentum models differ from each other: {among}")
-        print(f"entries in which the 1 fs change model differs from the 1 fs momentum model: {pair}")
+        missing = [name for path, name, text in todo if not os.path.exists(path)]
+        if missing:
+            sys.exit(f"configs that are missing: {missing}")
+        bad = [name for path, name, text in todo if open(path).read() != text]
+        print("every config equals what this script builds" if not bad else f"configs that differ from what this script builds: {bad}")
+        # the two lists below are read from the files in configs/, not from what this script would build
+        on_disk = {m: open(os.path.join(ROOT, "configs", f"{built[m][0]}.yaml")).read() for m in MODELS}
+        among, pair, ok = differences(on_disk)
+        print(f"entries in which the ten momentum configs in configs/ differ from each other: {among}")
+        print(f"entries in which the 1 fs change config in configs/ differs from the 1 fs momentum config: {pair}")
         print("only the step, the names and the data, and for the change model its target setting" if ok else "MORE (OR LESS) THAN ALLOWED")
         sys.exit(1 if bad or not ok else 0)
     assert ok, f"the configs would differ in more than allowed: {among}, {pair}"

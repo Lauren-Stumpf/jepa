@@ -9,9 +9,11 @@
 # node, so each node gets its own command; the output is worth keeping:
 #
 #   on torrnode7 (an organic model fits a 24 GB card):
-#     bash scripts/launch_steps.sh 12:3 11:4 9:5 15:6 8:7 1:0 1c:1 2>&1 | tee -a results/launch_steps.log; echo "exit code ${PIPESTATUS[0]}"
+#     bash scripts/launch_steps.sh 12:3 11:4 9:5 15:6 8:7 2>&1 | tee -a results/launch_steps.log; echo "exit code ${PIPESTATUS[0]}"
 #   on torrnode15:
 #     bash scripts/launch_steps.sh 4:0 16:1 32:2 64:3 2>&1 | tee -a results/launch_steps.log; echo "exit code ${PIPESTATUS[0]}"
+# The card numbers are examples. Read the cards first (nvidia-smi) and name only free ones: the cluster is shared, and
+# if one named card is in use the whole command is refused and nothing starts.
 # (the exit code printed is this script's, not that of tee: 0 everything asked for is running or finished, 1 not)
 #
 # Before anything is started:
