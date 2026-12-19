@@ -16,10 +16,11 @@ The unit "K per atom"
     motion (to within one part in 192, see "kinetic").
 
 What it shows
-    kinetic       the kinetic energy (column 5) as temperature, in K. Every run starts with the box as a whole at
-                  rest, and with the removal of whole-box motion on it stays at rest, so the energy is shared among
-                  191 atoms' worth of motion, not 192: the temperature is E / (1.5 * 191 * Boltzmann's constant),
-                  and a perfect thermostat at 450 K gives 450 K on this scale. Only with the thermostat on and the
+    kinetic       the kinetic energy (column 5) as temperature, in K. Every run without thermostat starts with the
+                  box as a whole at rest, and with the removal of whole-box motion on it is at rest in every run, so
+                  the energy is shared among
+                  191 atoms' worth of motion, not 192: the temperature is E / (1.5 * 191 * Boltzmann's
+                  constant), and a perfect thermostat at 450 K gives 450 K on this scale. Only with the thermostat on and the
                   removal off does the thermostat also heat the motion of the box as a whole; the divisor is then
                   192. (The runs' own summaries and the card count 192 atoms throughout: the start state of the
                   runs without thermostat reads 479.65 K there and 482.16 K here.)
@@ -426,45 +427,73 @@ def label_point(x, y, low, high):
     return float(x[i] + share * (x[i + 1] - x[i])), float(limit)
 
 
+def place_labels(entries, until_ps, low, high, text_width):
+    """Heights and sides for the labels that are written inside a panel (every label but those at the right edge),
+    so that none lies on another. entries: dicts with x, y (the point on the line) and text; text_width(text) gives
+    a label's width in units of the time axis. Each label is written to the right of its point, or to the left if it
+    would reach past the end of the time axis. It is tried at the height of its point, then one row lower, one row
+    higher, two rows lower, ... inside the vertical range, until it is clear of the labels placed before it."""
+    span = high - low
+    row, gap = 0.075 * span, 0.02 * until_ps
+    bottom, top = low + 0.04 * span, high - 0.04 * span
+    boxes = []
+    for e in sorted(entries, key=lambda e: e["x"]):
+        width = text_width(e["text"])
+        e["left"] = e["x"] + gap + width > until_ps
+        x0, x1 = (e["x"] - gap - width, e["x"] - gap) if e["left"] else (e["x"] + gap, e["x"] + gap + width)
+        natural = float(np.clip(e["y"], bottom, top))
+        steps = [0] + [sign * k for k in range(1, int(1.0 / 0.075) + 2) for sign in (-1, 1)]
+        candidates = [natural + k * row for k in steps if bottom - 1e-9 <= natural + k * row <= top + 1e-9]
+        e["height"] = next((h for h in candidates
+                            if all(x1 <= b0 or x0 >= b1 or abs(h - bh) >= row - 1e-9 for b0, b1, bh in boxes)), natural)
+        boxes.append((x0, x1, e["height"]))
+    return entries
+
+
 def draw_end_labels(ax, models, ordinary, quantity, until_ps, width_ps):
     """The step length beside every line of a panel that draw_lines has drawn (after the limits are set): at the
     line's end or, for a line whose end lies outside the vertical range, where it leaves the range. A run that the
     stop rule or an error ended inside the time shown has the time of its end in its label (its cross may lie outside
-    the range). Labels that would lie on each other are moved apart: at the right edge up and down, on the upper or
-    lower limit one line further into the picture. A thin line joins each label to its line."""
+    the range). Labels of lines that reach the right edge stand outside the panel and are moved apart up and down;
+    all other labels stand inside the panel and are placed by place_labels. A thin line joins each label to its
+    line."""
     from matplotlib import patheffects
+    from matplotlib.font_manager import FontProperties
     low, high = ax.get_ylim()
     span = high - low
     entries = []
 
     def add(run, text, colour):
         x, y = label_point(*curve(run, quantity, until_ps, width_ps), low, high)
-        if run["state"] in ENDED_EARLY and run["time_ps"][-1] <= until_ps + 1e-9:
+        ended = run["state"] in ENDED_EARLY and run["time_ps"][-1] <= until_ps + 1e-9
+        if ended:
             text += f", ended at {run['time_ps'][-1]:.3g} ps"
-        entries.append({"x": x, "y": y, "text": text, "colour": colour, "height": y, "placed": False})
+        entries.append({"x": x, "y": y, "text": text, "colour": colour, "height": y, "left": False, "ended": ended})
 
     if ordinary is not None:
         add(ordinary, "ordinary", ORDINARY_COLOUR)
     for step, run in models.items():
         add(run, f"{step} fs", STEP_COLOURS[step])
-    at_edge = [e for e in entries if e["x"] >= 0.9 * until_ps]
+    # at the right edge: lines that reach it and were not ended (an ended run's label is long and stays inside)
+    at_edge = [e for e in entries if e["x"] >= 0.9 * until_ps and not e["ended"]]
     wanted = [float(np.clip(e["y"], low + 0.04 * span, high - 0.04 * span)) for e in at_edge]
     for e, height in zip(at_edge, spread(wanted, 0.075 * span) if at_edge else []):
-        e["height"], e["placed"] = float(height), True
-    for limit, inwards in ((high, -1.0), (low, 1.0)):
-        last_x = []                                  # for each line of labels: the time of the label written last
-        for e in sorted((e for e in entries if not e["placed"] and e["y"] == limit), key=lambda e: e["x"]):
-            level = next((i for i, x in enumerate(last_x) if e["x"] - x >= 0.2 * until_ps), len(last_x))
-            last_x[level:level + 1] = [e["x"]]
-            e["height"], e["placed"] = limit + inwards * (0.04 + 0.075 * level) * span, True
+        e["height"] = float(height)
+    # inside the panel: a label's width in units of the time axis, from the number of its letters
+    points = FontProperties(size="small").get_size_in_points()
+    panel_inches = ax.get_position().width * ax.figure.get_figwidth()
+    place_labels([e for e in entries if not any(e is other for other in at_edge)], until_ps, low, high,
+                 lambda text: len(text) * 0.6 * points / 72.0 / panel_inches * until_ps)
+    gap = 0.02 * until_ps
     for e in entries:                                # the joining lines first, so that none is drawn over a label
-        ax.annotate("", xy=(e["x"], e["y"]), xytext=(e["x"] + 0.02 * until_ps, e["height"]), textcoords="data",
+        e["label_x"] = e["x"] - gap if e["left"] else e["x"] + gap
+        ax.annotate("", xy=(e["x"], e["y"]), xytext=(e["label_x"], e["height"]), textcoords="data",
                     annotation_clip=False, zorder=2.5,
                     arrowprops={"arrowstyle": "-", "color": e["colour"], "lw": 0.6, "shrinkA": 0.0, "shrinkB": 0.0})
     for e in entries:
-        ax.annotate(e["text"], xy=(e["x"] + 0.02 * until_ps, e["height"]), xytext=(1, 0), textcoords="offset points",
-                    va="center", ha="left", color=e["colour"], fontsize="small", annotation_clip=False, zorder=4,
-                    path_effects=[patheffects.withStroke(linewidth=2.0, foreground="white")])
+        ax.annotate(e["text"], xy=(e["label_x"], e["height"]), xytext=(-1 if e["left"] else 1, 0), textcoords="offset points",
+                    va="center", ha="right" if e["left"] else "left", color=e["colour"], fontsize="small",
+                    annotation_clip=False, zorder=4, path_effects=[patheffects.withStroke(linewidth=2.0, foreground="white")])
     return entries
 
 
@@ -752,6 +781,23 @@ def selftest():
     ok(label_point(np.array([0.0, 1.0, 2.0, 3.0, 4.0]), np.array([0.0, 30.0, 10.0, 30.0, 40.0]), -5.0, 20.0) == (2.5, 20.0), "a line that leaves twice is labelled where it leaves for the last time")
     ok(label_point(np.array([0.0, 1.0, 2.0]), np.array([415.0, 450.0, 452.0]), 440.0, 460.0) == (2.0, 452.0), "a line that begins below the range and ends inside is labelled at its end")
 
+    def clear(placed, width, until, low, high):      # no two labels on each other, all inside the range and the time axis
+        row, gap = 0.075 * (high - low), 0.02 * until
+        boxes = [((e["x"] - gap - width(e["text"]), e["x"] - gap) if e["left"] else (e["x"] + gap, e["x"] + gap + width(e["text"])), e["height"]) for e in placed]
+        apart = all(a[0][1] <= b[0][0] or a[0][0] >= b[0][1] or abs(a[1] - b[1]) >= row - 1e-9 for i, a in enumerate(boxes) for b in boxes[i + 1:])
+        return apart and all(low <= h <= high and x0 >= -1e-9 and x1 <= until + 1e-9 for (x0, x1), h in boxes)
+
+    wide = lambda text: 0.4 * 100.0                  # a label as wide as in the four-panel picture: 40 hundredths of the axis
+    # six runs that the stop rule ended at the same height, 10 to 34 ps; three that left the upper limit 30 ps apart
+    six = place_labels([{"x": 10.0 + 4.8 * i, "y": 4500.0, "text": "t"} for i in range(6)], 100.0, 0.0, 4700.0, wide)
+    ok(clear(six, wide, 100.0, 0.0, 4700.0) and len({round(e["height"], 6) for e in six}) == 6, "six labels at one height and close in time are set on six rows")
+    three = place_labels([{"x": x, "y": 700.0, "text": "t"} for x in (9.0, 39.0, 69.0)], 100.0, 0.0, 700.0, wide)
+    ok(clear(three, wide, 100.0, 0.0, 700.0) and three[2]["left"] and not three[0]["left"], "three wide labels on the upper limit do not lie on each other; the last is written to the left of its point")
+    late = place_labels([{"x": 62.0 + 6.6 * i, "y": 700.0, "text": "t"} for i in range(5)], 100.0, 0.0, 700.0, lambda text: 19.0)
+    ok(clear(late, lambda text: 19.0, 100.0, 0.0, 700.0), "labels of late exits stay inside the time axis and clear of each other")
+    alone = place_labels([{"x": 30.0, "y": 100.0, "text": "t"}, {"x": 31.0, "y": 600.0, "text": "t"}], 100.0, 0.0, 700.0, wide)
+    ok([e["height"] for e in alone] == [100.0, 600.0], "labels that are clear of each other stay at the height of their points")
+
     # the table, and the paper's table
     with tempfile.TemporaryDirectory() as tmp:
         steps = np.arange(0, 6251)                                   # 100 ps of a 16 fs model
@@ -828,10 +874,11 @@ def selftest():
             # limits: a run that ended outside the range keeps "ended at" in its label; every thermostat-off line
             # leaves a narrow range at the top or the bottom, and labels on one limit do not lie on each other
             fig = draw_energies(runs, os.path.join(pictures, "b3.png"), thermostat=False, energy_fix=False, temperature_limits=(449.0, 451.0), energy_limits=(-0.5, 0.5))
+            fig.canvas.draw()
             for ax in fig.axes:
                 labels = [t for t in ax.texts if t.get_text()]
-                spots = [(round(t.xy[0], 6), round(t.xy[1], 6)) for t in labels]
-                ok(len(labels) == 7 and len(set(spots)) == 7, "with narrow limits every line still has a label, each at a place of its own")
+                boxes = [t.get_window_extent() for t in labels]
+                ok(len(labels) == 7 and not any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[i + 1:]), "with narrow limits every line still has a label, and no label lies on another")
                 ok(sum("ended at" in t.get_text() for t in labels) == 1, "with limits the run that ended is still marked in its label")
             plt.close(fig)
             fig = draw_energies(runs, os.path.join(pictures, "b4.png"), thermostat=True, energy_fix=False, temperature_limits=(400.0, 480.0))
