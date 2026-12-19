@@ -1,6 +1,6 @@
 # R15: does a model's error add up when its step is as long as one swing of a bond?
 
-Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). Code for the pairs and the training written 11 Dec, under independent review; nothing run yet. The code that will read the result (rollouts and bond errors) is written and reviewed while the models train.
+Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). Code for the pairs and the training written and reviewed twice on 11 Dec. The pairs were computed on 11 Dec and checked on 19 Dec (see Result); no training has started. On 14 to 15 Dec the six models became part of one set of ten step lengths planned in the step-length chat (see Result). The code that will read the result (rollouts and bond errors) is written and reviewed while the models train.
 
 **Why this exists.** A bond swings back and forth with a fixed cycle time. If a model's step is as long as one cycle, every step lands the bond on the same part of its swing. If the model's error depends on the part of the swing, the error would then point the same way step after step and add up. With any other step length the landing place moves round the swing and such errors partly cancel. R14 found that none of our existing models has a step that matches a cycle, so they could not show this.
 
@@ -73,6 +73,18 @@ First independent review, 11 Dec, before anything ran: nothing blocking. Taken u
 
 ## Result
 
+Nothing trained yet (19 Dec).
+
+**The pairs (computed 11 Dec on torrnode7, 2 hours 10 minutes on six cards; checked 19 Dec with `run_r15.sh check`).**
+- Written: 84,000 training, 10,500 validation and 10,500 test frames for each of 1, 8, 9, 11, 12 and 15 fs (`data/r15/organic<step>`).
+- Our computed 8 fs state against the authors' 8 fs target, all 52,500 starting states: typical difference 0.0000001 Å in every split. Largest single difference 0.0005 Å (one training pair; momenta 0.8 in 100 of their size); in validation and test the largest is 0.000003 Å. No pair above 0.01 Å.
+- The six sets side by side (validation split, 34,486 C-H bonds, the same bonds in every column): forward inputs have a kinetic energy of 0.1100 eV per atom and C-H lengths of 1.1142 ± 0.0569 Å in every set (they are the same states). The time-reversed inputs have 0.1094 to 0.1099 eV per atom and a C-H spread of 0.0569 to 0.0574 Å. The largest difference between any two of the twelve groups is 0.0006 eV per atom and 0.0005 Å. So the reversed inputs are as typical as the forward ones at every step length: the assumption below holds.
+
+**Change of plan, 14 to 15 Dec (made in the step-length chat).** These six models became part of one set with the four of R12 (4, 16, 32, 64 fs) and a second 1 fs model that predicts the change of momentum. All of them are to be trained on data from one new run of the dynamics that keeps the state every 1 fs up to 64 fs (`experiments/R12/card.md` on the branch `frozen-water-experiments`, section "One set of organic models with the vibration chat"). The pairs above then serve as a free check of that run: its 1, 8, 9, 11, 12 and 15 fs targets have to equal these to the rounding of the files. Nothing of that plan has run (19 Dec), and it says that nothing starts without a further yes from Lauren.
+
 ## Assumptions check
+
+- "The stored starting states are typical points of their runs": holds, by the side-by-side numbers under Result.
+- "Our exact dynamics is the authors'": holds at 8 fs for all 52,500 states (typical 0.0000001 Å).
 
 ## Next
