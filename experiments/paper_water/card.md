@@ -206,6 +206,50 @@ The environment was left as it is: other jobs are running from it. Instead the p
 needed and was removed; the file it made on 19 Dec (`results/paper/water/potential/` in the cluster copy) is unused.
 The trial's folder `trial_20261219_144949_torrnode7` is kept as the record: its seven run folders hold no summary.
 
+## Second trial, 19 Dec 15:12 (torrnode7, card 1, code 7e5c48b at commit 3f6a34d): all seven runs ended as planned
+
+Folder `results/paper/water/trial_20261219_151231_torrnode7` in the cluster copy. Nine minutes in all. Every point of
+the reviewer's list for after the trial holds: the shared folder `~/.cache/pet-mad` still carries its time of 13:38;
+our cache holds one folder, `torrnode7_card1`; no refusal line, no traceback, no value that is not a number; the
+record files have the planned numbers of lines (201 for the ordinary runs, 101 for the 16 fs and 64 fs runs, 161 for
+the 1 fs run).
+
+What the trial says about the set-up (these are checks, not results):
+
+- **Our potential is the authors' potential.** At the start structure PET-MAD 1.0.0 gives -951.1802 eV; the authors'
+  own no-thermostat test starts at -951.1800 eV. The energy stored in the start file (-952.0109 eV) belongs to a
+  different potential (0.83 eV apart; forces up to 0.066 eV/Å apart). So no other PET-MAD version has to be fetched
+  for the rows with the energy fix on (open question of assumption 6, closed).
+- **Start state** (check 1): 11.9038 eV of kinetic energy in the runs that start from the stored momenta, as expected.
+- **The ordinary simulation keeps its energy** (check 3): +0.03 K per atom over 0.2 ps in the trial; the set repeats
+  the check over 100 ps.
+- **One note on a recorded field.** `potential_checkpoint_sha256` in each summary holds the name the node's cache
+  gives the checkpoint file (991a9c72…), which in this cache is not the fingerprint of the file's content. The
+  content's sha256 is 89da271f06f5889e1d489c881fe0d500d3a1165a8ce36704380a0c2312d4c19b (checked on the node,
+  19 Dec). The code is left as reviewed; the graph script should print the content's fingerprint from this card.
+
+Time per step on a Quadro RTX 6000, read from the trial: ordinary simulation 0.043 to 0.048 s (5.3 hours for 100 ps);
+the 1 fs model with the energy fix 0.10 s. The 16 fs and 64 fs trial runs show 0.5 to 0.8 s per step, but in the
+trial they write a frame, a record of the state and a look at every step; that cost belongs to each written frame, not
+to each step. The start script's own estimate (479 card-hours) applies the slowest per-step time to every step of
+every model and is far too high: the 1 fs model has two thirds of all steps and ran at 0.10 s. A better bracket from
+the same numbers is 60 to 120 card-hours for the 98 runs.
+
+Early signs, from 100 steps each, to be confirmed or not by the set (they are not results):
+
+- The 16 fs model alone, rotation and drift removal on: the total energy jumps up and down by tens of K per atom from
+  one step to the next, with no steady direction over 1.6 ps (it happened to end 0.03 K per atom from its start).
+- The same with rotation and drift removal both off: the total energy falls steadily, 346 K per atom lower after
+  1.6 ps (about 3.5 K per atom per step), temperature 480 K to 311 K.
+- The 64 fs model alone: 480 K to below 20 K within 1.3 ps, and it stays there.
+
+## The set, started 19 Dec 15:25 (torrnode7, card 1, tmux session `pw_set`)
+
+`GPUS=1 bash scripts/run_paper_water.sh set`, code version 3f6a34d. Order of the runs: the two ordinary simulations,
+then the 24 model runs with rotation and drift removal as in the paper (1 fs first, 64 fs last), then rotation off,
+then drift removal off, then both off. More cards can join at any time with a second start (each node needs its own
+trial first; torrnode12 has only the 8 fs model in its cache, torrnode5 and torrnode6 have no model files).
+
 ## Review record
 
 **First review, 19 Dec (independent agent; commit cd335c1): not fit to run as it was.** It read the installed
