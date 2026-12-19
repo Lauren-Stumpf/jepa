@@ -16,10 +16,13 @@ The unit "K per atom"
     motion (to within one part in 192, see "kinetic").
 
 What it shows
-    kinetic       the kinetic energy (column 5) as temperature, in K. With the removal of whole-box motion on, the
-                  box as a whole cannot move, so the energy is shared among 191 atoms' worth of motion, not 192: the
-                  temperature is then E / (1.5 * 191 * Boltzmann's constant), and a perfect thermostat at 450 K
-                  gives 450 K on this scale. With the removal off the divisor is 192.
+    kinetic       the kinetic energy (column 5) as temperature, in K. Every run starts with the box as a whole at
+                  rest, and with the removal of whole-box motion on it stays at rest, so the energy is shared among
+                  191 atoms' worth of motion, not 192: the temperature is E / (1.5 * 191 * Boltzmann's constant),
+                  and a perfect thermostat at 450 K gives 450 K on this scale. Only with the thermostat on and the
+                  removal off does the thermostat also heat the motion of the box as a whole; the divisor is then
+                  192. (The runs' own summaries and the card count 192 atoms throughout: the start state of the
+                  runs without thermostat reads 479.65 K there and 482.16 K here.)
     potential     the potential energy (column 6), as its change since the first line of the run, in K per atom
     total         kinetic plus potential, as its change since the first line, in K per atom
     conserved     column 3, as its change since the first line, in K per atom. i-PI adds to kinetic plus potential
@@ -29,7 +32,8 @@ What it shows
                         steps have put in so far (negative: taken out). Only for these runs is it drawn.
                     energy fix on, removal on: only the whole-box energy that the model's steps made; never falls.
                     energy fix on, removal off: constant.
-                    ordinary simulation: constant, up to the error of its own small steps.
+                    ordinary simulation: constant, up to the error of its own small steps (the grey line of the
+                        four-panel picture is this).
     Lines in the pictures are means over windows of time (the window is written under each picture); every line
     begins at the run's first record. All runs of a panel start from the same structure, so "change since the start"
     has the same reference for all of them; the ordinary simulation (grey) is the line to compare with.
@@ -51,6 +55,7 @@ Commands
     python eval/paper_water_graphs.py table <folder of the set> [--paper experiments/paper_water/authors_table.txt]
     python eval/paper_water_graphs.py draw  <folder of the set> <folder for the pictures> [--until_ps 100]
                                             [--temperature_limits LOW HIGH] [--energy_limits LOW HIGH]
+                                            [--put_in_limits LOW HIGH]
 
 Needs numpy; the pictures need matplotlib.
 """
@@ -166,7 +171,7 @@ def read_run(folder):
     kinetic, potential, conserved = a[:, 4], a[:, 5], a[:, 2]
     total = kinetic + potential
     drift = settings["drift_removal"]
-    moving_atoms = N_ATOMS - 1 if drift else N_ATOMS            # see "kinetic" at the top of this file
+    moving_atoms = N_ATOMS if (settings["thermostat"] and not drift) else N_ATOMS - 1    # see "kinetic" at the top
     return {
         "name": name, **settings, "state": state, "summary": summary,
         "n_records": int(len(a)), "n_records_not_numbers": n_not_finite, "last_line_unfinished": bool(unfinished_line),
@@ -338,8 +343,9 @@ def curve(run, quantity, until_ps, width_ps):
 def note(fig, width_ps, extra=""):
     """A line under the picture that says what a reader cannot see from it."""
     import textwrap
-    text = (f"Lines: means over windows of {width_ps:.3g} ps, beginning at each run's first record. Grey: the ordinary "
-            f"simulation{extra}. A cross: the stop rule or an error ended the run. 1 K per atom: the energy that changes "
+    text = (f"Lines: means over windows of {width_ps:.3g} ps (a run recorded less often than that: one point for "
+            f"each record), beginning at each run's first record. Grey: the ordinary simulation{extra}. A cross, and "
+            "\"ended at\" in a label: the stop rule or an error ended the run. 1 K per atom: the energy that changes "
             "the temperature by 1 K if all of it becomes motion.")
     fig.text(0.01, 0.0, textwrap.fill(text, int(15.5 * fig.get_figwidth())), ha="left", va="top", fontsize="small", color="#6B6B6B")
 
@@ -406,43 +412,60 @@ def draw_energies(runs, path, thermostat, energy_fix, random_rotation=True, drif
 
 
 def label_point(x, y, low, high):
-    """The point of a line that its label is joined to: the line's end or, if the line leaves the vertical range
-    (low, high) before that, the point where it first leaves."""
-    outside = (y < low) | (y > high)
-    if not outside.any():
+    """The point of a line that its label is joined to: the line's end if that lies inside the vertical range (low,
+    high); otherwise the point where the line leaves the range for the last time (for a line that is never inside:
+    its beginning, on the limit)."""
+    inside = (y >= low) & (y <= high)
+    if inside[-1]:
         return float(x[-1]), float(y[-1])
-    i = int(np.argmax(outside))
-    limit = high if y[i] > high else low
-    if i == 0:
-        return float(x[0]), float(limit)
-    share = (limit - y[i - 1]) / (y[i] - y[i - 1])
-    return float(x[i - 1] + share * (x[i] - x[i - 1])), float(limit)
+    if not inside.any():
+        return float(x[0]), float(high if y[0] > high else low)
+    i = int(np.nonzero(inside)[0][-1])               # the last point inside; the line leaves between i and i + 1
+    limit = high if y[i + 1] > high else low
+    share = (limit - y[i]) / (y[i + 1] - y[i])
+    return float(x[i] + share * (x[i + 1] - x[i])), float(limit)
 
 
 def draw_end_labels(ax, models, ordinary, quantity, until_ps, width_ps):
     """The step length beside every line of a panel that draw_lines has drawn (after the limits are set): at the
-    line's end or, for a line that leaves the vertical range, where it leaves. Labels of lines that reach the right
-    edge are moved apart where they would lie on each other; a thin line joins each label to its line."""
-    low, high = ax.get_ylim()
-    ends = []
-    if ordinary is not None:
-        ends.append([*label_point(*curve(ordinary, quantity, until_ps, width_ps), low, high), "ordinary", ORDINARY_COLOUR])
-    for step, run in models.items():
-        ends.append([*label_point(*curve(run, quantity, until_ps, width_ps), low, high), f"{step} fs", STEP_COLOURS[step]])
-    for e in ends:
-        # where the label goes; e[1] stays the point on the line. A label of a line that leaves the range is set a
-        # little inside the range, so that it does not lie on the axis
-        e.append(float(np.clip(e[1], low + 0.04 * (high - low), high - 0.04 * (high - low))))
-    at_edge = [e for e in ends if e[0] >= 0.9 * until_ps]
-    for e, height in zip(at_edge, spread([e[4] for e in at_edge], 0.075 * (high - low)) if at_edge else []):
-        e[4] = float(height)
+    line's end or, for a line whose end lies outside the vertical range, where it leaves the range. A run that the
+    stop rule or an error ended inside the time shown has the time of its end in its label (its cross may lie outside
+    the range). Labels that would lie on each other are moved apart: at the right edge up and down, on the upper or
+    lower limit one line further into the picture. A thin line joins each label to its line."""
     from matplotlib import patheffects
-    for x, y, text, colour, height in ends:
-        # a thin line in the line's colour joins the end of each line to its label
-        ax.annotate(text, xy=(x, y), xytext=(x + 0.02 * until_ps, height), textcoords="data",
-                    va="center", ha="left", color=colour, fontsize="small", annotation_clip=False,
-                    arrowprops={"arrowstyle": "-", "color": colour, "lw": 0.6, "shrinkA": 1.0, "shrinkB": 0.0},
+    low, high = ax.get_ylim()
+    span = high - low
+    entries = []
+
+    def add(run, text, colour):
+        x, y = label_point(*curve(run, quantity, until_ps, width_ps), low, high)
+        if run["state"] in ENDED_EARLY and run["time_ps"][-1] <= until_ps + 1e-9:
+            text += f", ended at {run['time_ps'][-1]:.3g} ps"
+        entries.append({"x": x, "y": y, "text": text, "colour": colour, "height": y, "placed": False})
+
+    if ordinary is not None:
+        add(ordinary, "ordinary", ORDINARY_COLOUR)
+    for step, run in models.items():
+        add(run, f"{step} fs", STEP_COLOURS[step])
+    at_edge = [e for e in entries if e["x"] >= 0.9 * until_ps]
+    wanted = [float(np.clip(e["y"], low + 0.04 * span, high - 0.04 * span)) for e in at_edge]
+    for e, height in zip(at_edge, spread(wanted, 0.075 * span) if at_edge else []):
+        e["height"], e["placed"] = float(height), True
+    for limit, inwards in ((high, -1.0), (low, 1.0)):
+        last_x = []                                  # for each line of labels: the time of the label written last
+        for e in sorted((e for e in entries if not e["placed"] and e["y"] == limit), key=lambda e: e["x"]):
+            level = next((i for i, x in enumerate(last_x) if e["x"] - x >= 0.2 * until_ps), len(last_x))
+            last_x[level:level + 1] = [e["x"]]
+            e["height"], e["placed"] = limit + inwards * (0.04 + 0.075 * level) * span, True
+    for e in entries:                                # the joining lines first, so that none is drawn over a label
+        ax.annotate("", xy=(e["x"], e["y"]), xytext=(e["x"] + 0.02 * until_ps, e["height"]), textcoords="data",
+                    annotation_clip=False, zorder=2.5,
+                    arrowprops={"arrowstyle": "-", "color": e["colour"], "lw": 0.6, "shrinkA": 0.0, "shrinkB": 0.0})
+    for e in entries:
+        ax.annotate(e["text"], xy=(e["x"] + 0.02 * until_ps, e["height"]), xytext=(1, 0), textcoords="offset points",
+                    va="center", ha="left", color=e["colour"], fontsize="small", annotation_clip=False, zorder=4,
                     path_effects=[patheffects.withStroke(linewidth=2.0, foreground="white")])
+    return entries
 
 
 def draw_switches(runs, path, thermostat=False, energy_fix=False, quantity=None, until_ps=None, width_ps=None,
@@ -481,13 +504,15 @@ def draw_switches(runs, path, thermostat=False, energy_fix=False, quantity=None,
             if models or ordinary:
                 draw_end_labels(axes[row, column], models, ordinary, quantity, until_ps, width_ps)
     names = {"total": "change of the total energy (K per atom)", "potential": "change of the potential energy (K per atom)",
-             "kinetic": "temperature (K)", "conserved": "energy put in by the model's steps so far (K per atom)"}
+             "kinetic": "temperature (K)", "conserved": "energy put in by the run's own steps so far (K per atom)"}
     fig.supylabel(names[quantity], fontsize=plt.rcParams["axes.labelsize"])
     for ax in axes[-1, :]:
         ax.set_xlabel("time (ps)")
     fig.suptitle("Water box, " + describe(thermostat, energy_fix) + ": random rotation and drift removal on and off", x=0.01, ha="left")
     fig.subplots_adjust(hspace=0.3, wspace=0.34, left=0.1, right=0.9, top=0.88, bottom=0.1)
-    extra = " (the same run in all four panels, made with drift removal on)"
+    extra = ""
+    if any(models and ordinary is not None and ordinary["drift_removal"] != drift for (_, drift), (models, ordinary) in picked.items()):
+        extra = " (made with drift removal on, also where it is shown in the panels with drift removal off)"
     if quantity != "conserved":
         extra += "; with drift removal off, temperature and energies contain the motion of the box as a whole"
     note(fig, width_ps, extra)
@@ -529,11 +554,13 @@ def draw_table(rows, paper, path, figsize=(7.2, 3.0)):
     axes[0].set_ylabel("mean temperature minus 450 K (K)")
     axes[1].legend(loc="best")
     fig.subplots_adjust(wspace=0.08, bottom=0.2)
+    import textwrap
     text = "Bars: uncertainty of the mean (ours from blocks of 5 ps; the paper's as printed by its authors)."
-    waiting = [r["name"] for r in left_out if r["kind"] == "reference" or (r["random_rotation"] and r["drift_removal"])]
+    waiting = [r["name"] for r in left_out if r["drift_removal"] and (r["kind"] == "reference" or r["random_rotation"])]
     if waiting:
-        text += f"\nNot shown, because not finished at the planned length: {', '.join(waiting)}."
-    fig.text(0.01, 0.0, text, ha="left", va="top", fontsize="small", color="#6B6B6B")
+        text += (" Not shown, because the run has not reached its planned length or is too short for an uncertainty: "
+                 + ", ".join(waiting) + ".")
+    fig.text(0.01, 0.0, textwrap.fill(text, int(15.5 * fig.get_figwidth())), ha="left", va="top", fontsize="small", color="#6B6B6B")
     fig.savefig(path)
     return fig
 
@@ -641,7 +668,10 @@ def selftest():
         ok(r["state"] == "reached the planned length", "state from the summary")
         write_fake_run(tmp, "m16_Toff_Foff_Doff", 11)
         r = read_run(os.path.join(tmp, "m16_Toff_Foff_Doff"))
-        ok(np.allclose(r["table_oxygen"], 450.0) and np.allclose(r["table_all"], 450.0) and np.allclose(r["kinetic"], 450.0), "with the removal of whole-box motion off the plain numbers of atoms are used")
+        ok(np.allclose(r["table_oxygen"], 450.0) and np.allclose(r["table_all"], 450.0), "the table, with the removal of whole-box motion off: the plain numbers of atoms")
+        ok(np.allclose(r["kinetic"], 450.0 * 192.0 / 191.0), "the temperature of a run without thermostat counts 191 atoms, with the removal on or off")
+        write_fake_run(tmp, "m16_Ton_Foff_Doff", 11)
+        ok(np.allclose(read_run(os.path.join(tmp, "m16_Ton_Foff_Doff"))["kinetic"], 450.0), "with the thermostat on and the removal off it counts 192")
         # the trial of 19 Dec: 0.437458 Hartree read 481.99 K in column 4 with the removal on
         ok(abs(0.437458 * K_PER_HARTREE / (1.5 * 191) - 482.16) < 0.01 and abs(0.437458 * PER_ATOM + 450.0 / 192.0 - 481.99) < 0.01, "the temperature with 191 atoms, and column 4, for the start of the trial")
         write_fake_run(tmp, "ref_Ton", 201)
@@ -686,7 +716,7 @@ def selftest():
         os.makedirs(os.path.join(tmp, "m4_Toff_Fon"))
 
         runs, problems = collect(tmp)
-        ok(set(runs) == {"m16_Toff_Foff", "m16_Toff_Foff_Doff", "ref_Ton", "m4_Ton_Foff", "m8_Ton_Foff", "m32_Toff_Fon"} and len(problems) == 5, "collect keeps the readable runs and names the others")
+        ok(set(runs) == {"m16_Toff_Foff", "m16_Toff_Foff_Doff", "m16_Ton_Foff_Doff", "ref_Ton", "m4_Ton_Foff", "m8_Ton_Foff", "m32_Toff_Fon"} and len(problems) == 5, "collect keeps the readable runs and names the others")
         ok(sum("ended by an error before its first record" in q for q in problems) == 1 and sum("no record file yet" in q for q in problems) == 1, "a folder without a record file: ended by an error, or not started")
 
     # block means and the uncertainty of a mean
@@ -716,8 +746,11 @@ def selftest():
     ok(np.allclose(spread([3.0, 1.0, 2.0], 0.5), [3.0, 1.0, 2.0]), "labels that are far enough apart stay")
     line_x, line_y = np.array([0.0, 1.0, 2.0, 3.0]), np.array([0.0, 10.0, 30.0, 5.0])
     ok(label_point(line_x, line_y, -5.0, 40.0) == (3.0, 5.0), "a label goes to the end of its line")
-    ok(label_point(line_x, line_y, -5.0, 20.0) == (1.5, 20.0), "or to where the line leaves the range shown")
-    ok(label_point(line_x, -line_y, -20.0, 5.0) == (1.5, -20.0) and label_point(line_x, line_y + 50.0, -5.0, 20.0) == (0.0, 20.0), "downwards, and for a line that begins outside")
+    ok(label_point(line_x, line_y, -5.0, 20.0) == (3.0, 5.0), "also when the line has left the range in between and come back")
+    ok(label_point(line_x[:3], line_y[:3], -5.0, 20.0) == (1.5, 20.0), "or to where the line leaves the range, if it ends outside")
+    ok(label_point(line_x[:3], -line_y[:3], -20.0, 5.0) == (1.5, -20.0) and label_point(line_x, line_y + 50.0, -5.0, 20.0) == (0.0, 20.0), "downwards, and for a line that is never inside")
+    ok(label_point(np.array([0.0, 1.0, 2.0, 3.0, 4.0]), np.array([0.0, 30.0, 10.0, 30.0, 40.0]), -5.0, 20.0) == (2.5, 20.0), "a line that leaves twice is labelled where it leaves for the last time")
+    ok(label_point(np.array([0.0, 1.0, 2.0]), np.array([415.0, 450.0, 452.0]), 440.0, 460.0) == (2.0, 452.0), "a line that begins below the range and ends inside is labelled at its end")
 
     # the table, and the paper's table
     with tempfile.TemporaryDirectory() as tmp:
@@ -783,18 +816,33 @@ def selftest():
             ok(len(fig.axes) == 3 and len(fig.axes[0].lines) == 8 and len(crosses) == 1 and crosses[0].get_color() == STEP_COLOURS[64],
                "energies: six lines, the ordinary simulation, and one cross, on the run that the stop rule ended (not on the run that is still going)")
             ok(all(line.get_xdata()[0] == 0.0 for line in fig.axes[0].lines if line.get_marker() != "x"), "every line begins at time 0")
-            ok(len(fig.axes[0].texts) == 7 and {t.get_text() for t in fig.axes[0].texts} == {"ordinary"} | {f"{s} fs" for s in STEP_LENGTHS}, "every line has its label")
-            ok(all(t.get_color() == (ORDINARY_COLOUR if t.get_text() == "ordinary" else STEP_COLOURS[int(t.get_text().split()[0])]) for t in fig.axes[0].texts), "labels have the colours of their lines")
+            labels = [t for t in fig.axes[0].texts if t.get_text()]
+            ok(len(labels) == 7 and {t.get_text().split(",")[0] for t in labels} == {"ordinary"} | {f"{s} fs" for s in STEP_LENGTHS}, "every line has its label")
+            ok(all(t.get_color() == (ORDINARY_COLOUR if t.get_text() == "ordinary" else STEP_COLOURS[int(t.get_text().split()[0])]) for t in labels), "labels have the colours of their lines")
+            ok([t.get_text() for t in labels if "ended at" in t.get_text()] == ["64 fs, ended at 6.59 ps"], "the label of the run that the stop rule ended gives the time of its end")
             plt.close(fig)
             fig = draw_energies(runs, os.path.join(pictures, "b.png"), thermostat=True, energy_fix=False, until_ps=5.0, temperature_limits=(400.0, 500.0))
             ok(fig.axes[0].get_xlim() == (0.0, 5.0) and fig.axes[0].get_ylim() == (400.0, 500.0), "energies up to a chosen time, with a chosen temperature range")
             ok(not [line for line in fig.axes[0].lines if line.get_marker() == "x"], "no cross on runs that reached their planned length")
             plt.close(fig)
+            # limits: a run that ended outside the range keeps "ended at" in its label; every thermostat-off line
+            # leaves a narrow range at the top or the bottom, and labels on one limit do not lie on each other
+            fig = draw_energies(runs, os.path.join(pictures, "b3.png"), thermostat=False, energy_fix=False, temperature_limits=(449.0, 451.0), energy_limits=(-0.5, 0.5))
+            for ax in fig.axes:
+                labels = [t for t in ax.texts if t.get_text()]
+                spots = [(round(t.xy[0], 6), round(t.xy[1], 6)) for t in labels]
+                ok(len(labels) == 7 and len(set(spots)) == 7, "with narrow limits every line still has a label, each at a place of its own")
+                ok(sum("ended at" in t.get_text() for t in labels) == 1, "with limits the run that ended is still marked in its label")
+            plt.close(fig)
+            fig = draw_energies(runs, os.path.join(pictures, "b4.png"), thermostat=True, energy_fix=False, temperature_limits=(400.0, 480.0))
+            ends = [t.xy[0] for t in fig.axes[0].texts if t.get_text()]
+            ok(len(ends) == 7 and min(ends) > 15.0, "lines that end inside the range are labelled at their ends")
+            plt.close(fig)
             fig = draw_energies(runs, os.path.join(pictures, "b2.png"), thermostat=True, energy_fix=False, until_ps=150.0)
             ok(not [line for line in fig.axes[0].lines if line.get_marker() == "x"], "no cross when the axis is longer than the runs")
             plt.close(fig)
             fig = draw_switches(runs, os.path.join(pictures, "c.png"))
-            ok(len(fig.axes) == 4 and "put in by the model" in fig.get_supylabel(), "the four panels show the energy put in by the model's steps")
+            ok(len(fig.axes) == 4 and "put in by the run's own steps" in fig.get_supylabel(), "the four panels show the energy put in by the steps")
             plt.close(fig)
             raises(lambda: draw_switches(runs, os.path.join(pictures, "f.png"), thermostat=True, energy_fix=True, quantity="conserved"), "with the energy fix on, column 3 is not drawn as energy put in")
             fig = draw_switches(runs, os.path.join(pictures, "g.png"), thermostat=True, energy_fix=True)
@@ -834,6 +882,8 @@ def main():
     parser.add_argument("--until_ps", type=float, default=None)
     parser.add_argument("--temperature_limits", type=float, nargs=2, default=None, metavar=("LOW", "HIGH"))
     parser.add_argument("--energy_limits", type=float, nargs=2, default=None, metavar=("LOW", "HIGH"))
+    parser.add_argument("--put_in_limits", type=float, nargs=2, default=None, metavar=("LOW", "HIGH"),
+                        help="vertical range of the four-panel pictures of the energy put in (energy fix off)")
     args = parser.parse_args()
     if args.selftest:
         sys.exit(0 if selftest() else 1)
@@ -867,7 +917,7 @@ def main():
             if any(pick(runs, thermostat, fix, rotation, drift)[0] for rotation in (True, False) for drift in (True, False)):
                 target = os.path.join(args.picture_folder, f"switches_T{'on' if thermostat else 'off'}_F{'on' if fix else 'off'}.png")
                 plt.close(draw_switches(runs, target, thermostat, fix, until_ps=args.until_ps,
-                                        limits=args.temperature_limits if fix else args.energy_limits))
+                                        limits=args.temperature_limits if fix else args.put_in_limits))
                 print("wrote", target)
     shown, left_out = rows_for_the_picture(rows)
     if shown:
