@@ -30,13 +30,17 @@
 #                                                     DRIFT, default "on off" each; "on" alone leaves a switch on)
 #                 The runs are taken in that order (the ordinary simulations, then the 24 as in the paper, then the
 #                 others). Each card takes the next run nobody has taken: taking a run is making the folder
-#                 <LENGTH_PS>ps/claims/<run>, which only one start can do. A run that was taken is never taken
-#                 again, also if it failed (its folder then holds ended_by_error.json, or no record at all); to
-#                 repeat it, a person moves its folder and its claim away by hand.
+#                 <LENGTH_PS>ps/claims/<run> (it holds a line saying which node, card and start took it), which only
+#                 one start can do. A run that was taken is never taken again, also if it failed (its folder then
+#                 holds ended_by_error.json, or no record at all); to repeat it, a person moves its folder and its
+#                 claim away by hand. A card whose run ends without a summary takes no more runs (second review,
+#                 19 Dec: otherwise a start that cannot run anything would take, and lose, every run of the set).
+#                 The set is refused on a node that has no complete trial of its own.
 #
-# Stopping a run: "kill <pid>" of the python program (i-PI catches the signal; the run ends within a step, writes
-# ended_by_error.json and no summary.json, and counts as unfinished), or "tmux kill-session" (ends everything at
-# once; the run folder is left without any record). Either way the folder reads as an unfinished run.
+# Stopping: one run by "kill <pid>" of its python program (i-PI catches the signal; the run ends within about a
+# second, writes ended_by_error.json and no summary.json, counts as unfinished, and its card takes no more runs).
+# A whole start by "tmux kill-session -t <its session>" (ends the script, its workers and its runs at once; the runs
+# in flight are left without any record). Not by "kill" of the script alone: its workers would go on.
 #
 # Exit code: 0 the stage did all it planned and every run has its summary; 1 otherwise (a refusal, an error, failed
 # built-in tests, a card that was no longer free, or a run without a summary: failed, or still running under another
@@ -74,6 +78,7 @@ for f in "$FLASH_PY" eval/paper_water.py experiments/paper_water/water.xyz; do
   [ -e "$f" ] || { echo "missing $f"; exit 1; }
 done
 [[ "$LENGTH_PS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "LENGTH_PS has to be a number of ps, got '$LENGTH_PS'"; exit 1; }
+LENGTH_PS="$(printf '%g' "$LENGTH_PS")"                    # one spelling per length (100.0 is 100): it names the folder of the set
 for word in $ROTATION $DRIFT; do
   [ "$word" = on ] || [ "$word" = off ] || { echo "ROTATION and DRIFT are lists of on and off, got '$ROTATION' and '$DRIFT'"; exit 1; }
 done
@@ -142,6 +147,15 @@ card_ready() {
   return 0
 }
 
+# the set is only started on a node where the trial has run to the end: a folder trial_<time>_<this node> with seven summaries
+trial_done_here() {
+  local d
+  for d in "$OUT"/trial_*_"$HOST"; do
+    [ -d "$d" ] && [ "$(ls "$d"/*/summary.json 2>/dev/null | wc -l)" -ge 7 ] && return 0
+  done
+  return 1
+}
+
 potential_ready() {
   [ -f "$POT" ] || { echo "missing $POT: run the export stage first"; return 1; }
   [ -d "$EXT" ] || { echo "missing $EXT (PET-MAD $POT_VERSION needs it): run the export stage first"; return 1; }
@@ -182,7 +196,11 @@ report() {
 import glob, json, os, sys
 rows = []
 for f in sorted(glob.glob(os.path.join(sys.argv[1], "*", "summary.json")) + glob.glob(os.path.join(sys.argv[1], "*", "ended_by_error.json"))):
-    s = json.load(open(f))
+    try:
+        s = json.load(open(f))
+    except ValueError:                                         # another start may be writing it at this moment
+        print(f"{os.path.basename(os.path.dirname(f)):24s} (its record could not be read just now)")
+        continue
     unfinished = os.path.basename(f) != "summary.json"
     if not unfinished:
         rows.append(s)
@@ -265,6 +283,7 @@ elif [ "$STAGE" = "set" ]; then
   potential_ready || exit 1
   declare -A MODEL
   for S in $STEPS; do MODEL[$S]="$(model_file "$S")" || exit 1; done
+  trial_done_here || { echo "no complete trial on $HOST (a folder $OUT/trial_<time>_$HOST with seven summaries): run the trial stage on this node first; nothing is started"; exit 1; }
   cards_free "${GPUS:-}" || { echo "nothing is started. Name free cards: GPUS=0,1 bash scripts/run_paper_water.sh set"; exit 1; }
   hold_cards "$GPUS" || exit 1
   selftest || exit 1
@@ -284,6 +303,8 @@ elif [ "$STAGE" = "set" ]; then
   # One card: as long as the card is free, take the next run of the list that nobody has taken, and run it. Taking a
   # run is making the folder claims/<run>: mkdir succeeds for one taker only, also between two starts on two nodes
   # (the folder is on the shared disk). The card is looked at before a run is taken, so a taken run is always started.
+  # A run that ends without a summary stops its card: whatever broke it may break every run, and each broken run
+  # would use up a claim.
   worker() {
     local card=$((10#$1)) spec name kind S T F R D took
     while :; do
@@ -292,13 +313,17 @@ elif [ "$STAGE" = "set" ]; then
       for spec in "${JOBS[@]}"; do
         name="${spec%%|*}"
         [ -e "$SET/$name" ] && continue                     # a run folder is never touched again
-        mkdir "$SET/claims/$name" 2>/dev/null || continue   # taken already, by another card or another start
-        took="$spec"
-        break
+        if mkdir "$SET/claims/$name" 2>/dev/null; then
+          took="$spec"
+          echo "$HOST card $card, start with process $$ at $(date '+%F %T'), code version $CODE" > "$SET/claims/$name/taken_by"
+          break
+        fi
+        # mkdir failed: taken already (by another card or another start), or the folder could not be made at all
+        [ -d "$SET/claims/$name" ] || { echo "cannot make $SET/claims/$name (disk full? no permission?); card $card takes no more runs"; return 1; }
       done
       [ -n "$took" ] || return 0                            # nothing left to take
       IFS='|' read -r name kind S T F R D <<< "$took"
-      one_run "$card" "$SET" "$kind" "$S" "$T" "$F" "$R" "$D" "$LENGTH_PS" || echo "$name wrote no summary (see $SET/logs/$name.log)"
+      one_run "$card" "$SET" "$kind" "$S" "$T" "$F" "$R" "$D" "$LENGTH_PS" || { echo "$name wrote no summary (see $SET/logs/$name.log); card $card takes no more runs"; return 1; }
     done
   }
 

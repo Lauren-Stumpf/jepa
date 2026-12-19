@@ -241,9 +241,17 @@ class StateNotFinite(Exception):
 def checked(step, state_is_finite, counter):
     """Wraps a model's step function (the authors', unchanged): the step is taken, counted in counter[0], and if the
     state it leaves is not finite StateNotFinite is raised, so that no further step is taken on such a state and the
-    step at which it arose is known."""
+    step at which it arose is known. With the energy fix on, the potential is evaluated inside the step; if the model
+    itself returns a position that is not a number, the neighbour-list library refuses it there with a RuntimeError
+    that names a "non-finite" coordinate, which is the same ending and is recorded as such (second review, 19 Dec)."""
     def checked_step(motion, *args, **kwargs):
-        step(motion, *args, **kwargs)
+        try:
+            step(motion, *args, **kwargs)
+        except RuntimeError as err:
+            if "non-finite" not in str(err):
+                raise
+            counter[0] += 1
+            raise StateNotFinite(counter[0]) from err
         counter[0] += 1
         if not state_is_finite(motion):
             raise StateNotFinite(counter[0])
@@ -505,16 +513,31 @@ def run(args, p):
         write_record("ended_by_error.json", dict(settings, ended=reason, steps_done=0, checks=checks))
         return 3
 
-    def told_to_stop():
-        return bool(softexit.triggered) or bool(getattr(sim, "finished", False))
+    asked = [0]                                         # steps asked of i-PI so far
 
-    done, how, reason, looks = advance(stepping(lambda k: sim.run(k), told_to_stop), look, p["n_steps"], p["chunk"], args.stop_above_K, N_ATOMS)
-    # md.out is flushed every 50 lines only, and i-PI ends the program without flushing what is left: close its files here
-    for output in getattr(sim, "outputs", []):
-        try:
-            output.close_stream()
-        except Exception as err:
-            print(f"could not close an output file of i-PI: {type(err).__name__}: {err}")
+    def sim_run(k):
+        asked[0] += k
+        sim.run(k)
+
+    def told_to_stop():
+        # i-PI leaves its loop early, without an error, when a kill signal arrived (softexit.triggered), when a file
+        # named EXIT is in the run folder (seen by the loop at once, by softexit up to a second later) or when it
+        # counts the run as finished; in every such case its own step count is behind the steps asked for
+        return (bool(softexit.triggered) or bool(getattr(sim, "finished", False)) or os.path.exists("EXIT")
+                or int(sim.step) != asked[0])
+
+    try:
+        done, how, reason, looks = advance(stepping(sim_run, told_to_stop), look, p["n_steps"], p["chunk"], args.stop_above_K, N_ATOMS)
+    finally:
+        # md.out is flushed every 50 lines only, and i-PI ends the program without flushing what is left: close its
+        # files here, whatever happened (after a kill signal i-PI has closed them itself)
+        for output in getattr(sim, "outputs", []):
+            if getattr(output, "out", None) is None:
+                continue
+            try:
+                output.close_stream()
+            except Exception as err:
+                print(f"could not close an output file of i-PI: {type(err).__name__}: {err}")
     last = looks[-1]
     total = lambda entry: entry[1] + entry[2]                  # noqa: E731
     if args.kind == "reference" and not args.thermostat:
@@ -689,6 +712,20 @@ def selftest():
     done, how, why, looks = advance(run_checked, lambda: (11.0, -950.0), 20, 3, 4500.0, 192, quiet)
     ok(how == "stopped" and done == 5 and counter[0] == 5 and "not a number after step 5" in why and [e[0] for e in looks] == [0, 3],
        "the run stops at the step that left a state that is not a number, with a summary")
+
+    def refusing_step(motion, step=None):                       # what the neighbour-list library does inside a step with the fix on
+        if counter2[0] == 2:
+            raise RuntimeError("point 5 has non-finite coordinate along axis 1: nan")
+        if counter2[0] == 7:
+            raise RuntimeError("CUDA out of memory")
+
+    counter2 = [0]
+    safe2 = checked(refusing_step, lambda motion: True, counter2)
+    done, how, why, looks = advance(lambda k: [safe2(m) for _ in range(k)], lambda: (11.0, -950.0), 20, 2, 4500.0, 192, quiet)
+    ok(how == "stopped" and done == 3 and "not a number after step 3" in why, "a position that is not a number, refused inside the step, is the same ending")
+    counter2[0] = 7
+    done, how, why, looks = advance(lambda k: [safe2(m) for _ in range(k)], lambda: (11.0, -950.0), 20, 2, 4500.0, 192, quiet)
+    ok(how == "error" and "CUDA out of memory" in why, "any other error inside a step stays an error")
 
     # seconds per step
     ok(seconds_per_step([(0, 1, 1, 0.0)]) == (None, None), "no step: no timing")

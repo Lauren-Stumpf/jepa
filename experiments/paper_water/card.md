@@ -119,9 +119,16 @@ a temperature offset = rate x (thermostat time / 2). Turned round, the paper's o
    kinetic energy, the split Lauren asked for.
 4. **Both on.** Within 2 K of 450 K for all three of the paper's step lengths: 80%.
 5. **Ordinary simulation, thermostat off.** Total energy changes by less than 1 K per atom in 100 ps: 80%.
-6. **Removal of whole-box motion off.** Little changes for these models: the kinetic energy of the box as a whole stays
-   below 1 K per atom in every run that reaches 100 ps: 65%. Reason: in our organic test of 3 Dec the published 8 fs
-   model kept its total momentum (our own model did not).
+6. **Removal of whole-box motion off.** Little changes for these models: with the thermostat off, the kinetic energy
+   of the box as a whole stays below 1 K per atom in every run that reaches 100 ps: 65%. Reason: in our organic test
+   of 3 Dec the published 8 fs model kept its total momentum (our own model did not).
+   *Amended 19 Dec after the second review, still before any run:* the first version said this of every run. With the
+   thermostat on it cannot hold for a reason that has nothing to do with the model: the Langevin thermostat itself
+   heats the motion of the whole box to the target temperature, which is 450 / 192 = 2.34 K per atom in this unit
+   (the reviewer measured 2.15 K per atom on average with an exact simulation). So thermostat-on runs are compared
+   with 2.34 K per atom, not with zero. Also to keep in mind for these runs: the box as a whole can then wander, and
+   positions are never folded back into the box, so the single-precision numbers given to model and potential slowly
+   lose accuracy.
 7. **Rotation off.** The direction of heating or cooling of the model alone is the same as with rotation on, for all
    six models: 75%. With the thermostat on and the fix off, the temperature offsets move by less than 5 K: 55% (there
    is nothing to base this on except that the authors chose to switch the rotation on).
@@ -207,7 +214,26 @@ stored in the start file; predictions 1 and 2 and assumption 1 were corrected as
 Added after the first review, on Lauren's word of 19 Dec: the switches for rotation and removal of whole-box motion,
 the 98-run list, and the way runs are handed to cards (a claim folder per run instead of a fixed share per card).
 
-**Second review: (to be filled in)**
+**Second review, 19 Dec (the same independent agent; commit ff3124e): not fit to run as it was; one new fault.**
+The repairs of the first review hold (tested with real i-PI: after a kill signal exit code 3, `ended_by_error.json`,
+no summary, `md.out` complete up to the cut). The new switches are right: `<fixcom> False` is in the right place and
+switches off every removal of whole-box motion; rotation off only skips the rotation; neither can break the authors'
+stepping functions; the whole-box kinetic energy is computed correctly. No way was found to start a run twice or on
+a held card. The fault, repaired:
+
+4. A start whose runs fail at once (no card visible, a folder that does not load on that node, a full disk) took one
+   claim after another until the whole list was used up, leaving nothing for healthy starts. Now a card whose run
+   ends without a summary takes no more runs, and the set is refused on a node that has no complete trial of its own.
+
+Taken from its other points: a file named EXIT made in the last second of stepping could still pass as a complete
+run (i-PI's loop sees the file before its stop flag is set), so the runner now also compares i-PI's own step count
+with the steps asked for; a position that is not a number, refused inside a step by the neighbour-list library, is
+recorded as that ending and not as an error; i-PI's files are closed whatever happens; each claim folder says who
+took it; one spelling per set length; prediction 6 amended as marked above. Not changed, and to keep in mind: the 98
+runs are about 10 GB on the network disk; `kill` of the start script alone leaves its workers running (stop a start
+with `tmux kill-session`).
+
+**Third look (the changed lines): (to be filled in)**
 
 ## Results
 
