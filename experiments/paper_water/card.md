@@ -251,7 +251,16 @@ took it; one spelling per set length; prediction 6 amended as marked above. Not 
 runs are about 10 GB on the network disk; `kill` of the start script alone leaves its workers running (stop a start
 with `tmux kill-session`).
 
-**Fifth look (the cache change): (to be filled in)**
+**Fifth look, 19 Dec (the same agent; commit 7e5c48b, the cache change): fit to run as it is.** No fault found.
+Nothing of ours can write into the shared cache any more; two runs can never share one cache folder (the folder name
+is node plus card, and one start holds a card); the refusal was tested against twelve settings with the version of the
+library on the node. Still true: the trial is the first time the real pieces run together in one program (the
+authors' model step with i-PI 3.3.1, and PET-MAD together with a FlashMD model). The code is left exactly as reviewed.
+
+What to look at after the trial (from the reviewer): the shared folder `~/.cache/pet-mad` still carries its time of
+19 Dec 13:38; `results/paper/water/pet_mad_cache/` holds one folder, `torrnode7_card1`; each summary names that
+folder, the checkpoint 89da271f… and the package versions; no line "pet_mad would write"; check 1 passed in the three
+thermostat-off runs; check 2 says which of the two stored energies our potential gives.
 
 **Fourth look, 19 Dec, after the first trial (the same agent; commit d56b985): not fit to run as it was; one fault.**
 The new route is sound: it cannot hit the fault of the first trial (the calculator uses the plain neighbour-list
