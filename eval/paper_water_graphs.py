@@ -12,16 +12,27 @@ What it reads
 
 The unit "K per atom"
     Energies are shown per atom and in kelvin: an energy E of the whole box becomes E / (1.5 * 192 * Boltzmann's
-    constant). With this choice the kinetic energy per atom IS the temperature, and a change of the potential or total
-    energy of "1 K per atom" is the energy that would change the temperature by 1 K if all of it became motion.
+    constant). A change of "1 K per atom" is the energy that would change the temperature by 1 K if all of it became
+    motion (to within one part in 192, see "kinetic").
 
 What it shows
-    kinetic       the kinetic energy as temperature (column 5), in K
+    kinetic       the kinetic energy (column 5) as temperature, in K. With the removal of whole-box motion on, the
+                  box as a whole cannot move, so the energy is shared among 191 atoms' worth of motion, not 192: the
+                  temperature is then E / (1.5 * 191 * Boltzmann's constant), and a perfect thermostat at 450 K
+                  gives 450 K on this scale. With the removal off the divisor is 192.
     potential     the potential energy (column 6), as its change since the first line of the run, in K per atom
     total         kinetic plus potential, as its change since the first line, in K per atom
     conserved     column 3, as its change since the first line, in K per atom. i-PI adds to kinetic plus potential
-                  the heat that the thermostat has taken out so far. So with the thermostat on and the energy fix off,
-                  a change of this column is energy that the model's own steps put in (or took out).
+                  the heat that the thermostat has taken out so far and the energy of whole-box motion that the
+                  removal has taken out so far. What this is (traced in the sixth look of the review, card):
+                    energy fix off (any thermostat, rotation, removal setting): the energy that the model's own
+                        steps have put in so far (negative: taken out). Only for these runs is it drawn.
+                    energy fix on, removal on: only the whole-box energy that the model's steps made; never falls.
+                    energy fix on, removal off: constant.
+                    ordinary simulation: constant, up to the error of its own small steps.
+    Lines in the pictures are means over windows of time (the window is written under each picture); every line
+    begins at the run's first record. All runs of a panel start from the same structure, so "change since the start"
+    has the same reference for all of them; the ordinary simulation (grey) is the line to compare with.
 
 The temperature table, done as in the authors' script (plotting/table.py of their archive, read 19 Dec 2026)
     Only for runs with the thermostat on. Mean over the whole run, nothing left out at the start, of
@@ -39,6 +50,7 @@ Commands
     python eval/paper_water_graphs.py --selftest
     python eval/paper_water_graphs.py table <folder of the set> [--paper experiments/paper_water/authors_table.txt]
     python eval/paper_water_graphs.py draw  <folder of the set> <folder for the pictures> [--until_ps 100]
+                                            [--temperature_limits LOW HIGH] [--energy_limits LOW HIGH]
 
 Needs numpy; the pictures need matplotlib.
 """
@@ -57,6 +69,7 @@ PER_ATOM = K_PER_HARTREE / (1.5 * N_ATOMS)   # Hartree of the whole box -> K per
 STEP_LENGTHS = (1, 4, 8, 16, 32, 64)         # the six published models, in fs
 BLOCK_PS = 5.0                               # block length for the uncertainty of a mean
 N_COLUMNS = 9
+USED_COLUMNS = [0, 1, 2, 3, 4, 5, 7, 8]      # all but the pressure (column 7 of the file), which nothing here uses
 
 # colours for the six step lengths: an ordered ramp from dark (1 fs) to light (64 fs), each with a contrast of more
 # than 3 to 1 on white (matplotlib's "plasma" between 0 and 0.62); the ordinary simulation is grey
@@ -120,7 +133,7 @@ def read_run(folder):
     a, unfinished_line = read_records(os.path.join(folder, "md.out"))
     if len(a) < 2:
         raise ValueError(f"{name}: fewer than two recorded steps")
-    finite = np.isfinite(a).all(axis=1)
+    finite = np.isfinite(a[:, USED_COLUMNS]).all(axis=1)
     n_not_finite = int((~finite).sum())
     if n_not_finite and finite[np.argmin(finite):].any():
         raise ValueError(f"{name}: lines that are not numbers are followed by lines that are")
@@ -153,18 +166,18 @@ def read_run(folder):
     kinetic, potential, conserved = a[:, 4], a[:, 5], a[:, 2]
     total = kinetic + potential
     drift = settings["drift_removal"]
+    moving_atoms = N_ATOMS - 1 if drift else N_ATOMS            # see "kinetic" at the top of this file
     return {
         "name": name, **settings, "state": state, "summary": summary,
         "n_records": int(len(a)), "n_records_not_numbers": n_not_finite, "last_line_unfinished": bool(unfinished_line),
         "recorded_every_fs": float(np.median(d_time_fs)),
         "time_ps": time_ps,
-        "kinetic": kinetic * PER_ATOM,                              # the temperature, K
+        "kinetic": kinetic * K_PER_HARTREE / (1.5 * moving_atoms),  # the temperature, K
         "potential": (potential - potential[0]) * PER_ATOM,         # K per atom, change since the first line
         "total": (total - total[0]) * PER_ATOM,
         "conserved": (conserved - conserved[0]) * PER_ATOM,
-        "oxygen": a[:, 7] * K_PER_HARTREE / (1.5 * N_O),            # plain temperatures of the two kinds of atom, K
-        "hydrogen": a[:, 8] * K_PER_HARTREE / (1.5 * N_H),
-        # for the table, as in the authors' script (see the top of this file)
+        # for the table, as in the authors' script (see the top of this file): column 4 as i-PI wrote it, and the
+        # temperatures of the two kinds of atom with the authors' divisors
         "table_all": a[:, 3],
         "table_oxygen": a[:, 7] * K_PER_HARTREE / 1.5 / ((N_O - 16.0 / 18.0) if drift else N_O),
         "table_hydrogen": a[:, 8] * K_PER_HARTREE / 1.5 / ((N_H - 2.0 / 18.0) if drift else N_H),
@@ -179,7 +192,8 @@ def collect(set_folder):
         if not os.path.isdir(folder) or settings_from_name(name) is None:
             continue
         if not os.path.exists(os.path.join(folder, "md.out")):
-            problems.append(f"{name}: no record file yet")
+            ended = os.path.exists(os.path.join(folder, "ended_by_error.json"))
+            problems.append(f"{name}: " + ("ended by an error before its first record" if ended else "no record file yet"))
             continue
         try:
             runs[name] = read_run(folder)
@@ -308,15 +322,26 @@ def pick(runs, thermostat, energy_fix, random_rotation=True, drift_removal=True)
 
 
 def curve(run, quantity, until_ps, width_ps):
-    """A run's curve for drawing: block means over width_ps (never narrower than the run's own recording interval).
-    A last window that holds fewer than half the records of a usual one is left out: a mean of one or two records
-    at the end of a line would look like a jump."""
+    """A run's curve for drawing: the first record, then block means over width_ps (never narrower than the run's
+    own recording interval). A last window that holds fewer than half the records of a usual one is left out: a mean
+    of one or two records at the end of a line would look like a jump."""
     keep = run["time_ps"] <= until_ps + 1e-9
     width = max(width_ps, run["recorded_every_fs"] / 1000.0)
     x, y, counts = block_means(run["time_ps"][keep], run[quantity][keep], width, with_counts=True)
     if len(x) > 1 and counts[-1] < 0.5 * np.median(counts):
         x, y = x[:-1], y[:-1]
+    if x[0] > run["time_ps"][0]:                   # the line begins at the first record, not at the first window's mean
+        x, y = np.concatenate(([run["time_ps"][0]], x)), np.concatenate(([run[quantity][0]], y))
     return x, y
+
+
+def note(fig, width_ps, extra=""):
+    """A line under the picture that says what a reader cannot see from it."""
+    import textwrap
+    text = (f"Lines: means over windows of {width_ps:.3g} ps, beginning at each run's first record. Grey: the ordinary "
+            f"simulation{extra}. A cross: the stop rule or an error ended the run. 1 K per atom: the energy that changes "
+            "the temperature by 1 K if all of it becomes motion.")
+    fig.text(0.01, 0.0, textwrap.fill(text, int(15.5 * fig.get_figwidth())), ha="left", va="top", fontsize="small", color="#6B6B6B")
 
 
 def describe(thermostat, energy_fix, random_rotation=True, drift_removal=True):
@@ -326,22 +351,27 @@ def describe(thermostat, energy_fix, random_rotation=True, drift_removal=True):
     return text
 
 
+ENDED_EARLY = ("ended by the stop rule", "ended by an error or an interruption")
+
+
 def draw_lines(ax, models, ordinary, quantity, until_ps, width_ps):
-    """One panel: a line for every step length and one for the ordinary simulation; a cross where a run ended before
-    until_ps although it is not still running."""
+    """One panel: a line for every step length and one for the ordinary simulation; a cross at the end of a run that
+    the stop rule or an error ended inside the time shown."""
     if ordinary is not None:
         x, y = curve(ordinary, quantity, until_ps, width_ps)
         ax.plot(x, y, color=ORDINARY_COLOUR, lw=2.0, zorder=1)
     for step, run in models.items():
         x, y = curve(run, quantity, until_ps, width_ps)
         ax.plot(x, y, color=STEP_COLOURS[step], lw=1.1, zorder=2)
-        if run["time_ps"][-1] < until_ps - 1e-6 and not run["state"].startswith("still running"):
+        if run["state"] in ENDED_EARLY and run["time_ps"][-1] <= until_ps + 1e-9:
             ax.plot([x[-1]], [y[-1]], marker="x", ms=5, mew=1.2, color=STEP_COLOURS[step], zorder=3)
 
 
 def draw_energies(runs, path, thermostat, energy_fix, random_rotation=True, drift_removal=True, until_ps=None,
-                  width_ps=None, figsize=(7.2, 6.6)):
-    """Kinetic, potential and total energy against time for one setting: three panels on one time axis."""
+                  width_ps=None, temperature_limits=None, energy_limits=None, figsize=(7.2, 6.6)):
+    """Kinetic, potential and total energy against time for one setting: three panels on one time axis. The limits
+    (low, high) cut the vertical range of the temperature panel and of the two energy panels, for the case that one
+    run that heats up would flatten all the others."""
     import matplotlib.pyplot as plt
     models, ordinary = pick(runs, thermostat, energy_fix, random_rotation, drift_removal)
     shown = list(models.values()) + ([ordinary] if ordinary is not None else [])
@@ -357,6 +387,9 @@ def draw_energies(runs, path, thermostat, energy_fix, random_rotation=True, drif
         draw_lines(ax, models, ordinary, quantity, until_ps, width_ps)
         ax.margins(x=0.0, y=0.06)
         ax.set_xlim(0.0, until_ps)
+        limits = temperature_limits if quantity == "kinetic" else energy_limits
+        if limits is not None:
+            ax.set_ylim(*limits)
         draw_end_labels(ax, models, ordinary, quantity, until_ps, width_ps)
         ax.set_title(title)
         ax.set_ylabel(ylabel)
@@ -365,38 +398,64 @@ def draw_energies(runs, path, thermostat, energy_fix, random_rotation=True, drif
         axes[0].set_title("Kinetic energy, shown as temperature (dashed line: the thermostat's target, 450 K)")
     axes[-1].set_xlabel("time (ps)")
     fig.suptitle("Water box, " + describe(thermostat, energy_fix, random_rotation, drift_removal), x=0.01, ha="left")
-    fig.subplots_adjust(hspace=0.32, right=0.9, top=0.92)
+    fig.subplots_adjust(hspace=0.32, right=0.88, top=0.92, bottom=0.09)
+    mismatch = ordinary is not None and ordinary["drift_removal"] != drift_removal
+    note(fig, width_ps, " (run with drift removal on)" if mismatch else "")
     fig.savefig(path)
     return fig
 
 
+def label_point(x, y, low, high):
+    """The point of a line that its label is joined to: the line's end or, if the line leaves the vertical range
+    (low, high) before that, the point where it first leaves."""
+    outside = (y < low) | (y > high)
+    if not outside.any():
+        return float(x[-1]), float(y[-1])
+    i = int(np.argmax(outside))
+    limit = high if y[i] > high else low
+    if i == 0:
+        return float(x[0]), float(limit)
+    share = (limit - y[i - 1]) / (y[i] - y[i - 1])
+    return float(x[i - 1] + share * (x[i] - x[i - 1])), float(limit)
+
+
 def draw_end_labels(ax, models, ordinary, quantity, until_ps, width_ps):
-    """The step length at the end of every line of a panel that draw_lines has drawn (after the limits are set).
-    Labels of lines that reach the right edge are moved apart where they would lie on each other; the label of a
-    line that ends earlier stays at its end."""
+    """The step length beside every line of a panel that draw_lines has drawn (after the limits are set): at the
+    line's end or, for a line that leaves the vertical range, where it leaves. Labels of lines that reach the right
+    edge are moved apart where they would lie on each other; a thin line joins each label to its line."""
+    low, high = ax.get_ylim()
     ends = []
     if ordinary is not None:
-        x, y = curve(ordinary, quantity, until_ps, width_ps)
-        ends.append([x[-1], y[-1], "ordinary", ORDINARY_COLOUR])
+        ends.append([*label_point(*curve(ordinary, quantity, until_ps, width_ps), low, high), "ordinary", ORDINARY_COLOUR])
     for step, run in models.items():
-        x, y = curve(run, quantity, until_ps, width_ps)
-        ends.append([x[-1], y[-1], f"{step} fs", STEP_COLOURS[step]])
-    low, high = ax.get_ylim()
+        ends.append([*label_point(*curve(run, quantity, until_ps, width_ps), low, high), f"{step} fs", STEP_COLOURS[step]])
+    for e in ends:
+        # where the label goes; e[1] stays the point on the line. A label of a line that leaves the range is set a
+        # little inside the range, so that it does not lie on the axis
+        e.append(float(np.clip(e[1], low + 0.04 * (high - low), high - 0.04 * (high - low))))
     at_edge = [e for e in ends if e[0] >= 0.9 * until_ps]
-    for e, height in zip(at_edge, spread([e[1] for e in at_edge], 0.075 * (high - low)) if at_edge else []):
-        e[1] = float(height)
+    for e, height in zip(at_edge, spread([e[4] for e in at_edge], 0.075 * (high - low)) if at_edge else []):
+        e[4] = float(height)
     from matplotlib import patheffects
-    for x, height, text, colour in ends:
-        ax.annotate(text, (x, height), xytext=(4, 0), textcoords="offset points", va="center", ha="left",
-                    color=colour, fontsize="small", annotation_clip=False,
+    for x, y, text, colour, height in ends:
+        # a thin line in the line's colour joins the end of each line to its label
+        ax.annotate(text, xy=(x, y), xytext=(x + 0.02 * until_ps, height), textcoords="data",
+                    va="center", ha="left", color=colour, fontsize="small", annotation_clip=False,
+                    arrowprops={"arrowstyle": "-", "color": colour, "lw": 0.6, "shrinkA": 1.0, "shrinkB": 0.0},
                     path_effects=[patheffects.withStroke(linewidth=2.0, foreground="white")])
 
 
-def draw_switches(runs, path, thermostat=False, energy_fix=False, quantity="total", until_ps=None, width_ps=None,
-                  figsize=(7.2, 5.4)):
+def draw_switches(runs, path, thermostat=False, energy_fix=False, quantity=None, until_ps=None, width_ps=None,
+                  limits=None, figsize=(7.2, 5.6)):
     """One quantity against time in four panels: random rotation on or off (columns), removal of whole-box motion on
-    or off (rows)."""
+    or off (rows). With the energy fix off the quantity is "conserved", the energy that the model's steps have put
+    in: it means the same in all four panels, while temperature and total energy contain the motion of the box as a
+    whole in the panels with the removal off. With the energy fix on that column means something else (top of this
+    file), and the temperature is drawn."""
     import matplotlib.pyplot as plt
+    quantity = quantity or ("kinetic" if energy_fix else "conserved")
+    if quantity == "conserved" and energy_fix:
+        raise ValueError("with the energy fix on, column 3 is not the energy put in by the model's steps")
     picked = {(rotation, drift): pick(runs, thermostat, energy_fix, rotation, drift)
               for rotation in (True, False) for drift in (True, False)}
     shown = [r for models, ordinary in picked.values() for r in list(models.values()) + ([ordinary] if ordinary else [])]
@@ -414,18 +473,24 @@ def draw_switches(runs, path, thermostat=False, energy_fix=False, quantity="tota
     for ax in axes.ravel():
         ax.margins(x=0.0, y=0.06)
         ax.set_xlim(0.0, until_ps)
+    if limits is not None:
+        axes[0, 0].set_ylim(*limits)
     for row, drift in enumerate((True, False)):
         for column, rotation in enumerate((True, False)):
             models, ordinary = picked[(rotation, drift)]
             if models or ordinary:
                 draw_end_labels(axes[row, column], models, ordinary, quantity, until_ps, width_ps)
     names = {"total": "change of the total energy (K per atom)", "potential": "change of the potential energy (K per atom)",
-             "kinetic": "temperature (K)", "conserved": "change of the conserved quantity (K per atom)"}
+             "kinetic": "temperature (K)", "conserved": "energy put in by the model's steps so far (K per atom)"}
     fig.supylabel(names[quantity], fontsize=plt.rcParams["axes.labelsize"])
     for ax in axes[-1, :]:
         ax.set_xlabel("time (ps)")
     fig.suptitle("Water box, " + describe(thermostat, energy_fix) + ": random rotation and drift removal on and off", x=0.01, ha="left")
-    fig.subplots_adjust(hspace=0.3, wspace=0.28, left=0.1, right=0.92, top=0.88)
+    fig.subplots_adjust(hspace=0.3, wspace=0.34, left=0.1, right=0.9, top=0.88, bottom=0.1)
+    extra = " (the same run in all four panels, made with drift removal on)"
+    if quantity != "conserved":
+        extra += "; with drift removal off, temperature and energies contain the motion of the box as a whole"
+    note(fig, width_ps, extra)
     fig.savefig(path)
     return fig
 
@@ -437,8 +502,9 @@ def draw_table(rows, paper, path, figsize=(7.2, 3.0)):
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, 2, figsize=figsize, sharey=True)
     position = {step: i for i, step in enumerate(STEP_LENGTHS)}
-    ours = [r for r in rows if r["kind"] == "flashmd" and r["random_rotation"] and r["drift_removal"]]
-    ordinary = [r for r in rows if r["kind"] == "reference" and r["drift_removal"]]
+    shown, left_out = rows_for_the_picture(rows)
+    ours = [r for r in shown if r["kind"] == "flashmd" and r["random_rotation"] and r["drift_removal"]]
+    ordinary = [r for r in shown if r["kind"] == "reference" and r["drift_removal"]]
     for ax, fix in zip(axes, (False, True)):
         ax.axhline(0.0, color="black", lw=0.6, zorder=0)
         if ordinary:
@@ -447,7 +513,7 @@ def draw_table(rows, paper, path, figsize=(7.2, 3.0)):
         mine = [r for r in ours if r["energy_fix"] == fix]
         if mine:
             ax.errorbar([position[int(r["step_fs"])] + 0.1 for r in mine], [r["all"] for r in mine],
-                        yerr=[0.0 if np.isnan(r["all_error"]) else r["all_error"] for r in mine],
+                        yerr=[r["all_error"] for r in mine],
                         fmt="o", ms=5, color="#0d0887", capsize=2, lw=1.0, zorder=3, label="our runs")
         theirs = [(step, paper[("langevin", "universal", step, fix, "all")]) for step in STEP_LENGTHS
                   if paper and ("langevin", "universal", step, fix, "all") in paper]
@@ -462,16 +528,29 @@ def draw_table(rows, paper, path, figsize=(7.2, 3.0)):
         ax.set_title("Thermostat and energy fix" if fix else "Thermostat only")
     axes[0].set_ylabel("mean temperature minus 450 K (K)")
     axes[1].legend(loc="best")
-    fig.subplots_adjust(wspace=0.08)
+    fig.subplots_adjust(wspace=0.08, bottom=0.2)
+    text = "Bars: uncertainty of the mean (ours from blocks of 5 ps; the paper's as printed by its authors)."
+    waiting = [r["name"] for r in left_out if r["kind"] == "reference" or (r["random_rotation"] and r["drift_removal"])]
+    if waiting:
+        text += f"\nNot shown, because not finished at the planned length: {', '.join(waiting)}."
+    fig.text(0.01, 0.0, text, ha="left", va="top", fontsize="small", color="#6B6B6B")
     fig.savefig(path)
     return fig
 
 
+def rows_for_the_picture(rows):
+    """The rows of the table that the picture shows (the run reached its planned length and the uncertainty of its
+    mean is known), and the rows it leaves out."""
+    shown = [r for r in rows if r["state"] == "reached the planned length" and np.isfinite(r["all_error"])]
+    return shown, [r for r in rows if r not in shown]
+
+
 # ---------------------------------------------------------------- built-in tests
 
-def write_fake_run(folder, name, n_records, kinetic_K=None, potential_K=None, summary=True, tail=""):
-    """A run folder for the tests: n_records lines at the recording interval of the name, with chosen temperature and
-    potential energy (K per atom) at every record."""
+def write_fake_run(folder, name, n_records, kinetic_K=None, potential_K=None, summary=True, tail="", how="planned"):
+    """A run folder for the tests: n_records lines at the recording interval of the name, with chosen temperature (on
+    the scale of this script, see "kinetic" at the top) and potential energy (K per atom) at every record. Column 4
+    is written as i-PI writes it. One third of the kinetic energy goes to the oxygen column, two thirds to hydrogen."""
     s = settings_from_name(name)
     os.makedirs(os.path.join(folder, name))
     stride = 4 if s["kind"] == "reference" else 1
@@ -479,9 +558,9 @@ def write_fake_run(folder, name, n_records, kinetic_K=None, potential_K=None, su
     time_ps = i * stride * s["step_fs"] / 1000.0
     kinetic_K = np.full(n_records, 450.0) if kinetic_K is None else np.asarray(kinetic_K, float)
     potential_K = np.zeros(n_records) if potential_K is None else np.asarray(potential_K, float)
-    kinetic = kinetic_K / PER_ATOM
+    kinetic = kinetic_K * 1.5 * (N_ATOMS - 1 if s["drift_removal"] else N_ATOMS) / K_PER_HARTREE
     potential = -34.9 + potential_K / PER_ATOM
-    column4 = kinetic_K + (TARGET_K / N_ATOMS if s["drift_removal"] else 0.0)
+    column4 = kinetic * PER_ATOM + (TARGET_K / N_ATOMS if s["drift_removal"] else 0.0)
     with open(os.path.join(folder, name, "md.out"), "w") as f:
         f.write("# column   1     --> step : The current simulation time step.\n")
         for j in range(n_records):
@@ -490,7 +569,7 @@ def write_fake_run(folder, name, n_records, kinetic_K=None, potential_K=None, su
         f.write(tail)
     if summary:
         with open(os.path.join(folder, name, "summary.json"), "w") as f:
-            json.dump({"name": name, **{k: v for k, v in s.items() if v is not None}, "how_it_ended": "planned"}, f)
+            json.dump({"name": name, **s, "how_it_ended": how}, f)
 
 
 def selftest():
@@ -555,14 +634,16 @@ def selftest():
         r = read_run(os.path.join(tmp, "m16_Toff_Foff"))
         ok(r["n_records"] == 101 and abs(r["time_ps"][-1] - 1.6) < 1e-9 and abs(r["recorded_every_fs"] - 16.0) < 1e-6, "records and times of a 16 fs run")
         ok(np.allclose(r["kinetic"], ramp, atol=1e-6) and np.allclose(r["potential"], -2.0 * (ramp - 450.0), atol=1e-6), "kinetic and potential curves")
-        ok(np.allclose(r["total"], -(ramp - 450.0), atol=1e-6) and np.allclose(r["conserved"], r["total"], atol=1e-6), "total energy is kinetic plus potential, as change since the start")
-        ok(np.allclose(r["table_all"], ramp + 450.0 / 192.0, atol=1e-6), "column 4 is passed on as written")
-        ok(np.allclose(r["oxygen"], ramp, atol=1e-6) and np.allclose(r["hydrogen"], ramp, atol=1e-6), "plain temperatures of oxygen and hydrogen (the test file shares the energy by numbers of atoms)")
-        ok(np.allclose(r["table_oxygen"], ramp * 64.0 / (64.0 - 16.0 / 18.0), atol=1e-6) and np.allclose(r["table_hydrogen"], ramp * 128.0 / (128.0 - 2.0 / 18.0), atol=1e-6), "oxygen and hydrogen with the authors' divisors")
+        ok(np.allclose(r["total"], (ramp - 450.0) * (191.0 / 192.0 - 2.0), atol=1e-6) and np.allclose(r["conserved"], r["total"], atol=1e-6), "total energy is kinetic plus potential, per 192 atoms, as change since the start")
+        ok(np.allclose(r["table_all"], ramp * 191.0 / 192.0 + 450.0 / 192.0, atol=1e-6) and abs(r["table_all"][0] - 450.0) < 1e-6, "column 4 is passed on as written (450 K on both scales at the target)")
+        ok(np.allclose(r["table_oxygen"], ramp * 191.0 / (3.0 * (64.0 - 16.0 / 18.0)), atol=1e-6) and np.allclose(r["table_hydrogen"], ramp * 2.0 * 191.0 / (3.0 * (128.0 - 2.0 / 18.0)), atol=1e-6), "oxygen and hydrogen with the authors' divisors")
+        ok("oxygen" not in r and "hydrogen" not in r, "no second set of oxygen and hydrogen temperatures")
         ok(r["state"] == "reached the planned length", "state from the summary")
         write_fake_run(tmp, "m16_Toff_Foff_Doff", 11)
         r = read_run(os.path.join(tmp, "m16_Toff_Foff_Doff"))
-        ok(np.allclose(r["table_oxygen"], 450.0) and np.allclose(r["table_all"], 450.0), "with the removal of whole-box motion off the plain numbers of atoms are used")
+        ok(np.allclose(r["table_oxygen"], 450.0) and np.allclose(r["table_all"], 450.0) and np.allclose(r["kinetic"], 450.0), "with the removal of whole-box motion off the plain numbers of atoms are used")
+        # the trial of 19 Dec: 0.437458 Hartree read 481.99 K in column 4 with the removal on
+        ok(abs(0.437458 * K_PER_HARTREE / (1.5 * 191) - 482.16) < 0.01 and abs(0.437458 * PER_ATOM + 450.0 / 192.0 - 481.99) < 0.01, "the temperature with 191 atoms, and column 4, for the start of the trial")
         write_fake_run(tmp, "ref_Ton", 201)
         r = read_run(os.path.join(tmp, "ref_Ton"))
         ok(abs(r["time_ps"][-1] - 0.2) < 1e-9 and abs(r["recorded_every_fs"] - 1.0) < 1e-6, "an ordinary simulation records every 1 fs")
@@ -590,8 +671,23 @@ def selftest():
             json.dump({"name": "m64_Toff_Fon", "energy_fix": False, "how_it_ended": "stopped"}, f)
         raises(lambda: read_run(os.path.join(tmp, "m64_Toff_Fon")), "a summary that contradicts the name is refused")
 
+        # a value that is not a number in the pressure column, which nothing uses, does not cost the line
+        write_fake_run(tmp, "m32_Toff_Fon", 20)
+        with open(os.path.join(tmp, "m32_Toff_Fon", "md.out")) as f:
+            text = f.read()
+        ok(text.count("1.0000000000e-05") == 20, "the made-up pressure is where the test expects it")
+        with open(os.path.join(tmp, "m32_Toff_Fon", "md.out"), "w") as f:
+            f.write(text.replace("1.0000000000e-05", "nan"))
+        r = read_run(os.path.join(tmp, "m32_Toff_Fon"))
+        ok(r["n_records"] == 20 and r["n_records_not_numbers"] == 0, "a pressure that is not a number is ignored")
+        os.makedirs(os.path.join(tmp, "m8_Toff_Fon"))
+        with open(os.path.join(tmp, "m8_Toff_Fon", "ended_by_error.json"), "w") as f:
+            f.write("{}")
+        os.makedirs(os.path.join(tmp, "m4_Toff_Fon"))
+
         runs, problems = collect(tmp)
-        ok(set(runs) == {"m16_Toff_Foff", "m16_Toff_Foff_Doff", "ref_Ton", "m4_Ton_Foff", "m8_Ton_Foff"} and len(problems) == 3, "collect keeps the readable runs and names the others")
+        ok(set(runs) == {"m16_Toff_Foff", "m16_Toff_Foff_Doff", "ref_Ton", "m4_Ton_Foff", "m8_Ton_Foff", "m32_Toff_Fon"} and len(problems) == 5, "collect keeps the readable runs and names the others")
+        ok(sum("ended by an error before its first record" in q for q in problems) == 1 and sum("no record file yet" in q for q in problems) == 1, "a folder without a record file: ended by an error, or not started")
 
     # block means and the uncertainty of a mean
     t = np.arange(0, 2001) * 0.05                                   # 0 to 100 ps, every 0.05 ps
@@ -600,8 +696,14 @@ def selftest():
     ok(len(means) == 20 and np.allclose(means, np.arange(1, 21)) and np.allclose(centres, np.arange(20) * 5.0 + 2.475), "complete blocks of 5 ps")
     ok(np.array_equal(block_means(t, y, 5.0, with_counts=True)[2], [100] * 20 + [1]), "numbers of records in the windows")
     fake = {"time_ps": t, "total": y, "recorded_every_fs": 50.0}
-    ok(len(curve(fake, "total", 100.0, 5.0)[0]) == 20 and len(curve(fake, "total", 50.0, 5.0)[0]) == 10, "a curve leaves out a last window with a single record")
-    ok(len(curve(fake, "total", 100.0, 0.01)[0]) == 2001, "a curve is never finer than the recording interval")
+    x, v = curve(fake, "total", 100.0, 5.0)
+    ok(len(x) == 21 and x[0] == 0.0 and v[0] == y[0] and abs(x[1] - 2.475) < 1e-9 and v[-1] == 20.0, "a curve begins at the first record and leaves out a last window with a single record")
+    ok(len(curve(fake, "total", 50.0, 5.0)[0]) == 11, "a curve up to a chosen time")
+    x, v = curve(fake, "total", 100.0, 0.01)
+    ok(len(x) == 2001 and x[0] == 0.0, "a curve is never finer than the recording interval, and the first record is not doubled")
+    fall = {"time_ps": np.arange(1563) * 0.064, "kinetic": np.where(np.arange(1563) < 20, 480.0 - 23.0 * np.arange(1563), 15.0), "recorded_every_fs": 64.0}
+    x, v = curve(fall, "kinetic", 100.0, 100.0 / 300.0)
+    ok(x[0] == 0.0 and v[0] == 480.0 and abs(v[1] - 422.5) < 1e-9 and abs(x[1] - 0.16) < 1e-9, "a fast fall at the start is drawn from the true start (then the mean of the first six records)")
     centres, means = block_means(np.arange(5) * 0.064, np.arange(5.0), 0.064)
     ok(np.allclose(centres, np.arange(5) * 0.064) and np.allclose(means, np.arange(5.0)), "a window with one record sits at that record")
     centres, means = block_means(t, y, 5.0)
@@ -612,6 +714,10 @@ def selftest():
     ok(np.isnan(mean_and_error(t[:250], y[:250], 5.0)[1]), "fewer than four blocks: no uncertainty")
     ok(np.allclose(spread([0.0, 0.1, 5.0], 1.0), [-0.3, 0.7, 4.7]) and np.all(np.diff(np.sort(spread([0.0, 0.1, 0.2, 5.0], 1.0))) >= 1.0 - 1e-12), "labels are moved at least the gap apart")
     ok(np.allclose(spread([3.0, 1.0, 2.0], 0.5), [3.0, 1.0, 2.0]), "labels that are far enough apart stay")
+    line_x, line_y = np.array([0.0, 1.0, 2.0, 3.0]), np.array([0.0, 10.0, 30.0, 5.0])
+    ok(label_point(line_x, line_y, -5.0, 40.0) == (3.0, 5.0), "a label goes to the end of its line")
+    ok(label_point(line_x, line_y, -5.0, 20.0) == (1.5, 20.0), "or to where the line leaves the range shown")
+    ok(label_point(line_x, -line_y, -20.0, 5.0) == (1.5, -20.0) and label_point(line_x, line_y + 50.0, -5.0, 20.0) == (0.0, 20.0), "downwards, and for a line that begins outside")
 
     # the table, and the paper's table
     with tempfile.TemporaryDirectory() as tmp:
@@ -621,7 +727,9 @@ def selftest():
         runs, problems = collect(tmp)
         rows = temperature_table(runs)
         ok(len(rows) == 1 and rows[0]["name"] == "m16_Ton_Foff" and rows[0]["n_blocks"] == 20, "the table holds the runs with the thermostat on")
-        ok(abs(rows[0]["all"] - (430.0 + 450.0 / 192.0 - 450.0)) < 0.05 and abs(rows[0]["oxygen"] - (430.0 * 64 / (64 - 16 / 18) - 450.0)) < 0.05, "table values of a run at 430 K")
+        ok(abs(rows[0]["all"] - (430.0 * 191 / 192 + 450.0 / 192.0 - 450.0)) < 0.05 and abs(rows[0]["oxygen"] - (430.0 * 191 / (3 * (64 - 16 / 18)) - 450.0)) < 0.05, "table values of a run at 430 K")
+        shown, left_out = rows_for_the_picture(rows + [dict(rows[0], name="x", state="still running, or ended without a record"), dict(rows[0], name="y", all_error=float("nan"))])
+        ok([r["name"] for r in shown] == ["m16_Ton_Foff"] and [r["name"] for r in left_out] == ["x", "y"], "the table picture leaves out runs that are not finished or have no uncertainty")
         ok(rows[0]["all_error"] < 0.05, "a steady run has a small uncertainty")
         text = os.path.join(tmp, "paper.txt")
         with open(text, "w") as f:
@@ -659,24 +767,38 @@ def selftest():
                     for drift in ("", "_Doff"):
                         write_fake_run(sets, f"m{step}_Toff_Foff{rotation}{drift}", n_rec if step != 64 else n_rec // 3,
                                        kinetic_K=(450.0 + (i - 2) * 6.0 * x + rng.normal(0, 3, n_rec))[: n_rec if step != 64 else n_rec // 3],
-                                       potential_K=((i - 2) * 3.0 * x)[: n_rec if step != 64 else n_rec // 3])
+                                       potential_K=((i - 2) * 3.0 * x)[: n_rec if step != 64 else n_rec // 3],
+                                       how="planned" if step != 64 else "stopped", summary=step != 32)
                 for fix in ("Foff", "Fon"):
                     write_fake_run(sets, f"m{step}_Ton_{fix}", n_rec, kinetic_K=450.0 + (0.0 if fix == "Fon" else (2 - i) * 8.0) + rng.normal(0, 3, n_rec))
             for name in ("ref_Toff", "ref_Ton"):
                 write_fake_run(sets, name, 20001, kinetic_K=450.0 + rng.normal(0, 3, 20001))
             runs, problems = collect(sets)
-            ok(len(runs) == 38 and not problems, "the test set is read")
+            ok(len(runs) == 38 and not problems and runs["m32_Toff_Foff"]["state"].startswith("still running") and runs["m64_Toff_Foff"]["state"] == "ended by the stop rule", "the test set is read")
             plain_style()
             pictures = os.path.join(tmp, "pictures")
             os.makedirs(pictures)
             fig = draw_energies(runs, os.path.join(pictures, "a.png"), thermostat=False, energy_fix=False)
-            ok(len(fig.axes) == 3 and len(fig.axes[0].lines) == 8, "energies: six lines, the ordinary simulation and the cross of the run that ended early")
+            crosses = [line for line in fig.axes[0].lines if line.get_marker() == "x"]
+            ok(len(fig.axes) == 3 and len(fig.axes[0].lines) == 8 and len(crosses) == 1 and crosses[0].get_color() == STEP_COLOURS[64],
+               "energies: six lines, the ordinary simulation, and one cross, on the run that the stop rule ended (not on the run that is still going)")
+            ok(all(line.get_xdata()[0] == 0.0 for line in fig.axes[0].lines if line.get_marker() != "x"), "every line begins at time 0")
+            ok(len(fig.axes[0].texts) == 7 and {t.get_text() for t in fig.axes[0].texts} == {"ordinary"} | {f"{s} fs" for s in STEP_LENGTHS}, "every line has its label")
+            ok(all(t.get_color() == (ORDINARY_COLOUR if t.get_text() == "ordinary" else STEP_COLOURS[int(t.get_text().split()[0])]) for t in fig.axes[0].texts), "labels have the colours of their lines")
             plt.close(fig)
-            fig = draw_energies(runs, os.path.join(pictures, "b.png"), thermostat=True, energy_fix=False, until_ps=5.0)
-            ok(fig.axes[0].get_xlim() == (0.0, 5.0), "energies up to a chosen time")
+            fig = draw_energies(runs, os.path.join(pictures, "b.png"), thermostat=True, energy_fix=False, until_ps=5.0, temperature_limits=(400.0, 500.0))
+            ok(fig.axes[0].get_xlim() == (0.0, 5.0) and fig.axes[0].get_ylim() == (400.0, 500.0), "energies up to a chosen time, with a chosen temperature range")
+            ok(not [line for line in fig.axes[0].lines if line.get_marker() == "x"], "no cross on runs that reached their planned length")
+            plt.close(fig)
+            fig = draw_energies(runs, os.path.join(pictures, "b2.png"), thermostat=True, energy_fix=False, until_ps=150.0)
+            ok(not [line for line in fig.axes[0].lines if line.get_marker() == "x"], "no cross when the axis is longer than the runs")
             plt.close(fig)
             fig = draw_switches(runs, os.path.join(pictures, "c.png"))
-            ok(len(fig.axes) == 4, "the four panels of the two smaller steps")
+            ok(len(fig.axes) == 4 and "put in by the model" in fig.get_supylabel(), "the four panels show the energy put in by the model's steps")
+            plt.close(fig)
+            raises(lambda: draw_switches(runs, os.path.join(pictures, "f.png"), thermostat=True, energy_fix=True, quantity="conserved"), "with the energy fix on, column 3 is not drawn as energy put in")
+            fig = draw_switches(runs, os.path.join(pictures, "g.png"), thermostat=True, energy_fix=True)
+            ok("temperature" in fig.get_supylabel(), "with the energy fix on, the four panels show the temperature")
             plt.close(fig)
             rows = temperature_table(runs)
             ok(len(rows) == 13, "table rows of the test set")
@@ -710,6 +832,8 @@ def main():
     parser.add_argument("picture_folder", nargs="?")
     parser.add_argument("--paper", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "experiments", "paper_water", "authors_table.txt"))
     parser.add_argument("--until_ps", type=float, default=None)
+    parser.add_argument("--temperature_limits", type=float, nargs=2, default=None, metavar=("LOW", "HIGH"))
+    parser.add_argument("--energy_limits", type=float, nargs=2, default=None, metavar=("LOW", "HIGH"))
     args = parser.parse_args()
     if args.selftest:
         sys.exit(0 if selftest() else 1)
@@ -736,16 +860,22 @@ def main():
         for fix in (False, True):
             if any(pick(runs, thermostat, fix)[0]):
                 target = os.path.join(args.picture_folder, f"energies_T{'on' if thermostat else 'off'}_F{'on' if fix else 'off'}.png")
-                plt.close(draw_energies(runs, target, thermostat, fix, until_ps=args.until_ps))
+                plt.close(draw_energies(runs, target, thermostat, fix, until_ps=args.until_ps,
+                                        temperature_limits=args.temperature_limits, energy_limits=args.energy_limits))
                 print("wrote", target)
-    if any(pick(runs, False, False, rotation, drift)[0] for rotation in (True, False) for drift in (True, False)):
-        target = os.path.join(args.picture_folder, "switches_Toff_Foff.png")
-        plt.close(draw_switches(runs, target, until_ps=args.until_ps))
-        print("wrote", target)
-    if rows:
+            # the four panels of rotation and drift removal: every run of the set is in one of these pictures
+            if any(pick(runs, thermostat, fix, rotation, drift)[0] for rotation in (True, False) for drift in (True, False)):
+                target = os.path.join(args.picture_folder, f"switches_T{'on' if thermostat else 'off'}_F{'on' if fix else 'off'}.png")
+                plt.close(draw_switches(runs, target, thermostat, fix, until_ps=args.until_ps,
+                                        limits=args.temperature_limits if fix else args.energy_limits))
+                print("wrote", target)
+    shown, left_out = rows_for_the_picture(rows)
+    if shown:
         target = os.path.join(args.picture_folder, "temperature_table.png")
         plt.close(draw_table(rows, paper, target))
         print("wrote", target)
+    for row in left_out:
+        print(f"not in the table picture: {row['name']} ({row['state']}, {row['simulated_ps']:.1f} ps)")
 
 
 if __name__ == "__main__":
