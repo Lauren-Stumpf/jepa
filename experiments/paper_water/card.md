@@ -1,7 +1,10 @@
 # Paper results, water: the published models with the paper's corrections on and off
 
-Status (19 Dec 2026): code written and tested without a graphics card; review record at the end. Nothing has run on the
-cluster. Running needs Lauren's written yes for each named step.
+Status (19 Dec 2026): code written and tested without a graphics card; review record at the end. Lauren gave her
+written yes on 19 Dec ("im happy for you to do anything to get these results", in reply to the list of what would be
+run: the four systems of the main paper, water first; all six step lengths in each of the four boxes; the recordings;
+100 ps for water; the matching ordinary simulations; code independently reviewed before anything runs). The same
+message asked for the random rotation and the removal of whole-box motion as switches, tried on and off.
 
 ## Why
 
@@ -30,9 +33,12 @@ arXiv 2505.19350. Its reproduction archive is on Materials Cloud, doi 10.24435/m
      Positions are not corrected. So a mistake in the positions that costs potential energy is paid for by slowing all
      atoms down.
   2. **Thermostat.** Langevin, time constant 100 fs: half before the model's step, half after it.
-- Two more things happen at every step and are kept on in all our runs (neither uses the true potential or a target
-  temperature): the box is given a random rotation or mirror image before the model sees it, which is undone
-  afterwards; and the motion of the box as a whole is removed.
+- Two more things happen at every step (neither uses the true potential or a target temperature):
+  3. **Random rotation.** The box is given a random rotation or mirror image before the model sees it, which is undone
+     afterwards. The model is not built to give the same answer in every orientation, and this averages its
+     preference for any direction away over many steps.
+  4. **Removal of whole-box motion.** The momentum of the box as a whole is set to zero after every model step and
+     after every half of the thermostat (i-PI calls this "fixcom"; it is i-PI's default and the authors leave it on).
 - The paper's water table (its Table 1) has, for the "universal" models at 1, 4 and 16 fs and for water-only models
   that were never released, the temperature minus 450 K, with the fix off and on. The universal models with the fix off:
   +33.8, +10.7, -22.5 K (each +-1 K); with the fix on: +0.2, -0.7, +0.4 K. These are from `plotting/table.txt`.
@@ -52,6 +58,12 @@ does each of the two corrections change?
 Six models x four boxes = 24 model runs, plus two ordinary simulations (the true potential, 0.25 fs steps, thermostat
 off and on) as the matching data. Run names: `m16_Toff_Foff` is the 16 fs model, thermostat off, fix off; `ref_Ton` is
 the ordinary simulation with the thermostat.
+
+Lauren, 19 Dec: the random rotation and the removal of whole-box motion are switches too, tried on and off. So the 24
+model runs are made four times: as in the paper (both on), rotation off (`..._Roff`), removal of whole-box motion off
+(`..._Doff`), and both off (`..._Roff_Doff`). That is 96 model runs and 98 runs in all. The 24 as in the paper run
+first. The ordinary simulations are run once, with i-PI's removal of whole-box motion on; rotation does not apply to
+them. Every run also records, every 64 fs, the kinetic energy of the motion of the box as a whole.
 
 ## What is the same in every run
 
@@ -87,11 +99,19 @@ a temperature offset = rate x (thermostat time / 2). Turned round, the paper's o
 4 fs +0.21, 16 fs -0.45 K per atom per fs.
 
 1. **Model alone** (thermostat off, fix off). The 1 fs and 4 fs models heat, the 16 fs model cools, and the
-   temperature has moved by 100 K after about 150 fs, 470 fs and 220 fs. Direction: 85% sure. Times within a factor of
+   temperature has moved by 100 K after about 300 fs, 950 fs and 450 fs. Direction: 85% sure. Times within a factor of
    three: 60%. For the 8 and 32 fs models (not in the paper's table) our organic one-step numbers say both cool: 65%.
    For the 64 fs model they say the total energy climbs by more than 100 K per atom within ten steps: 60%.
+   *Amended 19 Dec after the first review, still before any run:* the first version said 150, 470 and 220 fs. Those
+   are the times for the **total** energy to move by 100 K per atom. Without a thermostat about half of any added
+   energy ends up as potential energy, so the temperature moves about half as fast (the reviewer's test with a
+   stand-in potential: 400 to 550 fs where the first rule said 223 fs).
 2. **Thermostat only.** We get the paper's +34, +11, -22 K to within 5 K: 75%. This is the check that we run what
-   they ran. If it fails, nothing else is interpreted until the difference is found.
+   they ran. If it fails, nothing else is interpreted until the difference is found. With the fix off the true
+   potential never enters the motion (it is only recorded), so this prediction does not depend on which PET-MAD
+   version we use: it tests the model files, the stepping, the thermostat and i-PI. The comparison uses the
+   temperature column of `md.out`, as the authors' table does; that column is the plain temperature plus a constant
+   2.34 K (i-PI counts the three removed whole-box motions at 450 K).
 3. **Energy fix only.** Total energy is flat (less than 1 K per atom over the run, by construction): 90%. Oxygens and
    hydrogens end at different temperatures; for the 1 fs model hydrogens hotter than oxygens by more than 20 K: 60%
    (the paper's runs with a weak, global thermostat show oxygens 59 K cold and hydrogens 28 K hot). Whether the mean
@@ -99,34 +119,63 @@ a temperature offset = rate x (thermostat time / 2). Turned round, the paper's o
    kinetic energy, the split Lauren asked for.
 4. **Both on.** Within 2 K of 450 K for all three of the paper's step lengths: 80%.
 5. **Ordinary simulation, thermostat off.** Total energy changes by less than 1 K per atom in 100 ps: 80%.
+6. **Removal of whole-box motion off.** Little changes for these models: the kinetic energy of the box as a whole stays
+   below 1 K per atom in every run that reaches 100 ps: 65%. Reason: in our organic test of 3 Dec the published 8 fs
+   model kept its total momentum (our own model did not).
+7. **Rotation off.** The direction of heating or cooling of the model alone is the same as with rotation on, for all
+   six models: 75%. With the thermostat on and the fix off, the temperature offsets move by less than 5 K: 55% (there
+   is nothing to base this on except that the authors chose to switch the rotation on).
 
 ## Assumptions, and how each is checked
 
-1. *PET-MAD 1.0.0 is the potential the published models imitate.* Our check of 30 Oct: version 1.0.0 reproduces the
-   authors' training pairs to 5e-8 A, version 1.0.2 does not. The authors' water input names a file
-   `pet-mad-v1.0.1.pt`, which we do not have. Every run prints the potential energy of the start state next to the
-   value the authors' no-thermostat test starts from (-951.1800 eV). If they agree to 0.05 eV the two potentials are the
-   same for our purpose. If not, the runs are still a fair test of the models against PET-MAD 1.0.0, but prediction 2
-   may miss for that reason, and getting version 1.0.1 would need a download (a new yes).
+1. *PET-MAD 1.0.0 is the potential the published models imitate, and it is close enough to the potential of the
+   authors' water runs.* Our check of 30 Oct: version 1.0.0 reproduces the authors' training pairs to 5e-8 A, version
+   1.0.2 does not. But the authors' water input names a file `pet-mad-v1.0.1.pt`, which we do not have, and the first
+   review found signs that it is not the 1.0.0 file: their input gives no "extensions" folder (version 1.0.0 needs
+   one), their training-data script uses yet another file name, and the start file stores an energy (-952.0109 eV)
+   that differs by 0.83 eV from the energy their own no-thermostat test starts from (-951.1800 eV). Every run prints
+   our potential energy of the start state next to both numbers, and our forces next to the forces stored in the
+   start file. What follows: the potential matters only where it enters the motion or is read off, that is for the
+   energy fix (predictions 3 and 4) and for every recorded potential energy; it does not matter for the fix-off runs'
+   motion (predictions 1 and 2). If ours equals neither of the authors' numbers, the fix-on rows of the paper's table
+   may not be matched for that reason, and getting version 1.0.1 means a download of one file to the node's cache.
+1b. *The published model files are the models of the paper's table.* The authors' scripts load files named
+   `universal_<step>fs_final.pt` from a folder that is empty in the archive; the project's page says the published
+   `flashmd_<step>fs.pt` files are the paper's models. If prediction 2 fails, this is the first suspect.
 2. *flashmd 0.1.2 steps as the paper's code did.* The paper used an earlier copy of the package (called skipmd, in the
    archive). Read side by side on 19 Dec: the same energy rescaling, the same random rotation with mirror images, the
    same removal of whole-box motion, the same order of half thermostat, step, half thermostat. The project's page says
    the paper's results need flashmd 0.1.2, which is what the cluster has. The page also names ase 3.24.0; the cluster
    has 3.29.0, and ase is used here only to read the start file.
 3. *The start state is an equilibrated one.* Its stored kinetic energy is the number the authors' own test starts from.
+   With the thermostat on, the random momenta that i-PI draws for seed 32123 start at 413 K (the same in every
+   thermostat-on run), and the thermostat brings them to the target within a few hundred fs.
 4. *One start per setting*, as in the paper. How much a model-alone run varies from start to start is not known;
    repeats can be made later with other random momenta (`--velocities thermal --seed`).
 5. *i-PI 3.3.1 against the authors' frozen copy.* Only the name of the potential interface differs in the input
    (metatomic; earlier metatensor). Prediction 2 is the test.
 
-## Steps (each needs its own yes)
+## Steps (covered by Lauren's yes of 19 Dec, once the review says the code is fit to run)
 
 1. `export`: write PET-MAD 1.0.0 as a file for i-PI (no graphics card, about a minute, nothing downloaded).
-2. `trial`: six runs of 100 to 200 steps on one free card (a few minutes). Prints seconds per step and the card-hours
-   the set would take. This is also the first time the pieces run together, so it is the smoke test.
-3. `set`: the 26 runs, one at a time on each named free card.
+2. `trial`: seven short runs on one free card (a few minutes). Prints seconds per step and the card-hours the set
+   would take. This is also the first time the pieces run together, so it is the smoke test.
+3. `set`: the 98 runs, one at a time on each named free card. Each card takes the next run nobody has taken, so the
+   set can be started again later with more cards, on the same node or another.
 
-Commands are at the top of `scripts/run_paper_water.sh`. Results go to `results/paper/water/`.
+Commands are at the top of `scripts/run_paper_water.sh`. Results go to `results/paper/water/100ps/` (the length is
+part of the path, so a longer set later is a separate set).
+
+How a run ends, in its folder: `summary.json` (the planned length was reached, or the stop rule ended it: too hot,
+or a number that is not a number; the file says which) or `ended_by_error.json` and no summary (an error, or the
+program was told to stop). A folder without `summary.json` is an unfinished run and is never counted as done.
+
+Where it runs (19 Dec): the shared copy of the repository on the cluster, `/storage3/lauren/code/jepa`, is in use by
+another chat's job (the organic data run every 1 fs, tmux session `r12d`, started 19 Dec 13:34 on cards 3 to 7 of
+torrnode7), so it is not touched. These runs use a copy of their own, `/storage3/lauren/code/jepa_paper`, cloned from
+GitHub at the reviewed commit; their results are in that copy's `results/paper/water/`. The disk is shared between
+nodes, so the set can be started on more than one node (torrnode7 and torrnode12 have the published models in their
+cache); each start takes only runs that no start has taken.
 
 Not written yet: the script that turns `md.out` into graphs (kinetic, potential and total energy against time per step
 length; oxygen and hydrogen temperatures; the paper's table next to ours; the spacing curves next to the authors'
@@ -134,7 +183,31 @@ stored ones). It will be reviewed before it is used.
 
 ## Review record
 
-(to be filled in)
+**First review, 19 Dec (independent agent; commit cd335c1): not fit to run as it was.** It read the installed
+flashmd 0.1.2, i-PI 3.3.1 and pet_mad 1.4.3 on torrnode7, installed the same i-PI here and ran the runner end to end
+with a stand-in potential and model. Found correct: the i-PI input, the use of the authors' stepping functions (the
+thermostat-on, fix-off run is operation for operation the paper's; the thermostat-off, fix-off run is the model alone
+apart from rotation and removal of whole-box motion), units, step counts, one evaluation of the potential per step,
+the export. Three faults, all repaired:
+
+1. A run that received a kill signal (or found a file named EXIT) wrote a summary saying it had reached the planned
+   length: i-PI catches the signal and leaves its loop quietly. Now the runner asks i-PI after every chunk, and such
+   a run ends as an error with no summary.
+2. A run that ended with an error counted as finished. Now there are three endings (planned length; stop rule;
+   error or interruption), and only the first two write `summary.json`.
+3. The trial looked at its card once, not before each of its runs, and the trial and the set could be started on
+   the same card within the same seconds. Now every run looks at its card first, and a start holds a lock per card.
+
+Taken from its other points: no model step is taken on a state that is not a number, and the step at which it arose
+is recorded; a failed check 1 stops the run; the length is part of the results path; the trial's timing leaves out
+the first chunk; `md.out` is flushed every 50 lines and closed by the runner (found while testing: i-PI ends the
+program without flushing, so the file has to be closed explicitly); check 2 also compares with the energy and forces
+stored in the start file; predictions 1 and 2 and assumption 1 were corrected as marked above.
+
+Added after the first review, on Lauren's word of 19 Dec: the switches for rotation and removal of whole-box motion,
+the 98-run list, and the way runs are handed to cards (a claim folder per run instead of a fixed share per card).
+
+**Second review: (to be filled in)**
 
 ## Results
 

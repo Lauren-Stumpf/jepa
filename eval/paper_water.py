@@ -14,15 +14,20 @@ the authors' start file) for one choice of
                 stepping with PET-MAD forces, 0.25 fs steps)
   --thermostat  on or off
   --fix         on or off (the energy fix; only for --kind flashmd)
-so that the four combinations and the matching ordinary simulations can be compared.
+so that the four combinations and the matching ordinary simulations can be compared. Two smaller things the authors'
+code does at every step can be switched off as well (Lauren, 19 Dec: try with them on and off):
+  --rotation       on (default, as in the paper) or off: the random rotation or mirror image of the box before every
+                   model step, undone after it (only for --kind flashmd);
+  --drift_removal  on (default, as in the paper) or off: the removal of the motion of the box as a whole (i-PI's
+                   "fixcom"; it is applied after every model step, after every thermostat half-step, and to the
+                   random start momenta).
 
 Everything else follows the authors' run script (water/nvt-langevin/run_skipmd.py and input_skipmd.xml in their
 archive, Materials Cloud doi 10.24435/materialscloud:b7-xq):
   - the simulation program i-PI, driven from python;
   - the authors' own stepping functions, unchanged: flashmd.ipi.get_nvt_stepper (thermostat on) and
     flashmd.ipi.get_nve_stepper (thermostat off) of flashmd 0.1.2, the version the paper's results need. Their
-    switch rescale_energy is the energy fix. Their switch random_rotation (a random rotation or mirror image of the
-    box before every model step, undone after it) stays on as in the paper unless --rotation off;
+    switch rescale_energy is the energy fix, their switch random_rotation is --rotation;
   - the recorded quantities, one line per step in md.out, in the authors' order and units: step, time (ps),
     conserved quantity, temperature (K), kinetic energy, potential energy, pressure, kinetic energy of the oxygens,
     kinetic energy of the hydrogens (energies in Hartree, i-PI's unit; total energy = kinetic + potential);
@@ -32,21 +37,39 @@ Differences from the authors' runs, all named in experiments/paper_water/card.md
 start file, as their own no-thermostat test does (ablation/energy_enforcement/run_nve.py); the ordinary simulation
 with the thermostat on uses the same Langevin thermostat as the model runs (theirs uses another thermostat).
 
-While it runs, the script looks at the state every 64 fs and stops early if the temperature is not a number or is
+While it runs, the script looks at the state every 64 fs (kinetic energy, potential energy, and the kinetic energy
+of the motion of the box as a whole, saved in looks.npy) and stops early if the temperature is not a number or is
 above --stop_above_K (default 10 times the target: the box has come apart, and the potential means nothing there).
-A run that cools is not stopped. What was reached, and why the run ended, is written to summary.json.
+A model run is also stopped at the step after which a position or a momentum is not a number (no model step is taken
+on such a state). A run that cools is not stopped.
 
-Checks (printed and saved in summary.json; none of them stops the run):
+How a run can end, and what is written (first review, 19 Dec: a cut-short run must never read as a complete one):
+  - the planned length was reached: summary.json, exit code 0;
+  - the stop rule ended it (too hot, or not a number): summary.json, which says so, exit code 2;
+  - an error while stepping, or i-PI was told to stop: ended_by_error.json with the same content, NO summary.json,
+    exit code 3. i-PI catches the kill signals SIGINT and SIGTERM (a plain "kill <pid>", Ctrl-C), a file named EXIT in
+    the run folder and its own time limit, and then leaves its loop quietly as if the steps had been taken; this
+    script asks i-PI after every chunk whether that happened. ("tmux kill-session" sends another signal, which ends
+    the program at once: then neither file is written.) A run folder without summary.json is an unfinished run.
+  - nothing was run (a refusal, or the built-in tests failed): exit code 1.
+
+Checks (printed and saved with the summary):
   1. start state: with --velocities file, the kinetic energy i-PI reports before the first step equals the kinetic
      energy of the momenta in the start file (11.9038 eV) to 0.001 eV. A wrong unit or a state that was not set
-     would fail it.
-  2. potential: the potential energy before the first step, next to the value the authors' own no-thermostat test
-     starts from with their potential file (-951.1800 eV). A difference above 0.05 eV says that PET-MAD 1.0.0 and
-     their file are not the same potential (the run is then still valid for PET-MAD 1.0.0; the card says what follows).
+     would fail it. If it fails, no step is taken (ended_by_error.json, exit code 3).
+  2. potential (never stops the run): the potential energy before the first step, next to two numbers of the
+     authors: the value their own no-thermostat test starts from with their potential file (-951.1800 eV), and the
+     energy stored in the start file (-952.0109 eV, from whatever potential made that file); and i-PI's forces on the
+     start positions next to the forces stored in the start file. Agreement with one of the two (0.05 eV) says which
+     potential ours equals; agreement with neither says ours is a third one, or that the potential is not evaluated
+     as intended (the card says what follows in each case).
   3. reference runs with the thermostat off: the total energy at the last look minus at the start, per atom, in K.
 
-Exit codes: 0 the planned length was reached; 2 the run ended early (stop rule or an error while stepping; the
-files and summary.json are written); 1 nothing was run (a refusal, or the built-in tests failed).
+md.out is flushed to the disk every 50 lines (i-PI's default is every line; the results are on a network disk) and
+closed by this script when the stepping ends; a program killed outright can lose up to 49 lines of an unfinished run.
+Its temperature column is i-PI's, which is the plain 2 E / (3 N kB) plus a constant 450 / 192 = 2.34 K when the
+motion of the box as a whole is removed (i-PI counts the three removed motions at the target temperature); the
+authors' table is made from that column.
 
 It runs in the FlashMD environment (env.sh: flashmd 0.1.2, i-PI 3.3.1, pet_mad 1.4.3, metatomic), on one graphics
 card. Started by scripts/run_paper_water.sh, not by hand.
@@ -71,12 +94,14 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 KB_EV = 8.617333262e-5                 # Boltzmann constant, eV per K
+HARTREE_EV = 27.211386245988           # i-PI's energy unit in eV
 MODEL_STEPS_FS = (1, 4, 8, 16, 32, 64)  # the published models
 REFERENCE_STEP_FS = 0.25               # the authors' step for ordinary simulation of this box
 START_FILE = "experiments/paper_water/water.xyz"
 START_SHA256 = "7ac049cc6ed396b09f56041d75eb7d6410338996d9324fed1581812596c049bf"
 START_KINETIC_EV = 11.9038             # kinetic energy of the momenta stored in the start file
 PAPER_START_POTENTIAL_EV = -951.1800   # first entry of ablation/energy_enforcement/potential_energies_False.npy
+STORED_START_ENERGY_EV = -952.0109252929688   # "energy=" in the header of the start file
 N_ATOMS = 192
 # the authors' list (water/nvt-langevin/input_skipmd.xml), unchanged, so the columns of md.out are theirs
 PROPERTIES = "[ step, time{picosecond}, conserved, temperature{kelvin}, kinetic_md, potential, pressure_md, kinetic_md(O), kinetic_md(H) ]"
@@ -88,12 +113,16 @@ def on_off(text):
     return text == "on"
 
 
-def run_name(kind, step_fs, thermostat, fix):
-    """The folder name of a run: m16_Toff_Foff (16 fs model, thermostat off, energy fix off), ref_Ton (ordinary simulation)."""
+def run_name(kind, step_fs, thermostat, fix, rotation=True, drift_removal=True):
+    """The folder name of a run: m16_Toff_Foff (16 fs model, thermostat off, energy fix off), ref_Ton (ordinary
+    simulation). Runs as in the paper carry no further mark; _Roff is added when the random rotation is off and _Doff
+    when the removal of whole-box motion is off (m16_Toff_Foff_Roff_Doff)."""
     t = "Ton" if thermostat else "Toff"
+    d = "" if drift_removal else "_Doff"
     if kind == "reference":
-        return f"ref_{t}"
-    return f"m{int(step_fs)}_{t}_{'Fon' if fix else 'Foff'}"
+        return f"ref_{t}{d}"
+    r = "" if rotation else "_Roff"
+    return f"m{int(step_fs)}_{t}_{'Fon' if fix else 'Foff'}{r}{d}"
 
 
 def plan(kind, step_fs, length_ps, check_every_fs=64.0, traj_every_fs=16.0):
@@ -127,9 +156,12 @@ def _plain_path(path, what):
     return path
 
 
-def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, tau_fs, seed, traj, props):
+def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, tau_fs, seed, traj, props, drift_removal=True):
     """The i-PI input: the authors' input_skipmd.xml with the step, the thermostat (present or not), the strides, the
-    name of the potential interface in i-PI 3.3 (metatomic; theirs is its older name, metatensor) and the paths filled in."""
+    name of the potential interface in i-PI 3.3 (metatomic; theirs is its older name, metatensor) and the paths filled in.
+    With drift_removal off, i-PI is told not to remove the motion of the box as a whole (<fixcom> False; its default,
+    which the authors' input leaves untouched, is True)."""
+    fixcom = "" if drift_removal else "\n         <fixcom> False </fixcom>"
     for value, what in ((start, "the start file"), (potential, "the potential file")):
         _plain_path(value, what)
     parameters = f"template:{start},model:{potential},device:cuda"
@@ -149,7 +181,7 @@ def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, 
    <output prefix='md'>
       <trajectory stride='{int(traj)}' filename='pos' format='ase'> positions </trajectory>
       <trajectory stride='{int(traj)}' filename='vel' format='xyz'> velocities </trajectory>
-      <properties stride='{int(props)}'> {PROPERTIES} </properties>
+      <properties stride='{int(props)}' flush='50'> {PROPERTIES} </properties>
    </output>
    <prng>
       <seed>{int(seed)}</seed>
@@ -169,7 +201,7 @@ def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, 
       <ensemble>
          <temperature units='kelvin'> {temperature:g} </temperature>
       </ensemble>
-      <motion mode='dynamics'>
+      <motion mode='dynamics'>{fixcom}
          {dynamics}
       </motion>
   </system>
@@ -180,8 +212,8 @@ def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, 
 
 
 def temperature_K(kinetic_eV, n_atoms):
-    """Kinetic energy as a temperature: 2 E / (3 N kB). (i-PI's own temperature column leaves out the three motions of
-    the box as a whole; for 192 atoms the two differ by half a percent.)"""
+    """Kinetic energy as a temperature: 2 E / (3 N kB). (The temperature column of md.out is this plus a constant
+    450 / 192 = 2.34 K when the motion of the box as a whole is removed; see the top of this file.)"""
     return 2.0 * kinetic_eV / (3.0 * n_atoms * KB_EV)
 
 
@@ -198,15 +230,51 @@ def apart(a, b, cell):
     return float(np.linalg.norm(frac @ np.asarray(cell, float), axis=1).max())
 
 
+class StateNotFinite(Exception):
+    """Raised by a model step after which a position or a momentum is not a number. Carries the number of steps taken."""
+
+    def __init__(self, steps_done):
+        super().__init__(f"a position or a momentum is not a number after step {steps_done}")
+        self.steps_done = steps_done
+
+
+def checked(step, state_is_finite, counter):
+    """Wraps a model's step function (the authors', unchanged): the step is taken, counted in counter[0], and if the
+    state it leaves is not finite StateNotFinite is raised, so that no further step is taken on such a state and the
+    step at which it arose is known."""
+    def checked_step(motion, *args, **kwargs):
+        step(motion, *args, **kwargs)
+        counter[0] += 1
+        if not state_is_finite(motion):
+            raise StateNotFinite(counter[0])
+    return checked_step
+
+
+def stepping(sim_run, told_to_stop):
+    """The function that takes k steps, for `advance`. i-PI catches the kill signals, a file named EXIT and its own
+    time limit and then returns from its loop quietly, as if the steps had been taken. told_to_stop() says whether
+    that happened; it is then raised as an error, so that a cut-short run is never recorded as a complete one."""
+    def run_steps(k):
+        sim_run(k)
+        if told_to_stop():
+            raise InterruptedError("i-PI was told to stop (a kill signal, a file named EXIT, or its time limit) before these steps were complete")
+    return run_steps
+
+
 def advance(run_steps, look, n_steps, chunk, limit_K, n_atoms, log=print):
-    """Take n_steps steps, `chunk` at a time. After every chunk look() gives (kinetic eV, potential eV); the run ends
-    early when either is not a number, when the temperature is above limit_K, or when stepping raises an error.
-    Returns (steps done, reason, looks) with looks a list of (steps done, kinetic eV, potential eV), the start first."""
+    """Take n_steps steps, `chunk` at a time. After every chunk look() gives (kinetic eV, potential eV, and any further
+    numbers to keep). Returns (steps done, how, reason, looks). `how` is one of
+      "planned"  the planned length was reached;
+      "stopped"  the stop rule ended the run: an energy or the state is not a number, or the temperature is above limit_K;
+      "error"    stepping or reading the state raised an error, or i-PI was told to stop (steps done is then the number
+                 before the chunk in which it happened; fewer or more may be on the disk).
+    looks is a list of (steps done, kinetic eV, potential eV, further numbers..., seconds since stepping began), the
+    start first."""
     assert n_steps >= 1 and chunk >= 1 and limit_K > 0
-    kin, pot = look()
-    looks = [(0, float(kin), float(pot))]
+    kin, pot, *more = look()
+    looks = [(0, float(kin), float(pot), *map(float, more), 0.0)]
     if not (math.isfinite(kin) and math.isfinite(pot)):
-        return 0, "the start state has an energy that is not a number", looks
+        return 0, "stopped", "the start state has an energy that is not a number", looks
     done, t0 = 0, time.time()
     while done < n_steps:
         k = min(chunk, n_steps - done)
@@ -214,24 +282,38 @@ def advance(run_steps, look, n_steps, chunk, limit_K, n_atoms, log=print):
             run_steps(k)
         except KeyboardInterrupt:
             raise
+        except StateNotFinite as err:
+            return err.steps_done, "stopped", str(err), looks
         except (Exception, SystemExit) as err:                    # i-PI ends a broken run with sys.exit
-            return done, f"error while stepping after {done} steps: {type(err).__name__}: {err}", looks
+            return done, "error", f"error while stepping after {done} steps: {type(err).__name__}: {err}", looks
         done += k
         try:
-            kin, pot = look()
+            kin, pot, *more = look()
         except KeyboardInterrupt:
             raise
         except (Exception, SystemExit) as err:
-            return done, f"error while reading the state after {done} steps: {type(err).__name__}: {err}", looks
-        looks.append((done, float(kin), float(pot)))
+            return done, "error", f"error while reading the state after {done} steps: {type(err).__name__}: {err}", looks
+        looks.append((done, float(kin), float(pot), *map(float, more), time.time() - t0))
         if not (math.isfinite(kin) and math.isfinite(pot)):
-            return done, f"an energy is not a number after {done} steps", looks
+            return done, "stopped", f"an energy is not a number after {done} steps", looks
         T = temperature_K(kin, n_atoms)
         if T > limit_K:
-            return done, f"temperature {T:.0f} K is above the stop limit of {limit_K:.0f} K after {done} steps", looks
+            return done, "stopped", f"temperature {T:.0f} K is above the stop limit of {limit_K:.0f} K after {done} steps", looks
         if len(looks) % 50 == 2:
             log(f"  {done} of {n_steps} steps, {T:.1f} K, {(time.time() - t0) / done:.4f} s per step")
-    return done, "reached the planned length", looks
+    return done, "planned", "reached the planned length", looks
+
+
+def seconds_per_step(looks):
+    """(over the whole run, without the first chunk) from the looks of `advance`. The first chunk holds the first calls
+    of the model and of the potential, which are slow; the second number is the one to plan with. None where there is
+    too little to tell."""
+    if len(looks) < 2 or looks[-1][0] <= 0:
+        return None, None
+    whole = looks[-1][-1] / looks[-1][0]
+    if len(looks) < 3 or looks[-1][0] <= looks[1][0]:
+        return whole, None
+    return whole, (looks[-1][-1] - looks[1][-1]) / (looks[-1][0] - looks[1][0])
 
 
 def sha256_of(path):
@@ -261,12 +343,16 @@ def check_settings(args):
             raise ValueError("the energy fix belongs to the model runs; an ordinary simulation has none (leave --fix off)")
         if args.model:
             raise ValueError("an ordinary simulation takes no model file")
+        if args.rotation is not None:
+            raise ValueError("the random rotation belongs to the model's step; an ordinary simulation has none (leave --rotation out)")
         step = REFERENCE_STEP_FS if args.step_fs is None else args.step_fs
     else:
         if not args.model:
             raise ValueError("--kind flashmd needs --model, the published model file for this step")
         if args.step_fs is None:
             raise ValueError("--kind flashmd needs --step_fs")
+        if args.rotation is None:
+            args.rotation = True                         # as in the paper
         step = args.step_fs
     if args.velocities is None:
         args.velocities = "thermal" if args.thermostat else "file"
@@ -321,12 +407,16 @@ def run(args, p):
         print(f"missing the extensions folder: {extensions}")
         return 1
     out_dir = os.path.abspath(args.out_dir)
+    name = run_name(args.kind, args.step_fs, args.thermostat, args.fix, args.rotation is not False, args.drift_removal)
+    if os.path.basename(out_dir) != name:
+        print(f"the folder {out_dir} is not named after its settings (those are run {name}); nothing is run")
+        return 1
     if os.path.exists(out_dir):
         print(f"{out_dir} exists; nothing is overwritten")
         return 1
     xml = make_xml(start=start_path, potential=potential, extensions=extensions, step_fs=args.step_fs,
                    thermostat=args.thermostat, temperature=args.temperature, tau_fs=args.tau_fs, seed=args.seed,
-                   traj=p["traj"], props=p["props"])
+                   traj=p["traj"], props=p["props"], drift_removal=args.drift_removal)
     model_path = os.path.abspath(args.model) if args.model else None
 
     import torch
@@ -343,7 +433,7 @@ def run(args, p):
     with open("input.xml", "x") as f:
         f.write(xml)
     settings = {
-        "name": run_name(args.kind, args.step_fs, args.thermostat, args.fix), "kind": args.kind, "step_fs": args.step_fs,
+        "name": name, "kind": args.kind, "step_fs": args.step_fs, "drift_removal": bool(args.drift_removal),
         "thermostat": args.thermostat, "energy_fix": bool(args.fix) if args.kind == "flashmd" else None,
         "random_rotation": bool(args.rotation) if args.kind == "flashmd" else None, "velocities": args.velocities,
         "seed": args.seed, "temperature_K": args.temperature, "thermostat_time_fs": args.tau_fs if args.thermostat else None,
@@ -355,7 +445,11 @@ def run(args, p):
     }
     print(json.dumps(settings, indent=1), flush=True)
 
+    from ipi.utils.depend import dstrip
+    from ipi.utils.softexit import softexit
+
     sim = InteractiveSimulation(xml)
+    beads = sim.syslist[0].beads
     if args.kind == "flashmd":
         import flashmd.ipi
         from metatomic.torch import load_atomistic_model
@@ -363,47 +457,84 @@ def run(args, p):
         settings["versions"]["flashmd"] = package_version("flashmd")
         model = load_atomistic_model(model_path)
         make = flashmd.ipi.get_nvt_stepper if args.thermostat else flashmd.ipi.get_nve_stepper
-        sim.set_motion_step(make(sim, model, "cuda", rescale_energy=bool(args.fix), random_rotation=bool(args.rotation)))
+        authors_step = make(sim, model, "cuda", rescale_energy=bool(args.fix), random_rotation=bool(args.rotation))
+
+        def state_is_finite(motion):
+            return bool(np.isfinite(dstrip(motion.beads.q)).all() and np.isfinite(dstrip(motion.beads.p)).all())
+
+        sim.set_motion_step(checked(authors_step, state_is_finite, [0]))
+
+    def write_record(file_name, record):                # in the run folder; never replaces a file
+        with open(file_name, "x") as f:
+            json.dump(record, f, indent=1)
 
     checks = {}
+    atoms = sim.get_structures()                        # i-PI's start state, with its forces from the potential
+    if list(atoms.numbers) != list(start_atoms.numbers) or apart(atoms.positions, start_atoms.positions, start_atoms.cell.array) > 1e-6:
+        reason = "i-PI's atoms are not those of the start file; no step was taken"
+        print(reason)
+        write_record("ended_by_error.json", dict(settings, ended=reason, steps_done=0))
+        return 3
+    force_difference = float(np.abs(atoms.get_forces() - start_atoms.get_forces()).max())
     if args.velocities == "file":                       # the momenta stored in the start file, as in the authors' own no-thermostat test
-        atoms = sim.get_structures()
-        if list(atoms.numbers) != list(start_atoms.numbers) or apart(atoms.positions, start_atoms.positions, start_atoms.cell.array) > 1e-6:
-            print("i-PI's atoms are not those of the start file; nothing is run")
-            return 1
         atoms.set_momenta(start_atoms.get_momenta())
         sim.set_structures(atoms)
 
     def look():
-        return float(sim.properties("kinetic_md")), float(sim.properties("potential"))
+        # the kinetic energy of the motion of the box as a whole, |sum of momenta|^2 / (2 x total mass), from i-PI's
+        # own momenta and masses (atomic units, then eV)
+        total_p = np.asarray(dstrip(beads.p), float).reshape(-1, 3).sum(0)
+        box_eV = float((total_p ** 2).sum() / (2.0 * float(np.asarray(dstrip(beads.m), float).sum()))) * HARTREE_EV
+        return float(sim.properties("kinetic_md")), float(sim.properties("potential")), box_eV
 
-    kin0, pot0 = look()
+    kin0, pot0, _ = look()
+    checks["2 potential"] = {
+        "potential_eV": pot0,
+        "authors_test_eV": PAPER_START_POTENTIAL_EV, "difference_to_authors_test_eV": pot0 - PAPER_START_POTENTIAL_EV,
+        "stored_in_start_file_eV": STORED_START_ENERGY_EV, "difference_to_stored_eV": pot0 - STORED_START_ENERGY_EV,
+        "largest_force_difference_to_stored_eV_per_A": force_difference,
+        "equals": ("the potential of the authors' no-thermostat test" if abs(pot0 - PAPER_START_POTENTIAL_EV) < 0.05 else
+                   "the potential that made the start file" if abs(pot0 - STORED_START_ENERGY_EV) < 0.05 else "neither"),
+    }
     if args.velocities == "file":
         checks["1 start state"] = {"kinetic_eV": kin0, "expected_eV": START_KINETIC_EV, "passed": abs(kin0 - START_KINETIC_EV) < 1e-3}
-    checks["2 potential"] = {"potential_eV": pot0, "authors_value_eV": PAPER_START_POTENTIAL_EV,
-                             "difference_eV": pot0 - PAPER_START_POTENTIAL_EV, "same_potential": abs(pot0 - PAPER_START_POTENTIAL_EV) < 0.05}
     print(json.dumps(checks, indent=1), flush=True)
+    if args.velocities == "file" and not checks["1 start state"]["passed"]:
+        reason = "check 1 failed: the start state is not the one of the start file; no step was taken"
+        print(reason)
+        write_record("ended_by_error.json", dict(settings, ended=reason, steps_done=0, checks=checks))
+        return 3
 
-    t0 = time.time()
-    done, reason, looks = advance(lambda k: sim.run(k), look, p["n_steps"], p["chunk"], args.stop_above_K, N_ATOMS)
-    seconds = time.time() - t0
+    def told_to_stop():
+        return bool(softexit.triggered) or bool(getattr(sim, "finished", False))
+
+    done, how, reason, looks = advance(stepping(lambda k: sim.run(k), told_to_stop), look, p["n_steps"], p["chunk"], args.stop_above_K, N_ATOMS)
+    # md.out is flushed every 50 lines only, and i-PI ends the program without flushing what is left: close its files here
+    for output in getattr(sim, "outputs", []):
+        try:
+            output.close_stream()
+        except Exception as err:
+            print(f"could not close an output file of i-PI: {type(err).__name__}: {err}")
     last = looks[-1]
     total = lambda entry: entry[1] + entry[2]                  # noqa: E731
     if args.kind == "reference" and not args.thermostat:
         checks["3 energy kept by the ordinary simulation"] = {"total_energy_change_K_per_atom": K_per_atom(total(last) - total(looks[0]), N_ATOMS)}
+    whole, after_first = seconds_per_step(looks)
     summary = dict(settings)
     summary.update({
-        "steps_done": done, "steps_planned": p["n_steps"], "simulated_ps": done * args.step_fs / 1000.0, "ended": reason,
-        "seconds": seconds, "seconds_per_step": seconds / done if done else None, "checks": checks,
+        "steps_done": done, "steps_planned": p["n_steps"], "simulated_ps": done * args.step_fs / 1000.0, "how_it_ended": how, "ended": reason,
+        "seconds": last[-1], "seconds_per_step": whole, "seconds_per_step_after_first_chunk": after_first, "checks": checks,
         "start": {"temperature_K": temperature_K(looks[0][1], N_ATOMS), "kinetic_eV": looks[0][1], "potential_eV": looks[0][2]},
         "last_look": {"steps": last[0], "temperature_K": temperature_K(last[1], N_ATOMS), "kinetic_eV": last[1], "potential_eV": last[2],
+                      "whole_box_motion_K_per_atom": K_per_atom(last[3], N_ATOMS),
                       "total_energy_change_K_per_atom": K_per_atom(total(last) - total(looks[0]), N_ATOMS)},
     })
-    np.save("looks.npy", np.array(looks, dtype=float))  # steps done, kinetic eV, potential eV at every look
-    with open("summary.json", "x") as f:
-        json.dump(summary, f, indent=1)
-    print(json.dumps({k: summary[k] for k in ("name", "steps_done", "steps_planned", "ended", "seconds_per_step", "checks", "start", "last_look")}, indent=1), flush=True)
-    return 0 if reason == "reached the planned length" else 2
+    # at every look: steps done, kinetic eV, potential eV, kinetic energy of whole-box motion eV, seconds since stepping began
+    np.save("looks.npy", np.array(looks, dtype=float))
+    write_record("summary.json" if how in ("planned", "stopped") else "ended_by_error.json", summary)
+    print(json.dumps({k: summary[k] for k in ("name", "steps_done", "steps_planned", "how_it_ended", "ended", "seconds_per_step",
+                                              "seconds_per_step_after_first_chunk", "checks", "start", "last_look")}, indent=1), flush=True)
+    return {"planned": 0, "stopped": 2, "error": 3}[how]
 
 
 # ---------------------------------------------------------------- built-in tests (no graphics card, no i-PI, no model)
@@ -441,6 +572,8 @@ def selftest():
     # names
     ok(run_name("flashmd", 16, False, False) == "m16_Toff_Foff" and run_name("flashmd", 1.0, True, True) == "m1_Ton_Fon", "names of model runs")
     ok(run_name("reference", 0.25, True, False) == "ref_Ton" and run_name("reference", 0.25, False, False) == "ref_Toff", "names of ordinary runs")
+    ok(run_name("flashmd", 16, False, False, False, True) == "m16_Toff_Foff_Roff" and run_name("flashmd", 16, False, False, True, False) == "m16_Toff_Foff_Doff"
+       and run_name("flashmd", 4, True, True, False, False) == "m4_Ton_Fon_Roff_Doff" and run_name("reference", 0.25, False, False, True, False) == "ref_Toff_Doff", "names with a switch off")
 
     # the i-PI input
     kw = dict(start="/a/water.xyz", potential="/a/pet-mad-1.0.0.pt", extensions="/a/extensions", step_fs=16, thermostat=True,
@@ -453,10 +586,16 @@ def selftest():
     ok(root.find("ffdirect/pes").text.strip() == "metatomic", "potential interface")
     ok(root.find("ffdirect/parameters").text.strip() == "{template:/a/water.xyz,model:/a/pet-mad-1.0.0.pt,device:cuda,extensions:/a/extensions}", "potential settings")
     ok(root.find("output/properties").text.strip() == PROPERTIES and root.find("output/properties").get("stride") == "1", "the authors' recorded quantities, every step")
+    ok(root.find("output/properties").get("flush") == "50" and all(t.get("flush") is None for t in root.findall("output/trajectory")), "md.out flushed every 50 lines; frames as i-PI's default")
     ok([t.get("stride") for t in root.findall("output/trajectory")] == ["1", "1"] and [t.text.strip() for t in root.findall("output/trajectory")] == ["positions", "velocities"], "trajectories")
     ok(root.find("prng/seed").text.strip() == "32123", "seed")
     ok(root.find("system/initialize/file").text.strip() == "/a/water.xyz" and float(root.find("system/initialize/velocities").text) == 450, "start file and thermal velocities")
     ok(float(root.find("system/ensemble/temperature").text) == 450, "target temperature")
+    ok(root.find("system/motion/fixcom") is None and "fixcom" not in make_xml(**kw), "drift removal on: the authors' input, i-PI's default")
+    root_d = ET.fromstring(make_xml(**dict(kw, drift_removal=False)))
+    ok(root_d.find("system/motion/fixcom").text.strip() == "False" and root_d.find("system/motion").get("mode") == "dynamics"
+       and root_d.find("system/motion/dynamics").get("mode") == "nvt", "drift removal off: <fixcom> False inside <motion>")
+    ok(make_xml(**dict(kw, drift_removal=False)).replace("\n         <fixcom> False </fixcom>", "") == make_xml(**kw), "and nothing else in the input changes")
     kw2 = dict(kw, thermostat=False, step_fs=0.25, traj=64, props=4, extensions="")
     root = ET.fromstring(make_xml(**kw2))
     dyn = root.find("system/motion/dynamics")
@@ -487,33 +626,90 @@ def selftest():
 
     quiet = lambda *a, **k: None                                # noqa: E731
     f = Fake()
-    done, why, looks = advance(f.run, f.look, 10, 4, 4500.0, 192, quiet)
-    ok(done == 10 and why == "reached the planned length" and f.calls == [4, 4, 2] and [e[0] for e in looks] == [0, 4, 8, 10], "chunks of 4, 4, 2")
+    done, how, why, looks = advance(f.run, f.look, 10, 4, 4500.0, 192, quiet)
+    ok(done == 10 and how == "planned" and why == "reached the planned length" and f.calls == [4, 4, 2] and [e[0] for e in looks] == [0, 4, 8, 10], "chunks of 4, 4, 2")
+    ok(all(len(e) == 4 for e in looks) and looks[0][-1] == 0.0 and all(b[-1] >= a[-1] for a, b in zip(looks, looks[1:])), "every look carries the seconds since stepping began")
+    f = Fake()
+    done, how, why, looks = advance(f.run, lambda: (*f.look(), 0.25 * f.steps), 6, 3, 4500.0, 192, quiet)
+    ok([e[:4] for e in looks] == [(0, 11.0, -950.0, 0.0), (3, 11.0, -950.0, 0.75), (6, 11.0, -950.0, 1.5)], "further numbers of a look are kept")
     f = Fake(kin_of=lambda s: 11.0 * (1 + s))                   # heats: 443 K x (1 + steps)
-    done, why, looks = advance(f.run, f.look, 100, 5, 4500.0, 192, quiet)
-    ok(done == 10 and "above the stop limit" in why and len(looks) == 3, "stops when hotter than the limit")
+    done, how, why, looks = advance(f.run, f.look, 100, 5, 4500.0, 192, quiet)
+    ok(done == 10 and how == "stopped" and "above the stop limit" in why and len(looks) == 3, "stops when hotter than the limit")
     f = Fake(kin_of=lambda s: 11.0 / (1 + s))                   # cools: not stopped
-    done, why, looks = advance(f.run, f.look, 20, 5, 4500.0, 192, quiet)
-    ok(done == 20 and why == "reached the planned length", "a run that cools goes to the end")
+    done, how, why, looks = advance(f.run, f.look, 20, 5, 4500.0, 192, quiet)
+    ok(done == 20 and how == "planned", "a run that cools goes to the end")
     f = Fake(kin_of=lambda s: float("nan") if s >= 6 else 11.0)
-    done, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
-    ok(done == 6 and "not a number" in why, "stops on a value that is not a number")
+    done, how, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
+    ok(done == 6 and how == "stopped" and "not a number" in why, "stops on a value that is not a number")
     f = Fake(fail_at=7)
-    done, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
-    ok(done == 6 and why.startswith("error while stepping after 6 steps: SystemExit"), "an error while stepping ends the run and is reported")
+    done, how, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
+    ok(done == 6 and how == "error" and why.startswith("error while stepping after 6 steps: SystemExit"), "an error while stepping is an error ending, not a finished run")
     f = Fake(kin_of=lambda s: float("inf"))
-    done, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
-    ok(done == 0 and "start state" in why and f.calls == [], "a start state that is not a number: no step is taken")
+    done, how, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
+    ok(done == 0 and how == "stopped" and "start state" in why and f.calls == [], "a start state that is not a number: no step is taken")
+
+    # i-PI told to stop: its loop returns as if the steps were taken (first review, B1)
+    class Quiet(Fake):                                          # after `stop_at` steps, run() returns without stepping, as i-PI does
+        def __init__(self, stop_at):
+            super().__init__()
+            self.stop_at, self.triggered = stop_at, False
+
+        def run(self, k):
+            take = max(0, min(k, self.stop_at - self.steps))
+            self.steps += take
+            self.calls.append(take)
+            self.triggered = self.triggered or take < k
+
+    f = Quiet(stop_at=7)
+    done, how, why, looks = advance(stepping(f.run, lambda: f.triggered), f.look, 20, 3, 4500.0, 192, quiet)
+    ok(how == "error" and done == 6 and "told to stop" in why and f.calls == [3, 3, 1], "a run that i-PI cut short is an error ending, and no later chunk is asked for")
+    f = Quiet(stop_at=7)
+    done, how, why, looks = advance(f.run, f.look, 20, 3, 4500.0, 192, quiet)
+    ok(how == "planned" and done == 20 and f.steps == 7, "(without the question to i-PI the same run would read as complete: the fault of the first version)")
+    f = Quiet(stop_at=100)
+    done, how, why, looks = advance(stepping(f.run, lambda: f.triggered), f.look, 20, 3, 4500.0, 192, quiet)
+    ok(how == "planned" and done == 20 and f.steps == 20, "a run that is not cut short is not disturbed")
+
+    # no model step on a state that is not a number, and the step at which it arose is known
+    class Motion:
+        def __init__(self):
+            self.x = 1.0
+
+    counter, m = [0], Motion()
+
+    def model_step(motion, step=None):
+        motion.x = float("nan") if counter[0] == 4 else motion.x + 1.0      # the 5th step leaves a state that is not a number
+
+    safe = checked(model_step, lambda motion: math.isfinite(motion.x), counter)
+
+    def run_checked(k):
+        for _ in range(k):
+            safe(m, step=None)
+
+    done, how, why, looks = advance(run_checked, lambda: (11.0, -950.0), 20, 3, 4500.0, 192, quiet)
+    ok(how == "stopped" and done == 5 and counter[0] == 5 and "not a number after step 5" in why and [e[0] for e in looks] == [0, 3],
+       "the run stops at the step that left a state that is not a number, with a summary")
+
+    # seconds per step
+    ok(seconds_per_step([(0, 1, 1, 0.0)]) == (None, None), "no step: no timing")
+    ok(seconds_per_step([(0, 1, 1, 0.0), (4, 1, 1, 8.0)]) == (2.0, None), "one chunk: only the whole-run number")
+    ok(seconds_per_step([(0, 1, 1, 0.0), (4, 1, 1, 8.0), (8, 1, 1, 10.0), (12, 1, 1, 12.0)]) == (1.0, 0.5), "the first chunk is left out of the planning number")
 
     # settings
     def ns(**k):
-        base = dict(kind="flashmd", model="/m.pt", step_fs=16, thermostat=False, fix=False, rotation=True, velocities=None, temperature=450.0,
+        base = dict(kind="flashmd", model="/m.pt", step_fs=16, thermostat=False, fix=False, rotation=None, drift_removal=True, velocities=None, temperature=450.0,
                     tau_fs=100.0, length_ps=100.0, check_every_fs=64.0, traj_every_fs=16.0, stop_above_K=None)
         base.update(k)
         return argparse.Namespace(**base)
 
     a = ns()
     ok(check_settings(a)["n_steps"] == 6250 and a.velocities == "file" and a.stop_above_K == 4500.0, "thermostat off: stored momenta; stop limit 10 times the target")
+    ok(a.rotation is True, "rotation is on unless switched off")
+    a = ns(rotation=False)
+    check_settings(a)
+    ok(a.rotation is False, "rotation off stays off")
+    refuses(lambda: check_settings(ns(kind="reference", model=None, step_fs=None, rotation=False)), "a rotation switch with an ordinary simulation")
+    refuses(lambda: check_settings(ns(kind="reference", model=None, step_fs=None, rotation=True)), "a rotation switch with an ordinary simulation, also when on")
     a = ns(thermostat=True)
     check_settings(a)
     ok(a.velocities == "thermal", "thermostat on: thermal velocities, as in the paper")
@@ -533,6 +729,8 @@ def selftest():
     atoms = read_start(path)
     ok(len(atoms) == 192 and int((atoms.numbers == 8).sum()) == 64 and int((atoms.numbers == 1).sum()) == 128, "192 atoms: 64 O, 128 H")
     ok(abs(atoms.get_kinetic_energy() - START_KINETIC_EV) < 1e-4, "stored momenta: 11.9038 eV")
+    ok(atoms.get_forces().shape == (192, 3) and abs(float(np.abs(atoms.get_forces()).max()) - 3.45) < 0.01, "stored forces are read (largest 3.45 eV/A)")
+    ok(abs(atoms.get_potential_energy() - STORED_START_ENERGY_EV) < 1e-9, "stored energy is read")
     ok(np.allclose(atoms.cell.array, np.eye(3) * 12.4244) and bool(atoms.pbc.all()), "the box")
     moved = atoms.positions.copy()
     moved[3] += atoms.cell.array[1]                              # one atom shifted by a whole box: the same place
@@ -558,7 +756,8 @@ def main():
     ap.add_argument("--step_fs", type=float)
     ap.add_argument("--thermostat", type=on_off)
     ap.add_argument("--fix", type=on_off, default=False)
-    ap.add_argument("--rotation", type=on_off, default=True)
+    ap.add_argument("--rotation", type=on_off, help="model runs only; default on, as in the paper")
+    ap.add_argument("--drift_removal", type=on_off, default=True, help="default on, as in the paper")
     ap.add_argument("--velocities", choices=("file", "thermal"), help="default: thermal with the thermostat on (as in the paper), the start file's own momenta with it off")
     ap.add_argument("--seed", type=int, default=32123, help="the authors' seed")
     ap.add_argument("--temperature", type=float, default=450.0)
