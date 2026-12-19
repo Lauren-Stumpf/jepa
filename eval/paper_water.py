@@ -32,8 +32,10 @@ archive, Materials Cloud doi 10.24435/materialscloud:b7-xq):
     conserved quantity, temperature (K), kinetic energy, potential energy, pressure, kinetic energy of the oxygens,
     kinetic energy of the hydrogens (energies in Hartree, i-PI's unit; total energy = kinetic + potential);
   - positions and velocities are saved every 16 fs (the authors save every step and thin afterwards).
-Differences from the authors' runs, all named in experiments/paper_water/card.md: the potential file is PET-MAD
-1.0.0 (theirs is called pet-mad-v1.0.1.pt); with the thermostat off the run starts from the momenta stored in the
+Differences from the authors' runs, all named in experiments/paper_water/card.md: the potential is PET-MAD 1.0.0
+(their file is called pet-mad-v1.0.1.pt), and i-PI gets it through eval/ipi_petmad_pes.py (pet_mad's ASE calculator)
+because i-PI's own interface does not run in the cluster's environment (trial of 19 Dec; that file says why); with
+the thermostat off the run starts from the momenta stored in the
 start file, as their own no-thermostat test does (ablation/energy_enforcement/run_nve.py); the ordinary simulation
 with the thermostat on uses the same Langevin thermostat as the model runs (theirs uses another thermostat).
 
@@ -75,11 +77,9 @@ It runs in the FlashMD environment (env.sh: flashmd 0.1.2, i-PI 3.3.1, pet_mad 1
 card. Started by scripts/run_paper_water.sh, not by hand.
 
   python eval/paper_water.py --selftest
-  python eval/paper_water.py --export_potential 1.0.0 --out_dir results/paper/water/potential
   python eval/paper_water.py --kind flashmd --model <flashmd_16fs.pt> --step_fs 16 --thermostat off --fix off \
-      --potential results/paper/water/potential/pet-mad-1.0.0.pt --extensions results/paper/water/potential/extensions \
-      --out_dir results/paper/water/m16_Toff_Foff
-  python eval/paper_water.py --kind reference --thermostat off --potential ... --extensions ... --out_dir results/paper/water/ref_Toff
+      --out_dir results/paper/water/100ps/m16_Toff_Foff
+  python eval/paper_water.py --kind reference --thermostat off --out_dir results/paper/water/100ps/ref_Toff
 """
 
 import argparse
@@ -156,17 +156,16 @@ def _plain_path(path, what):
     return path
 
 
-def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, tau_fs, seed, traj, props, drift_removal=True):
-    """The i-PI input: the authors' input_skipmd.xml with the step, the thermostat (present or not), the strides, the
-    name of the potential interface in i-PI 3.3 (metatomic; theirs is its older name, metatensor) and the paths filled in.
-    With drift_removal off, i-PI is told not to remove the motion of the box as a whole (<fixcom> False; its default,
-    which the authors' input leaves untouched, is True)."""
+def make_xml(*, start, pes_file, step_fs, thermostat, temperature, tau_fs, seed, traj, props, drift_removal=True):
+    """The i-PI input: the authors' input_skipmd.xml with the step, the thermostat (present or not), the strides and the
+    paths filled in. The potential is given to i-PI as a file of our own (pes_file, eval/ipi_petmad_pes.py: PET-MAD
+    through pet_mad's ASE calculator) instead of i-PI's built-in interface, which does not run in the FlashMD
+    environment of the cluster (that file says why). With drift_removal off, i-PI is told not to remove the motion of
+    the box as a whole (<fixcom> False; its default, which the authors' input leaves untouched, is True)."""
     fixcom = "" if drift_removal else "\n         <fixcom> False </fixcom>"
-    for value, what in ((start, "the start file"), (potential, "the potential file")):
+    for value, what in ((start, "the start file"), (pes_file, "the potential's interface file")):
         _plain_path(value, what)
-    parameters = f"template:{start},model:{potential},device:cuda"
-    if extensions:
-        parameters += f",extensions:{_plain_path(extensions, 'the extensions folder')}"
+    parameters = f"template:{start},device:cuda"
     if thermostat:
         dynamics = (f"<dynamics mode='nvt'>\n"
                     f"            <timestep units='femtosecond'> {step_fs:g} </timestep>\n"
@@ -187,7 +186,8 @@ def make_xml(*, start, potential, extensions, step_fs, thermostat, temperature, 
       <seed>{int(seed)}</seed>
    </prng>
    <ffdirect name='driver' pbc="false">
-      <pes>metatomic</pes>
+      <pes>custom</pes>
+      <pes_path>{pes_file}</pes_path>
       <parameters>{{{parameters}}} </parameters>
    </ffdirect>
    <system>
@@ -373,47 +373,17 @@ def check_settings(args):
     return plan(args.kind, step, args.length_ps, args.check_every_fs, args.traj_every_fs)
 
 
-def export_potential(version, out_dir):
-    """Write PET-MAD as a file i-PI can load, with the authors' own function (pet_mad 1.4.3). For version 1.0.0 that
-    function also writes a folder "extensions" next to the file, which i-PI needs. Nothing existing is replaced."""
-    os.makedirs(out_dir, exist_ok=True)
-    name = f"pet-mad-{version}.pt"
-    target = os.path.join(out_dir, name)
-    for existing in (target, os.path.join(out_dir, "extensions")):
-        if os.path.exists(existing):
-            print(f"{existing} exists; nothing is overwritten")
-            return 1
-    from pet_mad._models import save_pet_mad
-    back = os.getcwd()
-    os.chdir(out_dir)                                   # save_pet_mad writes "extensions" in the working directory
-    try:
-        save_pet_mad(version=version, output=name)
-    finally:
-        os.chdir(back)
-    if not os.path.isfile(target):
-        print(f"{target} was not written")
-        return 1
-    note = {"pet_mad_version": version, "file": name, "sha256": sha256_of(target),
-            "extensions_folder": os.path.isdir(os.path.join(out_dir, "extensions")), "written": time.strftime("%F %T")}
-    with open(os.path.join(out_dir, f"pet-mad-{version}.json"), "x") as f:
-        json.dump(note, f, indent=1)
-    print(json.dumps(note, indent=1))
-    return 0
+PES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ipi_petmad_pes.py")     # PET-MAD for i-PI, next to this file
 
 
 def run(args, p):
     """One simulation. Heavy libraries are imported here, so the built-in tests need none of them."""
     start_path = os.path.abspath(args.start)
     start_atoms = read_start(start_path)
-    potential = os.path.abspath(args.potential)
-    extensions = os.path.abspath(args.extensions) if args.extensions else ""
-    for path, what in ((potential, "the potential file"),) + (((os.path.abspath(args.model), "the model file"),) if args.model else ()):
+    for path, what in ((PES_FILE, "the potential's interface file"),) + (((os.path.abspath(args.model), "the model file"),) if args.model else ()):
         if not os.path.isfile(path):
             print(f"missing {what}: {path}")
             return 1
-    if extensions and not os.path.isdir(extensions):
-        print(f"missing the extensions folder: {extensions}")
-        return 1
     out_dir = os.path.abspath(args.out_dir)
     name = run_name(args.kind, args.step_fs, args.thermostat, args.fix, args.rotation is not False, args.drift_removal)
     if os.path.basename(out_dir) != name:
@@ -422,7 +392,7 @@ def run(args, p):
     if os.path.exists(out_dir):
         print(f"{out_dir} exists; nothing is overwritten")
         return 1
-    xml = make_xml(start=start_path, potential=potential, extensions=extensions, step_fs=args.step_fs,
+    xml = make_xml(start=start_path, pes_file=PES_FILE, step_fs=args.step_fs,
                    thermostat=args.thermostat, temperature=args.temperature, tau_fs=args.tau_fs, seed=args.seed,
                    traj=p["traj"], props=p["props"], drift_removal=args.drift_removal)
     model_path = os.path.abspath(args.model) if args.model else None
@@ -446,7 +416,7 @@ def run(args, p):
         "random_rotation": bool(args.rotation) if args.kind == "flashmd" else None, "velocities": args.velocities,
         "seed": args.seed, "temperature_K": args.temperature, "thermostat_time_fs": args.tau_fs if args.thermostat else None,
         "length_ps": args.length_ps, "plan": p, "stop_above_K": args.stop_above_K, "start_file": start_path,
-        "potential_file": potential, "potential_sha256": sha256_of(potential), "extensions": extensions or None,
+        "potential": "PET-MAD 1.0.0 through pet_mad's ASE calculator (eval/ipi_petmad_pes.py)", "potential_interface_sha256": sha256_of(PES_FILE),
         "model_file": model_path, "model_sha256": sha256_of(model_path) if model_path else None,
         "code_version": args.code_version, "host": os.uname().nodename, "card": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "versions": {"ipi": getattr(ipi, "__version__", "?"), "torch": torch.__version__, "ase": ase.__version__},
@@ -599,15 +569,21 @@ def selftest():
        and run_name("flashmd", 4, True, True, False, False) == "m4_Ton_Fon_Roff_Doff" and run_name("reference", 0.25, False, False, True, False) == "ref_Toff_Doff", "names with a switch off")
 
     # the i-PI input
-    kw = dict(start="/a/water.xyz", potential="/a/pet-mad-1.0.0.pt", extensions="/a/extensions", step_fs=16, thermostat=True,
+    kw = dict(start="/a/water.xyz", pes_file="/a/eval/ipi_petmad_pes.py", step_fs=16, thermostat=True,
               temperature=450.0, tau_fs=100.0, seed=32123, traj=1, props=1)
     root = ET.fromstring(make_xml(**kw))
     dyn = root.find("system/motion/dynamics")
     ok(dyn.get("mode") == "nvt" and float(dyn.find("timestep").text) == 16 and dyn.find("timestep").get("units") == "femtosecond", "thermostat on: nvt, 16 fs")
     th = dyn.find("thermostat")
     ok(th is not None and th.get("mode") == "langevin" and float(th.find("tau").text) == 100 and th.find("tau").get("units") == "femtosecond", "Langevin, 100 fs")
-    ok(root.find("ffdirect/pes").text.strip() == "metatomic", "potential interface")
-    ok(root.find("ffdirect/parameters").text.strip() == "{template:/a/water.xyz,model:/a/pet-mad-1.0.0.pt,device:cuda,extensions:/a/extensions}", "potential settings")
+    ok(root.find("ffdirect/pes").text.strip() == "custom" and root.find("ffdirect/pes_path").text.strip() == "/a/eval/ipi_petmad_pes.py", "the potential is our interface file")
+    ok(root.find("ffdirect/parameters").text.strip() == "{template:/a/water.xyz,device:cuda}", "potential settings")
+    ok(os.path.isfile(PES_FILE) and os.path.basename(PES_FILE) == "ipi_petmad_pes.py" and os.path.isabs(PES_FILE), "the interface file is next to this script")
+    import ast
+    names = {t.id: ast.literal_eval(node.value) for node in ast.parse(open(PES_FILE).read()).body if isinstance(node, ast.Assign)
+             for t in node.targets if isinstance(t, ast.Name)}
+    ok(names.get("__DRIVER_CLASS__") == "PETMADDriver" and names.get("__DRIVER_NAME__") == "petmad_ase" and names.get("PET_MAD_VERSION") == "1.0.0",
+       "the interface file names its class, and PET-MAD 1.0.0")
     ok(root.find("output/properties").text.strip() == PROPERTIES and root.find("output/properties").get("stride") == "1", "the authors' recorded quantities, every step")
     ok(root.find("output/properties").get("flush") == "50" and all(t.get("flush") is None for t in root.findall("output/trajectory")), "md.out flushed every 50 lines; frames as i-PI's default")
     ok([t.get("stride") for t in root.findall("output/trajectory")] == ["1", "1"] and [t.text.strip() for t in root.findall("output/trajectory")] == ["positions", "velocities"], "trajectories")
@@ -619,15 +595,15 @@ def selftest():
     ok(root_d.find("system/motion/fixcom").text.strip() == "False" and root_d.find("system/motion").get("mode") == "dynamics"
        and root_d.find("system/motion/dynamics").get("mode") == "nvt", "drift removal off: <fixcom> False inside <motion>")
     ok(make_xml(**dict(kw, drift_removal=False)).replace("\n         <fixcom> False </fixcom>", "") == make_xml(**kw), "and nothing else in the input changes")
-    kw2 = dict(kw, thermostat=False, step_fs=0.25, traj=64, props=4, extensions="")
+    kw2 = dict(kw, thermostat=False, step_fs=0.25, traj=64, props=4)
     root = ET.fromstring(make_xml(**kw2))
     dyn = root.find("system/motion/dynamics")
     ok(dyn.get("mode") == "nve" and dyn.find("thermostat") is None and float(dyn.find("timestep").text) == 0.25, "thermostat off: nve, no thermostat")
-    ok("extensions" not in root.find("ffdirect/parameters").text and root.find("output/properties").get("stride") == "4", "no extensions folder; md.out every 1 fs")
+    ok(root.find("output/properties").get("stride") == "4", "md.out every 1 fs")
     ok([t.get("stride") for t in root.findall("output/trajectory")] == ["64", "64"], "trajectories every 16 fs")
-    refuses(lambda: make_xml(**dict(kw, potential="/a/b,c.pt")), "a path with a comma")
+    refuses(lambda: make_xml(**dict(kw, pes_file="/a/b,c.py")), "a path with a comma")
     refuses(lambda: make_xml(**dict(kw, start="water.xyz")), "a path that is not absolute")
-    refuses(lambda: make_xml(**dict(kw, extensions="/a b/ext")), "a path with a space")
+    refuses(lambda: make_xml(**dict(kw, pes_file="/a b/ipi_petmad_pes.py")), "a path with a space")
 
     # temperature and energy units
     ok(abs(temperature_K(START_KINETIC_EV, N_ATOMS) - 479.6) < 0.1, "11.9038 eV in 192 atoms is 479.6 K")
@@ -787,7 +763,6 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--export_potential", metavar="VERSION", help="write PET-MAD of this version as a file for i-PI into --out_dir")
     ap.add_argument("--kind", choices=("flashmd", "reference"))
     ap.add_argument("--model")
     ap.add_argument("--step_fs", type=float)
@@ -804,21 +779,14 @@ def main():
     ap.add_argument("--traj_every_fs", type=float, default=16.0)
     ap.add_argument("--stop_above_K", type=float)
     ap.add_argument("--start", default=START_FILE)
-    ap.add_argument("--potential")
-    ap.add_argument("--extensions", default="")
     ap.add_argument("--out_dir")
     ap.add_argument("--code_version", default="unknown")
     args = ap.parse_args()
     if args.selftest:
         selftest()
         return 0
-    if args.export_potential:
-        if not args.out_dir:
-            print("--export_potential needs --out_dir")
-            return 1
-        return export_potential(args.export_potential, args.out_dir)
-    if not (args.kind and args.thermostat is not None and args.potential and args.out_dir):
-        print("a run needs --kind, --thermostat, --potential and --out_dir (see the top of this file)")
+    if not (args.kind and args.thermostat is not None and args.out_dir):
+        print("a run needs --kind, --thermostat and --out_dir (see the top of this file)")
         return 1
     try:
         p = check_settings(args)

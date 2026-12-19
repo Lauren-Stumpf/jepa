@@ -1,23 +1,21 @@
 #!/bin/bash
 # Paper results, liquid water: the published FlashMD models with the paper's two corrections on and off, and the
 # matching ordinary simulations. See experiments/paper_water/card.md and eval/paper_water.py.
-# Run from the repository root, on a node that has the published models in its cache (torrnode7, torrnode12; PET-MAD
-# 1.0.0's checkpoint, needed by the export stage only, is in the cache of torrnode7).
+# Run from the repository root, on a node that has the published models and PET-MAD 1.0.0 in its cache (torrnode7,
+# torrnode12). The potential reaches i-PI through eval/ipi_petmad_pes.py (pet_mad's ASE calculator): i-PI's own
+# interface does not run in the FlashMD environment (first trial, 19 Dec; that file says why).
 # Logs are added to, never replaced (>>). Nothing is overwritten and nothing is deleted: a folder that exists is left alone.
 #
 # The graphics cards are named every time. A card that is not free (500 MiB or more in use) stops the stage before
 # anything is started, and every single run looks at its card again before it starts: other people use the nodes.
 #
-#   1. once, no graphics card (about a minute): write PET-MAD 1.0.0 as a file for i-PI
-#        mkdir -p results/paper/water && bash scripts/run_paper_water.sh export >> results/paper/water/run_paper_water_$(hostname -s).log 2>&1
-#   2. a timing trial on one free card (seven short runs, a few minutes):
-#        tmux new-session -d -s pw_trial "MAIN_GPU=0 bash scripts/run_paper_water.sh trial >> results/paper/water/run_paper_water_$(hostname -s).log 2>&1"
-#   3. the set, on the free cards that are named (one run at a time on each card):
+#   1. a timing trial on one free card (seven short runs, a few minutes):
+#        mkdir -p results/paper/water && tmux new-session -d -s pw_trial "MAIN_GPU=0 bash scripts/run_paper_water.sh trial >> results/paper/water/run_paper_water_$(hostname -s).log 2>&1"
+#   2. the set, on the free cards that are named (one run at a time on each card):
 #        tmux new-session -d -s pw_set "GPUS=0,1 bash scripts/run_paper_water.sh set >> results/paper/water/run_paper_water_$(hostname -s).log 2>&1"
 #      The set can be started again later, on the same node or another one, with other free cards (another tmux
 #      session name): every start takes only runs that no start has taken yet.
 #
-# Stage "export": results/paper/water/potential/pet-mad-1.0.0.pt (+ extensions/, + a .json with its fingerprint).
 # Stage "trial":  results/paper/water/trial_<time>/<run>/ for seven short runs; prints seconds per step and, from
 #                 them, the card-hours the set would take. It starts nothing else.
 # Stage "set":    results/paper/water/<LENGTH_PS>ps/<run>/ for 98 runs of LENGTH_PS (default 100) ps each:
@@ -47,10 +45,6 @@
 # start). A run that the stop rule ended early (too hot, or not a number) has a summary and counts as done.
 STAGE="${1:-}"
 OUT=results/paper/water
-POT_VERSION=1.0.0
-POT_DIR="$OUT/potential"
-POT="$POT_DIR/pet-mad-$POT_VERSION.pt"
-EXT="$POT_DIR/extensions"
 LENGTH_PS="${LENGTH_PS:-100}"
 STEPS="${STEPS:-1 4 8 16 32 64}"
 ROTATION="${ROTATION:-on off}"                            # the random rotation before every model step: the settings to run
@@ -74,7 +68,7 @@ HOST="$(hostname -s)"
 echo "== $(date '+%F %T') run_paper_water.sh ${STAGE:-(no stage)} on $HOST, code version $CODE"
 [ -f scripts/cards.sh ] || { echo "run this from the repository root"; exit 1; }
 source scripts/cards.sh
-for f in "$FLASH_PY" eval/paper_water.py experiments/paper_water/water.xyz; do
+for f in "$FLASH_PY" eval/paper_water.py eval/ipi_petmad_pes.py experiments/paper_water/water.xyz; do
   [ -e "$f" ] || { echo "missing $f"; exit 1; }
 done
 [[ "$LENGTH_PS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "LENGTH_PS has to be a number of ps, got '$LENGTH_PS'"; exit 1; }
@@ -108,17 +102,6 @@ selftest() {                                              # in the FlashMD envir
   local rc=$?
   echo "$(date '+%F %T') built-in tests: exit code $rc"
   [ $rc -eq 0 ] || { echo "the built-in tests failed (see $OUT/run_paper_water_selftest.log); nothing further is run"; return 1; }
-}
-
-# one export at a time: a second start while the first runs stops here (the lock is released when this script ends)
-one_at_a_time() {
-  mkdir -p "$OUT" || { echo "cannot create $OUT; nothing is started"; return 1; }
-  if command -v flock >/dev/null; then
-    exec 9>"$OUT/.lock_$STAGE" || { echo "cannot write in $OUT; nothing is started"; return 1; }
-    flock -n 9 || { echo "another start of the $STAGE stage is running (lock $OUT/.lock_$STAGE); nothing is started"; return 1; }
-  else
-    echo "note: flock is not installed, so two starts at the same moment are not prevented"
-  fi
 }
 
 # This start keeps the named cards of this node to itself for as long as it runs: one lock file per card, the same
@@ -156,11 +139,6 @@ trial_done_here() {
   return 1
 }
 
-potential_ready() {
-  [ -f "$POT" ] || { echo "missing $POT: run the export stage first"; return 1; }
-  [ -d "$EXT" ] || { echo "missing $EXT (PET-MAD $POT_VERSION needs it): run the export stage first"; return 1; }
-}
-
 # the folder name of a run, the same rule as run_name in eval/paper_water.py (which refuses a folder with another name):
 # $1 kind, $2 step, $3 thermostat on|off, $4 energy fix on|off, $5 rotation on|off, $6 drift removal on|off
 run_name() {
@@ -179,7 +157,7 @@ one_run() {
   local card="$1" where="$2" kind="$3" S="$4" T="$5" F="$6" R="$7" D="$8" len="$9" rc name
   shift 9
   name="$(run_name "$kind" "$S" "$T" "$F" "$R" "$D")"
-  local args=(--kind "$kind" --thermostat "$T" --drift_removal "$D" --potential "$POT" --extensions "$EXT" --length_ps "$len"
+  local args=(--kind "$kind" --thermostat "$T" --drift_removal "$D" --length_ps "$len"
               --out_dir "$where/$name" --code_version "$CODE" "$@")
   [ "$kind" = flashmd ] && args+=(--model "${MODEL[$S]}" --step_fs "$S" --fix "$F" --rotation "$R")
   mkdir -p "$where/logs"
@@ -239,18 +217,9 @@ if "--estimate" in sys.argv:
 EOF
 }
 
-if [ "$STAGE" = "export" ]; then
-  one_at_a_time || exit 1
-  selftest || exit 1
-  CUDA_VISIBLE_DEVICES="" "$FLASH_PY" eval/paper_water.py --export_potential "$POT_VERSION" --out_dir "$POT_DIR"
-  rc=$?
-  echo "$(date '+%F %T') export of PET-MAD $POT_VERSION: exit code $rc"
-  exit $rc
-
-elif [ "$STAGE" = "trial" ]; then
+if [ "$STAGE" = "trial" ]; then
   [[ "${MAIN_GPU:-}" =~ ^[0-9]+$ ]] || { echo "name one free graphics card: MAIN_GPU=0 bash scripts/run_paper_water.sh trial"; exit 1; }
   MAIN_GPU=$((10#$MAIN_GPU))                                # 05 is card 5, for the check and for the program alike
-  potential_ready || exit 1
   declare -A MODEL
   for S in 1 16 64; do MODEL[$S]="$(model_file "$S")" || exit 1; done
   cards_free "$MAIN_GPU" || { echo "nothing is started"; exit 1; }
@@ -280,7 +249,6 @@ elif [ "$STAGE" = "trial" ]; then
 
 elif [ "$STAGE" = "set" ]; then
   SET="$OUT/${LENGTH_PS}ps"                                 # the length is part of the path: a set of another length is another set
-  potential_ready || exit 1
   declare -A MODEL
   for S in $STEPS; do MODEL[$S]="$(model_file "$S")" || exit 1; done
   trial_done_here || { echo "no complete trial on $HOST (a folder $OUT/trial_<time>_$HOST with seven summaries): run the trial stage on this node first; nothing is started"; exit 1; }
@@ -342,6 +310,6 @@ elif [ "$STAGE" = "set" ]; then
   exit $?
 
 else
-  echo "usage: bash scripts/run_paper_water.sh export|trial|set"
+  echo "usage: bash scripts/run_paper_water.sh trial|set"
   exit 1
 fi

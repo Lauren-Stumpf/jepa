@@ -159,15 +159,20 @@ a temperature offset = rate x (thermostat time / 2). Turned round, the paper's o
    thermostat-on run), and the thermostat brings them to the target within a few hundred fs.
 4. *One start per setting*, as in the paper. How much a model-alone run varies from start to start is not known;
    repeats can be made later with other random momenta (`--velocities thermal --seed`).
-5. *i-PI 3.3.1 against the authors' frozen copy.* Only the name of the potential interface differs in the input
-   (metatomic; earlier metatensor). Prediction 2 is the test.
+5. *i-PI 3.3.1 against the authors' frozen copy.* The first review compared the two copies: the time stepping, the
+   thermostat, the removal of whole-box motion, the random rotation and the way i-PI is driven from python are the
+   same. Prediction 2 is the test.
+6. *The potential reaches i-PI by another route than in the authors' runs, with the same numbers.* The authors' input
+   uses i-PI's built-in interface to this family of potentials. In the cluster's environment that interface does not
+   run (first trial, below), so `eval/ipi_petmad_pes.py` hands i-PI the calculator of the pet_mad package instead,
+   the same calculator that made every PET-MAD number of this project so far. Energy and forces are those of
+   PET-MAD 1.0.0 either way; check 2 of every run compares them with the authors' stored numbers.
 
 ## Steps (covered by Lauren's yes of 19 Dec, once the review says the code is fit to run)
 
-1. `export`: write PET-MAD 1.0.0 as a file for i-PI (no graphics card, about a minute, nothing downloaded).
-2. `trial`: seven short runs on one free card (a few minutes). Prints seconds per step and the card-hours the set
+1. `trial`: seven short runs on one free card (a few minutes). Prints seconds per step and the card-hours the set
    would take. This is also the first time the pieces run together, so it is the smoke test.
-3. `set`: the 98 runs, one at a time on each named free card. Each card takes the next run nobody has taken, so the
+2. `set`: the 98 runs, one at a time on each named free card. Each card takes the next run nobody has taken, so the
    set can be started again later with more cards, on the same node or another.
 
 Commands are at the top of `scripts/run_paper_water.sh`. Results go to `results/paper/water/100ps/` (the length is
@@ -187,6 +192,19 @@ cache); each start takes only runs that no start has taken.
 Not written yet: the script that turns `md.out` into graphs (kinetic, potential and total energy against time per step
 length; oxygen and hydrogen temperatures; the paper's table next to ours; the spacing curves next to the authors'
 stored ones). It will be reviewed before it is used.
+
+## First trial, 19 Dec 14:49 (torrnode7, card 1, code b1fa893): nothing ran
+
+All seven trial runs stopped at the first evaluation of the potential, before any step (about 12 s each; the card was
+free again at once). The error came from i-PI's built-in interface to the potential: its neighbour-list helper (the
+package vesin 0.6.2) calls a function of the package metatensor-torch 0.7.6 with one argument more than that version
+accepts. The two packages in the cluster's FlashMD environment do not fit together for this one route. The reviews
+had named this as the part that could not be checked before the first run on a graphics card.
+
+The environment was left as it is: other jobs are running from it. Instead the potential is handed to i-PI through
+`eval/ipi_petmad_pes.py` (assumption 6). With that, the step that wrote PET-MAD to a file (`export`) is no longer
+needed and was removed; the file it made on 19 Dec (`results/paper/water/potential/` in the cluster copy) is unused.
+The trial's folder `trial_20261219_144949_torrnode7` is kept as the record: its seven run folders hold no summary.
 
 ## Review record
 
@@ -232,6 +250,8 @@ recorded as that ending and not as an error; i-PI's files are closed whatever ha
 took it; one spelling per set length; prediction 6 amended as marked above. Not changed, and to keep in mind: the 98
 runs are about 10 GB on the network disk; `kill` of the start script alone leaves its workers running (stop a start
 with `tmux kill-session`).
+
+**Fourth look, after the first trial: (to be filled in)**
 
 **Third look, 19 Dec (the same agent; commit b1fa893, the lines changed since ff3124e): fit to run as it is.**
 No blocking finding. Twelve healthy runs of every kind ended as planned with complete `md.out` (the new step-count
