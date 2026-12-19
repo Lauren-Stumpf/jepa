@@ -73,7 +73,11 @@ def check(root="data/organic_steps", configs="configs", left_out_told=0, full=FU
             for split, c in m["check_8_fs_against_the_authors_target"].items():
                 log(f"8 fs check, {split}: " + ", ".join(f"{k} {v:.2e}" if isinstance(v, float) else f"{k} {v}" for k, v in c.items()))
             log(f"pairs left out of every set: {len(m['left_out'])}; told to expect: {left_out_told}")
-        good = good and same == ref
+            log(f"made with: {m['exact_dynamics']}; code version {m['code_version']}")
+        other = [k for k, a, b in zip(ALIKE, same, ref) if a != b]
+        if other:
+            log(f"{d}: its manifest differs from that of the first set in: {other}")
+        good = good and not other
         log(f"{d}: step {m['step_fs']} fs, frames {m['frames']}: {'as expected' if good else 'NOT AS EXPECTED'}")
         ok = ok and good
     one = mans[STEPS[0]]
@@ -97,6 +101,9 @@ def check(root="data/organic_steps", configs="configs", left_out_told=0, full=FU
             and cfg["architecture"]["model"]["predict_momenta_as_difference"] is True and config_reads(cfg, f"{root}/organic1_change"))
     if hash_files:
         good = good and all(os.path.exists(os.path.join(d, f)) and sha256(os.path.join(d, f)) == c["sha256"][f] for f in FILES)
+    other = [k for k in ALIKE if c[k] != one[k]]
+    if other:
+        log(f"{d}: its manifest differs from that of the 1 fs set in: {other}")
     log(f"{d}: step {c['step_fs']} fs, frames {c['frames']}, the change of the momentum as target, made from the 1 fs set that is there: "
         f"{'as expected' if good else 'NOT AS EXPECTED'}")
     return bool(ok and good)

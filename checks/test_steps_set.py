@@ -124,8 +124,20 @@ def main():
         ok &= check("refused: one set made with another dynamics", not with_manifest("organic16", lambda m: m.update(exact_dynamics="another")))
         ok &= check("refused: one set whose blocks were computed with looser limits",
                     not with_manifest("organic1", lambda m: m["loosest_limits_any_block_was_computed_with"].update(largest_A=1.0)))
-        ok &= check("refused: a change set whose validation file is the unchanged 1 fs file",
+        # the 1 fs validation file copied over the change set's, with the manifest's hash corrected: only the condition
+        # "each of the three files differs from the 1 fs set's" can notice
+        cval = f"{out_root}/organic1_change/val.xyz"
+        keep_val = open(cval).read()
+        shutil.copyfile(f"{out_root}/organic1/val.xyz", cval)
+        ok &= check("refused: a change set whose validation file is the unchanged 1 fs file (its manifest giving that file's hash)",
                     not with_manifest("organic1_change", lambda m: m["sha256"].update({"val.xyz": json.load(open(f"{out_root}/organic1/manifest.json"))["sha256"]["val.xyz"]})))
+        open(cval, "w").write(keep_val)
+        say = []
+        path = f"{out_root}/organic12/manifest.json"
+        keep = open(path).read(); m = json.loads(keep); m["code_version"] = "another"; json.dump(m, open(path, "w"))
+        csd.check(out_root, "configs", 0, full, log=say.append)
+        open(path, "w").write(keep)
+        ok &= check("and the check names the entry in which a manifest differs", any("differs from that of the first set in: ['code_version']" in x for x in say))
         ok &= check("refused: a change set made by another version of the code", not with_manifest("organic1_change", lambda m: m.update(code_version="another")))
         ok &= check("refused: a change set made from another 1 fs set", not with_manifest("organic1_change", lambda m: m["made_from_set_sha256"].update({"val.xyz": "0" * 64})))
         ok &= check("refused: a change set that does not say it holds the change", not with_manifest("organic1_change", lambda m: m.update(momenta_as_difference=False)))
