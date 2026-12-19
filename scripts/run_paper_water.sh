@@ -4,7 +4,11 @@
 # Run from the repository root, on a node that has the published models and PET-MAD 1.0.0 in its cache (torrnode7,
 # torrnode12). The potential reaches i-PI through eval/ipi_petmad_pes.py (pet_mad's ASE calculator): i-PI's own
 # interface does not run in the FlashMD environment (first trial, 19 Dec; that file says why).
-# Logs are added to, never replaced (>>). Nothing is overwritten and nothing is deleted: a folder that exists is left alone.
+# Logs are added to, never replaced (>>). Nothing is overwritten and nothing is deleted: a folder that exists is left
+# alone. One exception, inside our own results folder: pet_mad writes its model file into a cache folder every time
+# its calculator is built, and deletes and re-creates a folder "extensions" there. By default that cache is shared by
+# all PET-MAD jobs of the user (~/.cache/pet-mad); here every node and card gets its own,
+# results/paper/water/pet_mad_cache/<node>_card<N>, used by one run at a time (fourth look of the review, 19 Dec).
 #
 # The graphics cards are named every time. A card that is not free (500 MiB or more in use) stops the stage before
 # anything is started, and every single run looks at its card again before it starts: other people use the nodes.
@@ -60,6 +64,7 @@ declare -A SHA=(                                          # the published model 
 FLASH_PY="${FLASH_PY:-/storage3/lauren/code/flashmd/.venv/bin/python}"
 export HF_HOME="${HF_HOME:-/scratch/local/ssd/lauren/hf_cache}"
 export HF_HUB_OFFLINE=1                                   # nothing is downloaded: what is not in the cache stops the run
+CACHE_ROOT="$(pwd -P)/$OUT/pet_mad_cache"                 # absolute (a relative XDG_CACHE_HOME is ignored without a word)
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 export CUDA_DEVICE_ORDER=PCI_BUS_ID                       # the programs number the cards as nvidia-smi does, so the card that was checked is the card that is used
 CODE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -130,6 +135,14 @@ card_ready() {
   return 0
 }
 
+# PET-MAD 1.0.0 has to be in the Hugging Face cache of this node (every run builds the potential from it)
+petmad_cached() {
+  local d="$HF_HOME/hub/models--lab-cosmo--pet-mad"
+  [ -e "$d/refs/v1.0.0" ] && ls "$d"/snapshots/*/models/pet-mad-v1.0.0.ckpt >/dev/null 2>&1 && return 0
+  echo "PET-MAD 1.0.0 is not in the cache of $HOST ($d); nothing is downloaded and nothing is started"
+  return 1
+}
+
 # the set is only started on a node where the trial has run to the end: a folder trial_<time>_<this node> with seven summaries
 trial_done_here() {
   local d
@@ -160,9 +173,10 @@ one_run() {
   local args=(--kind "$kind" --thermostat "$T" --drift_removal "$D" --length_ps "$len"
               --out_dir "$where/$name" --code_version "$CODE" "$@")
   [ "$kind" = flashmd ] && args+=(--model "${MODEL[$S]}" --step_fs "$S" --fix "$F" --rotation "$R")
-  mkdir -p "$where/logs"
+  local cache="$CACHE_ROOT/${HOST}_card$card"            # this card's own cache for pet_mad's model file (one run at a time per card)
+  mkdir -p "$where/logs" "$cache" || { echo "cannot create $where/logs or $cache"; return 1; }
   echo "$(date '+%F %T') card $card: $name starts ($len ps)"
-  CUDA_VISIBLE_DEVICES="$card" "$FLASH_PY" eval/paper_water.py "${args[@]}" >> "$where/logs/$name.log" 2>&1
+  XDG_CACHE_HOME="$cache" CUDA_VISIBLE_DEVICES="$card" "$FLASH_PY" eval/paper_water.py "${args[@]}" >> "$where/logs/$name.log" 2>&1
   rc=$?
   echo "$(date '+%F %T') card $card: $name ended with exit code $rc (0 planned length reached; 2 ended by the stop rule; 3 error or interruption, unfinished; 1 not run)"
   [ -f "$where/$name/summary.json" ]
@@ -220,6 +234,7 @@ EOF
 if [ "$STAGE" = "trial" ]; then
   [[ "${MAIN_GPU:-}" =~ ^[0-9]+$ ]] || { echo "name one free graphics card: MAIN_GPU=0 bash scripts/run_paper_water.sh trial"; exit 1; }
   MAIN_GPU=$((10#$MAIN_GPU))                                # 05 is card 5, for the check and for the program alike
+  petmad_cached || exit 1
   declare -A MODEL
   for S in 1 16 64; do MODEL[$S]="$(model_file "$S")" || exit 1; done
   cards_free "$MAIN_GPU" || { echo "nothing is started"; exit 1; }
@@ -249,6 +264,7 @@ if [ "$STAGE" = "trial" ]; then
 
 elif [ "$STAGE" = "set" ]; then
   SET="$OUT/${LENGTH_PS}ps"                                 # the length is part of the path: a set of another length is another set
+  petmad_cached || exit 1
   declare -A MODEL
   for S in $STEPS; do MODEL[$S]="$(model_file "$S")" || exit 1; done
   trial_done_here || { echo "no complete trial on $HOST (a folder $OUT/trial_<time>_$HOST with seven summaries): run the trial stage on this node first; nothing is started"; exit 1; }

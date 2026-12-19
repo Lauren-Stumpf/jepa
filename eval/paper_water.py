@@ -421,6 +421,17 @@ def run(args, p):
         "code_version": args.code_version, "host": os.uname().nodename, "card": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "versions": {"ipi": getattr(ipi, "__version__", "?"), "torch": torch.__version__, "ase": ase.__version__},
     }
+    from importlib.metadata import version as package_version
+    for package in ("flashmd", "pet-mad", "metatomic-torch", "metatensor-torch", "metatrain", "vesin"):
+        try:
+            settings["versions"][package] = package_version(package)
+        except Exception:
+            settings["versions"][package] = "?"
+    # which PET-MAD checkpoint is in this node's cache: the cache names the file by its sha256
+    import glob
+    settings["potential_checkpoint_sha256"] = sorted({os.path.basename(os.path.realpath(f)) for f in glob.glob(os.path.join(
+        os.environ.get("HF_HOME", ""), "hub", "models--lab-cosmo--pet-mad", "snapshots", "*", "models", "pet-mad-v1.0.0.ckpt"))})
+    settings["cache_folder_of_the_potential"] = os.environ.get("XDG_CACHE_HOME")
     print(json.dumps(settings, indent=1), flush=True)
 
     from ipi.utils.depend import dstrip
@@ -431,8 +442,6 @@ def run(args, p):
     if args.kind == "flashmd":
         import flashmd.ipi
         from metatomic.torch import load_atomistic_model
-        from importlib.metadata import version as package_version
-        settings["versions"]["flashmd"] = package_version("flashmd")
         model = load_atomistic_model(model_path)
         make = flashmd.ipi.get_nvt_stepper if args.thermostat else flashmd.ipi.get_nve_stepper
         authors_step = make(sim, model, "cuda", rescale_energy=bool(args.fix), random_rotation=bool(args.rotation))
@@ -584,6 +593,9 @@ def selftest():
              for t in node.targets if isinstance(t, ast.Name)}
     ok(names.get("__DRIVER_CLASS__") == "PETMADDriver" and names.get("__DRIVER_NAME__") == "petmad_ase" and names.get("PET_MAD_VERSION") == "1.0.0",
        "the interface file names its class, and PET-MAD 1.0.0")
+    source = open(PES_FILE).read()
+    ok(source.index("private_cache()                                 # stops") < source.index("from pet_mad.calculator import PETMADCalculator"),
+       "the interface file looks at the cache folder before it builds the calculator")
     ok(root.find("output/properties").text.strip() == PROPERTIES and root.find("output/properties").get("stride") == "1", "the authors' recorded quantities, every step")
     ok(root.find("output/properties").get("flush") == "50" and all(t.get("flush") is None for t in root.findall("output/trajectory")), "md.out flushed every 50 lines; frames as i-PI's default")
     ok([t.get("stride") for t in root.findall("output/trajectory")] == ["1", "1"] and [t.text.strip() for t in root.findall("output/trajectory")] == ["positions", "velocities"], "trajectories")

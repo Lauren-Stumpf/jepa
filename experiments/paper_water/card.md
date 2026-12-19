@@ -251,7 +251,23 @@ took it; one spelling per set length; prediction 6 amended as marked above. Not 
 runs are about 10 GB on the network disk; `kill` of the start script alone leaves its workers running (stop a start
 with `tmux kill-session`).
 
-**Fourth look, after the first trial: (to be filled in)**
+**Fifth look (the cache change): (to be filled in)**
+
+**Fourth look, 19 Dec, after the first trial (the same agent; commit d56b985): not fit to run as it was; one fault.**
+The new route is sound: it cannot hit the fault of the first trial (the calculator uses the plain neighbour-list
+call, which the job running today from the same environment also uses), i-PI receives the same energy, forces and
+pressure term as its built-in interface would have given (tested with real i-PI to rounding), one evaluation of the
+potential per step as before, the file is loaded and called correctly. The fault, repaired:
+
+5. Every time the pet_mad calculator is built, the library writes its model file into a cache folder and deletes and
+   re-creates a folder next to it. By default that is `~/.cache/pet-mad` on the network home, shared by all PET-MAD
+   jobs of the user on all nodes. Two of our runs starting together could break each other, and our 105 run starts
+   could break a start of another job (the data run of the other chat uses the same folder). Now every node and card
+   has a cache folder of its own inside our results folder, and the interface file refuses to build the calculator if
+   the shared folder would be written.
+
+Also taken: the start script checks that PET-MAD 1.0.0 is in the node's cache before anything starts; each summary
+records the fingerprint of the PET-MAD checkpoint and the versions of the packages.
 
 **Third look, 19 Dec (the same agent; commit b1fa893, the lines changed since ff3124e): fit to run as it is.**
 No blocking finding. Twelve healthy runs of every kind ended as planned with complete `md.out` (the new step-count
