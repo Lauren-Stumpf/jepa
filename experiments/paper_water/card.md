@@ -432,7 +432,7 @@ hydrogen (rotation on): 1 fs -57.2 / +28.1; 4 fs -98.8 / +49.0; 8 fs +32.5 / -14
 +2.9 / -0.8. (The paper's rows for its other thermostat, which acts on all atoms together, read -58.6 / +28.2 at
 1 fs.)
 
-**Predictions of 19 Dec.** 1 (models alone: 1 and 4 fs heat, 16 fs cools): directions right, times wrong (1 fs moves
-100 K within 0.1 ps, 16 fs only after 10 ps). 2 (thermostat only within 5 K of the paper): wrong, see 1 above. 3 (fix
+**Predictions of 19 Dec.** 1 (models alone: 1 and 4 fs heat, 16 fs cools): directions right, times wrong (predicted
+0.30, 0.95 and 0.45 ps for a move of 100 K at 1, 4 and 16 fs; measured 0.22, 0.12 and 12 ps). 2 (thermostat only within 5 K of the paper): wrong, see 1 above. 3 (fix
 only: total energy flat, oxygen and hydrogen apart): right. 4 (both on within 2 K): right. 5 (ordinary simulation keeps
 energy to 1 K per atom): right. Rotation off was predicted to matter little: wrong.
