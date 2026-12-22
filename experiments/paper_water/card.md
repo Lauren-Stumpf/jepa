@@ -379,7 +379,60 @@ runs that end at nearly the same height can stand several rows from their lines 
 label can cover another run's cross (that run's own label still says "ended at"); a right-edge label can lie on the
 last number of the time axis. If one of these spoils a picture of the real runs, repair it then, with a review.
 
-## Results
+## Results (read 22 Dec 2026; all 98 runs ended on 22 Dec 12:14, on one card)
 
-(none yet; the login host of the cluster did not answer from the laptop on the evening of 19 Dec, so the first runs
-have not been read)
+Read with `eval/paper_water_graphs.py` at the reviewed commit 1e364ff from the record files of the set (copies:
+`paper_water/part*.tgz` in the laptop's `claude-cluster` folder). Pictures and the table as a file:
+`experiments/paper_water/results_100ps/`. 86 runs reached 100 ps. 4 were ended by the stop rule for heat (1 fs and
+4 fs alone, with rotation on). 8 runs of the 64 fs model with the energy fix on ended on values that are not numbers
+within 1 to 17 steps (the fix would have to take out more kinetic energy than there is); two of them have a single
+record and are not read by the graph script.
+
+**Check of our own thermostat.** In every thermostat-only run, the energy that the model's steps put in per fs
+(slope of column 3) and the mean temperature offset give a thermostat time of 2 x offset / rate = 94 to 103 fs; the
+input says 100 fs. So the offsets below are what these model files do under this thermostat.
+
+**1. The sanity test fails: the paper's thermostat-only numbers are not reproduced.** Mean temperature minus 450 K
+(all atoms; K), thermostat only, rotation and drift removal on as in the paper:
+
+| step | paper | ours | ours, rotation off | energy put in by the model, ours (K per atom per fs) | paper, implied |
+|---|---|---|---|---|---|
+| 1 fs | +33.8 | +101.0 +/- 1.0 | +1.7 +/- 1.3 | +1.97 | +0.68 |
+| 4 fs | +10.7 | +198.3 +/- 1.4 | -22.0 +/- 0.7 | +3.95 | +0.21 |
+| 8 fs | | -40.6 +/- 0.8 | -46.9 +/- 0.7 | -0.85 | |
+| 16 fs | -22.5 | +1.0 +/- 1.1 | -15.9 +/- 0.8 | -0.003 | -0.45 |
+| 32 fs | | -74.3 +/- 1.0 | -73.6 +/- 1.4 | -1.55 | |
+| 64 fs | | +1301 +/- 15 | +1264 +/- 46 | +28.1 | |
+
+With thermostat and energy fix both on, all atoms: -0.1, +0.2, +0.9, -0.4, +0.4 K for 1 to 32 fs (paper: +0.2, -0.7,
++0.4 for 1, 4, 16 fs). This row comes out near zero for any model, so it does not test much. Not explained yet.
+Checked and the same as in the authors' archive: the input file (Langevin, 100 fs, seed), the order of a step
+(thermostat, drift removal, rotation, model, rotation back, drift removal, thermostat), the rotation routine (uniform,
+mirror images half the time). The neighbour search of the cluster's environment (vesin 0.6.2) gives the same pairs
+for a rotated and for a mirrored box (tested 22 Dec). The model card of the published files says they are the
+models of the paper; the authors' archive holds no model files. The models' injection is there from the first 50 fs
+(1 fs: 1.5, 4 fs: 2.7 K per atom per fs) and does not grow with temperature, so it is not a runaway.
+
+**2. Without thermostat and energy fix every model leaves 450 K** (rotation and drift removal on). 1 fs: above
+1,000 K after 0.85 ps, ended at 8.7 ps. 4 fs: above 1,000 K after 0.45 ps, ended at 3.0 ps. 8 fs: below 100 K after
+3.45 ps, 11 K at the end. 16 fs: stays near the ordinary simulation for about 10 ps, then cools, 215 K in the last ps.
+32 fs: below 100 K after 1.15 ps, 18 K. 64 fs: below 100 K after 0.86 ps, 12.5 K. The ordinary simulation keeps its
+total energy within 0.10 K per atom over 100 ps (check 3) and ends at 453 K.
+
+**3. The random rotation changes the outcome.** With rotation off (drift removal on), models alone: 1 fs heats slowly
+(812 K in the last ps, no stop), 4 fs cools (110 K), 8 fs 0.3 K, 16 fs 1.2 K, 32 fs 26 K, 64 fs 38 K. Thermostat
+only: see the table. Rotation adds heat for the 1, 4 and 16 fs models and changes little for 8, 32 and 64 fs. Drift
+removal on or off changes little. Reading, not yet tested: the model's answer depends a little on the direction the
+box is seen from; a new random direction at every step turns that into a random kick at every step, and random kicks
+add energy.
+
+**4. With both corrections on the total is right and the parts are not.** Mean temperature minus 450 K of oxygen and
+hydrogen (rotation on): 1 fs -57.2 / +28.1; 4 fs -98.8 / +49.0; 8 fs +32.5 / -14.7; 16 fs -7.8 / +3.3; 32 fs
++36.7 / -17.5; ordinary simulation -1.4 / -1.8. Paper (Langevin, fix on): 1 fs -1.4 / +0.9; 4 fs -1.9 / -0.1; 16 fs
++2.9 / -0.8. (The paper's rows for its other thermostat, which acts on all atoms together, read -58.6 / +28.2 at
+1 fs.)
+
+**Predictions of 19 Dec.** 1 (models alone: 1 and 4 fs heat, 16 fs cools): directions right, times wrong (1 fs moves
+100 K within 0.1 ps, 16 fs only after 10 ps). 2 (thermostat only within 5 K of the paper): wrong, see 1 above. 3 (fix
+only: total energy flat, oxygen and hydrogen apart): right. 4 (both on within 2 K): right. 5 (ordinary simulation keeps
+energy to 1 K per atom): right. Rotation off was predicted to matter little: wrong.
