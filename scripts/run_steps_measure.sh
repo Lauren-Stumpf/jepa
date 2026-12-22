@@ -99,7 +99,7 @@ elif [ "$STAGE" = "run" ]; then
     ready "$m" || { echo "nothing is started"; exit 1; }
     [ ! -e "$OUT/steps_$tag.npz" ] || { echo "$OUT/steps_$tag.npz exists; nothing is overwritten and nothing is started"; exit 1; }
     if tmux has-session -t "=measure_$tag" 2>/dev/null; then echo "the session measure_$tag is already running; nothing is started"; exit 1; fi
-    [ ! -e "$OUT/steps_$tag.lock" ] || { echo "$OUT/steps_$tag.lock exists: a run of this model is going (on $(cat "$OUT/steps_$tag.lock/host" 2>/dev/null || echo "an unknown node")), or one stopped without tidying up; nothing is started"; exit 1; }
+    [ ! -e "$OUT/steps_$tag.lock" ] || { echo "$OUT/steps_$tag.lock exists: a run of this model is going (on $(cat "$OUT/steps_$tag.lock/host" 2>/dev/null || echo "an unknown node")), or one was killed without tidying up. Look at that node (tmux ls; nvidia-smi); if no run of it is going, remove the folder $OUT/steps_$tag.lock by hand. Nothing is started"; exit 1; }
     cards_free "${GPUS[$k]}" || { echo "nothing is started"; exit 1; }
   done
   FAILED=0
@@ -123,12 +123,17 @@ elif [ "$STAGE" = "_one" ]; then               # one model on one card, in the f
   mkdir -p "$OUT"
   mkdir "$OUT/steps_$tag.lock" 2>/dev/null || { echo "$name: $OUT/steps_$tag.lock exists (another run of this model, perhaps on the other node); nothing is run"; exit 1; }
   hostname -s > "$OUT/steps_$tag.lock/host"
-  trap 'rm -rf "$OUT/steps_$tag.lock"' EXIT
-  CUDA_VISIBLE_DEVICES="$G" python eval/steps_run_organic.py --truth "$TRUTH" --model "results/runs/$name/model.pt" --config "configs/$name.yaml" --out "$OUT/steps_$tag.npz"
+  CUDA_VISIBLE_DEVICES="$G" python eval/steps_run_organic.py --truth "$TRUTH" --model "results/runs/$name/model.pt" --config "configs/$name.yaml" --out "$OUT/steps_$tag.npz" &
+  pid=$!
+  # if this script is stopped, the program is stopped with it, and only then is the lock taken away
+  trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$OUT/steps_$tag.lock"' EXIT
+  trap 'exit 143' TERM INT HUP
+  wait "$pid"
   rc=$?
   echo "$(date '+%F %T') $name: exit code $rc"; exit $rc
 
 elif [ "$STAGE" = "analyse" ]; then
+  LEAVE_OUT="$(echo "${LEAVE_OUT:-}" | tr -s '[:space:],' ' ' | sed 's/^ //; s/ $//')"        # names separated by spaces, tabs or commas
   RUNS=()
   for m in "${ALL[@]}"; do
     if [[ " ${LEAVE_OUT:-} " == *" $m "* ]]; then echo "left out by name: $(name_of "$m")"; continue; fi
