@@ -21,28 +21,43 @@ quarter of a cycle of the same place of its swing). Then, for every model:
 
   prediction 1 (C-H, 12 fs) and 2 (N-H, 11 fs)
       near: usable bonds of the kind whose own cycle time is within 0.2 fs of the model's step;
-      far:  those 0.5 fs or more away. D = typical error of near minus typical error of far, after 10 steps.
-      The prediction is D(model in line) > D(9 fs model) and > D(15 fs model), with the SAME two groups of bonds
-      in all three models. Read as: held if D(in line) - max(D(9), D(15)) is above zero by more than twice its
-      uncertainty; failed if it is below zero by more than twice its uncertainty; undecided otherwise.
-      Because a model with a longer step has a larger error everywhere, the ratio near / far is given as well
-      (added 22 Dec 2026, before any result): it does not depend on how large a model's error is overall.
+      far:  those 0.5 fs or more away. After 10 steps of a model: D = typical error of near minus typical error
+      of far, and the ratio near / far. The prediction is that D of the model in line is larger than D of the
+      9 fs model and of the 15 fs model, with the SAME two groups of bonds in all three models.
+      Statistic of the difference: D(in line) - the larger of D(9), D(15). Statistic of the ratio: the ratio of
+      the model in line divided by the larger ratio of the two comparison models (added 22 Dec 2026, before any
+      result: a model with a longer step has a larger error everywhere, which a difference inherits and a ratio
+      does not). Each is read as held if above "no difference" by more than twice its uncertainty, failed if
+      below by more than twice, undecided otherwise. The prediction's reading is the common reading of the two;
+      if they differ it is undecided.
+      No reading is given if fewer than 8 molecules hold the near or the far bonds (the uncertainty comes from
+      drawing molecules again and is far too small with a handful of them), or if fewer than 9 in 10 rollouts of
+      one of the three models are still intact after the 10 steps.
   prediction 3 (the error of one step grows smoothly with the step, no jump at 11 or 12 fs)
       typical error of C-H bond lengths after ONE step from true states, for the models that predict the momentum
-      itself. On logarithmic axes a straight line is drawn through the 8, 9, 15 and 16 fs models. A jump is an
-      11 or 12 fs model above that line by more than a factor of 1.15 and by more than three times the largest
-      distance of those four models from their own line.
+      itself. On logarithmic axes a smooth curve (a parabola) is drawn through the 4, 8, 9, 15, 16 and 32 fs
+      models. The 11 or 12 fs model is off the curve if it lies above OR below it by more than a factor of 1.15
+      and by more than three times the largest distance of those six models from their own curve. (Below counts
+      too: after one whole cycle a bond is back at its length, which could make a step of one cycle easier.)
+      N-H bonds and the positions of the hydrogens are given beside it and are not the reading.
   prediction 4 (over 200 fs the 12 fs model is not worse in C-H bond length than the 15 fs model)
       the two models at the times both reach (60, 120, 180 fs), the same bonds, start times and starts, only
       where both rollouts are intact. Failed if the 12 fs model's typical error at 180 fs is larger by more than
-      twice the uncertainty of the difference; held otherwise.
-  the direct look (Lauren, 10 Dec: start rollouts at different places of the swing)
-      the error of a bond's length after k steps against the place of its swing at which the rollout started.
-      "once" is the size of the part of the error that goes up and down once per cycle (opposite sign for
-      rollouts started at opposite places). If errors add up for bonds in line with the step, "once" grows with
-      k for those bonds and not for the others.
+      twice the uncertainty of the difference; held otherwise. No reading if fewer than 9 in 10 rollouts of
+      either model are intact at 180 fs: the shares are then the result (a model that comes apart more often is
+      worse, and the survivors alone would hide it).
+  by the starting place (Lauren, 10 Dec: start rollouts at different places of the swing)
+      the error of a bond's length after k steps against the place of its swing at which the rollout started;
+      "once" is the size of the part that goes up and down once per cycle of the starting place. This is a
+      description and NOT evidence by itself: a model whose bonds all swing a little too slowly or too fast
+      gives a "once" that grows with k too, with nothing adding up in line (checks/test_steps_measure.py shows
+      it). Whether errors add up in line is read from the sizes of the errors: predictions 1 and 2, and the
+      curves of the same bonds in the model in line and in the 9 and 15 fs models.
   curves   typical error against the number of steps, for the bonds in line with the model's step for 8 steps
            or more, for those in line for 2 steps or fewer, and for each kind as a whole.
+
+Which reading counts: the one over all 42 molecules. The numbers for the 21 molecules never seen in training are
+given beside it; they have half the molecules and are a check, not a second reading.
 
 The 1 fs model that predicts the change of momentum is compared with the 1 fs model that predicts the momentum
 itself and with nothing else (Lauren, 8 Dec). It is left out of predictions 1 to 4.
@@ -70,7 +85,9 @@ NEAR_FS, FAR_FS = 0.2, 0.5        # predictions 1 and 2: cycle time within / at 
 STEP_CHECKED = 10                 # predictions 1 and 2: after this many steps
 IN_LINE, OUT_OF_LINE = 8, 2       # curves and the direct look: steps in line "8 or more" / "2 or fewer"
 JUMP = 1.15                       # prediction 3
-LINE_THROUGH = (8.0, 9.0, 15.0, 16.0)
+CURVE_THROUGH = (4.0, 8.0, 9.0, 15.0, 16.0, 32.0)
+MIN_MOLECULES = 8                 # predictions 1 and 2: molecules that hold the near bonds, and the far bonds
+INTACT_SHARE = 0.9                # predictions 1, 2 and 4: share of rollouts that have to be intact where they are read
 WAVE_STEPS = 20
 HEAVY = "bond between heavier atoms"
 
@@ -152,6 +169,7 @@ def prepare_truth(z, steps_fs, start_times_fs, workers=1, log=print):
                 place.append([np.nan] * len(at)); continue
             L = vb.local_mean(X[:, [b]], dt, min(ct.WINDOW_CYCLES * per, ct.MAX_WINDOW_FS))[:, 0]
             place.append(list(vb.cycle_position(X[at, b], V[at, b], L[at], per)))
+    T["start_mol"] = np.array([mol_index[molecules[s]] if len(T["bonds"][s]) else -1 for s in range(S)], int)     # -1: a start without a bond is in no molecule's count
     T.update({"start": np.array(cols["start"], int), "mol": np.array(cols["mol"], int), "kind": np.array(cols["kind"]), "name": np.array(cols["name"]),
               "cycle": np.array(cols["cycle"], float), "usable": np.array(cols["usable"], bool),
               "steps_in_line": np.array(sil, float).reshape(first, len(steps_fs)), "steps_fs": [float(v) for v in steps_fs],
@@ -240,45 +258,72 @@ def spread(d):
 
 
 def near_far(err_k, near, far, mol, M, D):
-    """err_k [A, bonds] at one step. Typical error of near minus that of far, their ratio, and the difference in
-    every drawing."""
+    """err_k [A, bonds] at one step. Typical error of near minus that of far, their ratio, and in every drawing
+    the difference and the logarithm of the ratio."""
     vn, dn, cn, mn = typical(*mol_sums(err_k, near, mol, M), D)
     vf, df, cf, mf = typical(*mol_sums(err_k, far, mol, M), D)
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratio_d = dn / df
+        ln_d = np.log(dn / df)
+    ratio = vn / vf if np.isfinite(vn) and np.isfinite(vf) and vf > 0 else np.nan
     return {"near_A": vn, "far_A": vf, "near_values": cn, "far_values": cf, "near_molecules": mn, "far_molecules": mf,
             "difference_A": vn - vf, "difference_uncertainty_A": spread(dn - df),
-            "ratio": vn / vf if vf and np.isfinite(vf) and vf > 0 else np.nan, "ratio_uncertainty": spread(ratio_d)}, dn - df
+            "ratio": ratio, "ratio_uncertainty_of_its_logarithm": spread(ln_d)}, dn - df, ln_d
 
 
 def reading(stat, unc):
+    """Above zero by more than twice the uncertainty: held; below by more than twice: failed; else undecided."""
     if not (np.isfinite(stat) and np.isfinite(unc)):
         return "no reading"
     return "held" if stat > 2 * unc else "failed" if stat < -2 * unc else "undecided"
 
 
-def prediction_in_line(E, T, kind, target_fs, controls, Dr, k=STEP_CHECKED):
-    """Predictions 1 and 2. E: {step: err array} for the models that predict the momentum itself."""
+def intact_share(intact, k, T, mols):
+    """The share of the rollouts of the molecules `mols` that are still intact at step k. intact [A, K + 1, S]."""
+    starts = np.flatnonzero(np.isin(T["start_mol"], mols))
+    return float(intact[:, k, starts].mean()) if len(starts) and k < intact.shape[1] else np.nan
+
+
+def prediction_in_line(E, I, T, kind, target_fs, controls, Dr, k=STEP_CHECKED):
+    """Predictions 1 and 2. E: {step: err array}, I: {step: intact array} for the models that predict the momentum."""
     sel = (T["kind"] == kind) & T["usable"]
     near = sel & (np.abs(T["cycle"] - target_fs) <= NEAR_FS)
     far = sel & (np.abs(T["cycle"] - target_fs) >= FAR_FS)
     here = np.isin(T["mol"], Dr["mols"])                       # the bonds of the molecules that are looked at
-    out = {"bonds": kind, "step_of_the_model_in_line_fs": target_fs, "after_steps": k, "near_bonds": int((near & here).sum()), "far_bonds": int((far & here).sum()),
+    out = {"bonds": kind, "step_of_the_model_in_line_fs": target_fs, "comparison_models_fs": list(controls), "after_steps": k,
+           "near_bonds": int((near & here).sum()), "far_bonds": int((far & here).sum()),
            "usable_bonds_of_the_kind": int((sel & here).sum()), "models": {}}
-    D = {}
+    D, R = {}, {}
     for step, err in sorted(E.items()):
         if err.shape[1] <= k:
             continue
-        res, d = near_far(err[:, k], near, far, T["mol"], len(T["molecules"]), Dr)
+        res, d, ln_d = near_far(err[:, k], near, far, T["mol"], len(T["molecules"]), Dr)
+        res["share_of_rollouts_intact"] = intact_share(I[step], k, T, Dr["mols"])
         out["models"][f"{step:g}"] = res
         D[step] = (res["difference_A"], d)
-    if target_fs in D and all(c in D for c in controls):
-        worst = max(controls, key=lambda c: D[c][0])            # the comparison model with the larger D
-        stat = D[target_fs][0] - D[worst][0]
-        unc = spread(D[target_fs][1] - np.maximum.reduce([D[c][1] for c in controls]))
-        out.update({"statistic_A": stat, "statistic_uncertainty_A": unc, "compared_with_the_model_of_fs": worst, "reading": reading(stat, unc)})
+        R[step] = (np.log(res["ratio"]) if np.isfinite(res["ratio"]) and res["ratio"] > 0 else np.nan, ln_d)
+    need = [target_fs, *controls]
+    if not all(m in D for m in need):
+        out["reading"] = "no reading: a model is missing"
+        return out
+    sd = D[target_fs][0] - max(D[c][0] for c in controls)
+    ud = spread(D[target_fs][1] - np.maximum.reduce([D[c][1] for c in controls]))
+    sr = R[target_fs][0] - max(R[c][0] for c in controls)
+    ur = spread(R[target_fs][1] - np.maximum.reduce([R[c][1] for c in controls]))
+    rd, rr = reading(sd, ud), reading(sr, ur)
+    out.update({"difference": {"statistic_A": sd, "uncertainty_A": ud, "larger_D_is_that_of_the_model_of_fs": max(controls, key=lambda c: D[c][0]), "reading": rd},
+                "ratio": {"statistic_as_a_factor": float(np.exp(sr)) if np.isfinite(sr) else np.nan, "its_logarithm": sr, "uncertainty_of_the_logarithm": ur,
+                          "larger_ratio_is_that_of_the_model_of_fs": max(controls, key=lambda c: R[c][0]), "reading": rr}})
+    models = {m: out["models"][f"{m:g}"] for m in need}
+    few = [m for m in need if min(models[m]["near_molecules"], models[m]["far_molecules"]) < MIN_MOLECULES]
+    apart = [m for m in need if not models[m]["share_of_rollouts_intact"] >= INTACT_SHARE]
+    if few:
+        out["reading"] = f"no reading: fewer than {MIN_MOLECULES} molecules hold the near or the far bonds (models of {few} fs)"
+    elif apart:
+        out["reading"] = f"no reading: fewer than {INTACT_SHARE:g} of the rollouts are intact after {k} steps (models of {apart} fs)"
+    elif "no reading" in (rd, rr):
+        out["reading"] = "no reading"
     else:
-        out.update({"statistic_A": np.nan, "statistic_uncertainty_A": np.nan, "reading": "no reading: a model is missing"})
+        out["reading"] = rd if rd == rr else "undecided"
     return out
 
 
@@ -298,25 +343,25 @@ def one_step_table(ONE, POS, T, Dr):
     return out
 
 
-def smooth_check(steps, values, test=(11.0, 12.0), through=LINE_THROUGH):
-    """Prediction 3. steps, values: the models' steps and their one-step errors. A straight line on logarithmic
-    axes through the models named in `through`; returns how far (as a factor) each model lies from it."""
+def smooth_check(steps, values, test=(11.0, 12.0), through=CURVE_THROUGH):
+    """Prediction 3. steps, values: the models' steps and their one-step errors. A parabola on logarithmic axes
+    through the models named in `through`; returns how far (as a factor) each model lies from it."""
     steps, values = np.asarray(steps, float), np.asarray(values, float)
     have = {float(s): float(v) for s, v in zip(steps, values) if np.isfinite(v) and v > 0}
     if not all(s in have for s in through) or not all(s in have for s in test):
         return {"reading": "no reading: a model is missing"}
     x = np.log(np.array(through)); y = np.log(np.array([have[s] for s in through]))
-    slope, icpt = np.polyfit(x, y, 1)
-    factor = {f"{s:g}": float(np.exp(np.log(have[s]) - (icpt + slope * np.log(s)))) for s in sorted(have)}
+    coef = np.polyfit(x, y, 2)
+    factor = {f"{s:g}": float(np.exp(np.log(have[s]) - np.polyval(coef, np.log(s)))) for s in sorted(have)}
     own = max(abs(np.log(factor[f"{s:g}"])) for s in through)
     limit = max(np.log(JUMP), 3.0 * own)
-    jump = [s for s in test if np.log(factor[f"{s:g}"]) > limit]
-    return {"line_through_the_models_of_fs": list(through), "power_of_the_step": float(slope), "factor_from_the_line": factor,
-            "largest_factor_of_the_four_from_their_own_line": float(np.exp(own)), "a_jump_is_a_factor_above": float(np.exp(limit)),
-            "models_with_a_jump_fs": jump, "reading": "failed" if jump else "held"}
+    off = [s for s in test if abs(np.log(factor[f"{s:g}"])) > limit]
+    return {"curve_through_the_models_of_fs": list(through), "factor_from_the_curve": factor,
+            "largest_factor_of_the_six_from_their_own_curve": float(np.exp(own)), "off_the_curve_is_a_factor_beyond": float(np.exp(limit)),
+            "models_off_the_curve_fs": off, "reading": "failed" if off else "held"}
 
 
-def compare_two(E, a_fs, b_fs, mask, T, Dr, last_fs=200.0):
+def compare_two(E, I, a_fs, b_fs, mask, T, Dr, last_fs=200.0):
     """Prediction 4: model a against model b at the times both reach, where both rollouts are intact."""
     if a_fs not in E or b_fs not in E:
         return {"reading": "no reading: a model is missing"}
@@ -333,13 +378,20 @@ def compare_two(E, a_fs, b_fs, mask, T, Dr, last_fs=200.0):
         va, da, c, m = typical(*mol_sums(np.where(both, ya, np.nan), mask, T["mol"], M), Dr)
         vb_, db, _, _ = typical(*mol_sums(np.where(both, yb, np.nan), mask, T["mol"], M), Dr)
         out["times"].append({"time_fs": float(t), f"error_{a_fs:g}fs_A": va, f"error_{b_fs:g}fs_A": vb_, "difference_A": va - vb_,
-                             "difference_uncertainty_A": spread(da - db), "values": c, "molecules": m})
+                             "difference_uncertainty_A": spread(da - db), "values": c, "molecules": m,
+                             f"share_of_rollouts_intact_{a_fs:g}fs": intact_share(I[a_fs], ka, T, Dr["mols"]),
+                             f"share_of_rollouts_intact_{b_fs:g}fs": intact_share(I[b_fs], kb, T, Dr["mols"])})
     if not out["times"]:
         out["reading"] = "no reading: the two rollouts share no time"
         return out
     last = out["times"][-1]
     unc = last["difference_uncertainty_A"]
-    out["reading"] = "no reading" if not np.isfinite(unc) else "failed" if last["difference_A"] > 2 * unc else "held"
+    shares = (last[f"share_of_rollouts_intact_{a_fs:g}fs"], last[f"share_of_rollouts_intact_{b_fs:g}fs"])
+    out["read_at_fs"] = last["time_fs"]
+    if not min(shares) >= INTACT_SHARE:
+        out["reading"] = f"no reading: fewer than {INTACT_SHARE:g} of the rollouts of one of the two models are intact at {last['time_fs']:g} fs; the shares are the result"
+    else:
+        out["reading"] = "no reading" if not np.isfinite(unc) else "failed" if last["difference_A"] > 2 * unc else "held"
     return out
 
 
@@ -348,7 +400,7 @@ def curves(err, intact, groups, T, Dr):
     values; and how many rollouts are still intact at each step."""
     M = len(T["molecules"])
     use, draws = Dr["mols"], Dr["draws"]
-    starts = np.array([s for s in range(T["S"]) if len(T["bonds"][s]) and T["mol"][T["rows"][s]][0] in set(use.tolist())], int)
+    starts = np.flatnonzero(np.isin(T["start_mol"], use))
     out = {"rollouts_intact": intact[:, :, starts].sum((0, 2)).tolist(), "rollouts": int(intact.shape[0] * len(starts)), "groups": {}}
     for name, mask in groups.items():
         ok = np.isfinite(err) & mask
@@ -360,12 +412,13 @@ def curves(err, intact, groups, T, Dr):
             value = np.sqrt(ss[:, use].sum(1) / cnt[:, use].sum(1))
             d = np.sqrt(ss[:, draws].sum(2) / cnt[:, draws].sum(2))               # [K + 1, n_draws]
         unc = np.array([spread(row) for row in d])
-        out["groups"][name] = {"bonds": int(mask.sum()), "error_A": value, "uncertainty_A": unc, "values": cnt[:, use].sum(1).astype(int)}
+        out["groups"][name] = {"bonds": int((mask & np.isin(T["mol"], use)).sum()), "error_A": value, "uncertainty_A": unc, "values": cnt[:, use].sum(1).astype(int)}
     return out
 
 
-def direct_look(err, groups, T, molecules_used, steps=WAVE_STEPS):
-    """The error after k steps against the place of the swing at which the rollout started (see the top)."""
+def by_starting_place(err, groups, T, molecules_used, steps=WAVE_STEPS):
+    """The error after k steps against the place of the swing at which the rollout started. A description, not
+    evidence by itself (see the top)."""
     place = T["place_at_start"]                                                  # [A, bonds]
     in_use = np.isin(T["mol"], molecules_used)
     out = {}
@@ -413,7 +466,7 @@ def analyse(z, runs, workers=1, n_draws=1000, seed=0, log=print):
     for key, r in [((s, False), momentum[s]) for s in sorted(momentum)] + [((s, True), change[s]) for s in sorted(change)]:
         E[key], I[key], ONE[key], POS[key] = bond_errors(r, z, T)
         log(f"{r['path']}: step {r['step_fs']:g} fs{', predicts the change of momentum' if key[1] else ''}; {int(I[key][:, -1].sum())} of {I[key].shape[0] * I[key].shape[2]} rollouts intact at the end")
-    Em = {s: E[(s, False)] for s in momentum}
+    Em = {s: E[(s, False)] for s in momentum}; Im = {s: I[(s, False)] for s in momentum}
     cyc = lambda kind: T["cycle"][(T["kind"] == kind) & T["usable"]]            # noqa: E731
     out = {"tested_on": "R04's 126 starts: 63 states of 21 molecules the models were trained on and 63 states of 21 molecules they never saw; true paths from exact PET-MAD dynamics; "
                         f"rollouts from the true states at {list(first['start_times_fs'])} fs after each start",
@@ -422,7 +475,11 @@ def analyse(z, runs, workers=1, n_draws=1000, seed=0, log=print):
            "bonds": {kind: {"bonds": int((T["kind"] == kind).sum()), "usable": int(((T["kind"] == kind) & T["usable"]).sum()),
                             "cycle_time_fs_10_25_50_75_90": np.percentile(cyc(kind), [10, 25, 50, 75, 90]) if len(cyc(kind)) else None}
                      for kind in ("C-H", "N-H", "O-H", HEAVY)},
-           "limits": {"intact_A": BROKEN_A, "near_fs": NEAR_FS, "far_fs": FAR_FS, "after_steps": STEP_CHECKED, "in_line_steps": IN_LINE, "out_of_line_steps": OUT_OF_LINE, "jump_factor": JUMP},
+           "limits": {"intact_A": BROKEN_A, "near_fs": NEAR_FS, "far_fs": FAR_FS, "after_steps": STEP_CHECKED, "in_line_steps": IN_LINE, "out_of_line_steps": OUT_OF_LINE, "jump_factor": JUMP,
+                      "least_molecules_in_a_group": MIN_MOLECULES, "least_share_of_rollouts_intact": INTACT_SHARE},
+           "which_reading_counts": "the one over all molecules; the molecules never seen in training are a check beside it. Prediction 3 is read on C-H bonds.",
+           "position_errors": "per atom: the distance between the model's and the true position (the runner's own check uses the root mean square over the three components, which is smaller by the square root of 3)",
+           "molecules": M, "molecules_never_seen_in_training": int(T["molecule_never_seen"].sum()),
            "by_molecules": {}}
     for name, mols in subsets.items():
         if len(mols) < 3:
@@ -431,17 +488,17 @@ def analyse(z, runs, workers=1, n_draws=1000, seed=0, log=print):
         d = draws[name]
         table = one_step_table({s: ONE[(s, False)] for s in momentum}, {s: POS[(s, False)] for s in momentum}, T, d)
         res = {"molecules": int(len(mols)), "of_which_never_seen_in_training": int(T["molecule_never_seen"][mols].sum()),
-               "prediction_1": prediction_in_line(Em, T, "C-H", 12.0, (9.0, 15.0), d),
-               "prediction_2": prediction_in_line(Em, T, "N-H", 11.0, (9.0, 15.0), d),
+               "prediction_1": prediction_in_line(Em, Im, T, "C-H", 12.0, (9.0, 15.0), d),
+               "prediction_2": prediction_in_line(Em, Im, T, "N-H", 11.0, (9.0, 15.0), d),
                "one_step": table,
                "prediction_3": {kind: smooth_check(sorted(momentum), [table[f"{s:g}"][kind]["error_A"] for s in sorted(momentum)]) for kind in ("C-H", "N-H", "position of hydrogens")},
-               "prediction_4": compare_two(Em, 12.0, 15.0, T["kind"] == "C-H", T, d),
+               "prediction_4": compare_two(Em, Im, 12.0, 15.0, T["kind"] == "C-H", T, d),
                "models": {}}
         for (s, is_change), err in E.items():
             g = groups_for(T, T["steps_fs"].index(s))
             label = f"{s:g} fs" + (", predicts the change of momentum" if is_change else "")
             res["models"][label] = {"step_fs": s, "curves": curves(err, I[(s, is_change)], g, T, d),
-                                    "direct_look": direct_look(err, {k: v for k, v in g.items() if k.startswith(("C-H", "N-H"))}, T, mols)}
+                                    "by_starting_place": by_starting_place(err, {k: v for k, v in g.items() if k.startswith(("C-H", "N-H"))}, T, mols)}
         if change:
             ch = one_step_table({s: ONE[(s, True)] for s in change}, {s: POS[(s, True)] for s in change}, T, d)
             res["one_step_of_the_models_that_predict_the_change"] = ch
@@ -471,28 +528,50 @@ def main():
         print(f"these runs did not pass their own checks and are not analysed (--ignore_checks to go on): {bad}"); return 1
     out = analyse(z, runs, args.workers, args.draws, log=lambda text: print(text, flush=True))
     out["truth"] = args.truth; out["runs"] = list(args.runs)
-    for name, res in out["by_molecules"].items():
-        if "prediction_1" not in res:
-            continue
-        print(f"--- {name}")
-        for key in ("prediction_1", "prediction_2"):
-            p = res[key]
-            line = "; ".join(f"{s} fs: near {m['near_A']:.4f} A, far {m['far_A']:.4f} A, D {m['difference_A']:+.4f} A, ratio {m['ratio']:.2f}"
-                             for s, m in p["models"].items() if s in ("9", "11", "12", "15") and m["near_A"] is not None and m["far_A"] is not None)
-            stat = "no statistic" if p.get("statistic_A") is None else f"D(in line) - larger D of the comparison models = {p['statistic_A']:+.4f} +- {p['statistic_uncertainty_A'] or float('nan'):.4f} A"
-            print(f"{key} ({p['bonds']}, {p['near_bonds']} near and {p['far_bonds']} far bonds, after {p['after_steps']} steps): {line}; {stat}: {p['reading']}")
-        for kind, p in res["prediction_3"].items():
-            f = p.get("factor_from_the_line")
-            print(f"prediction_3 ({kind}): " + ("no line" if f is None else "one-step error as a factor of the line through 8, 9, 15 and 16 fs: " + ", ".join(f"{k} fs {v:.2f}" for k, v in f.items())
-                                               + f"; a jump is above {p['a_jump_is_a_factor_above']:.2f}") + f": {p['reading']}")
-        p = res["prediction_4"]
-        print("prediction_4:", "; ".join(f"{t['time_fs']:g} fs: 12 fs model {t['error_12fs_A']:.4f} A, 15 fs model {t['error_15fs_A']:.4f} A" for t in p.get("times", [])), ":", p["reading"])
     tmp = args.out + ".tmp"
     with open(tmp, "w") as f:
         json.dump(out, f, allow_nan=False)
     os.replace(tmp, args.out)
     print("wrote", args.out)
+    try:
+        for line in summary(out):
+            print(line)
+    except Exception as e:  # noqa: BLE001  the file is written; a fault in the printing must not look like a failed analysis
+        print(f"the summary could not be printed ({type(e).__name__}: {e}); the numbers are in {args.out}")
     return 0
+
+
+def num(v, fmt=".4f"):
+    return "no value" if v is None else format(v, fmt)
+
+
+def summary(out):
+    """The lines printed after the analysis: the four predictions for each set of molecules."""
+    lines = [f"{out['molecules']} molecules, {out['molecules_never_seen_in_training']} never seen in training. {out['which_reading_counts']}"]
+    for name, res in out["by_molecules"].items():
+        if "prediction_1" not in res:
+            lines.append(f"--- {name}: {res.get('note', 'nothing computed')}"); continue
+        lines.append(f"--- {name} ({res['molecules']})")
+        for key in ("prediction_1", "prediction_2"):
+            p = res[key]
+            lines.append(f"{key} ({p['bonds']}, {p['near_bonds']} near and {p['far_bonds']} far bonds, after {p['after_steps']} steps): {p['reading']}")
+            for s_, m in p["models"].items():
+                if float(s_) in (p["step_of_the_model_in_line_fs"], *p["comparison_models_fs"]):
+                    lines.append(f"    {s_} fs model: near {num(m['near_A'])} A ({m['near_values']} values, {m['near_molecules']} molecules), far {num(m['far_A'])} A ({m['far_values']} values, {m['far_molecules']} molecules), "
+                                 f"D {num(m['difference_A'], '+.4f')} A, ratio {num(m['ratio'], '.2f')}, {num(m['share_of_rollouts_intact'], '.2f')} of the rollouts intact")
+            if "difference" in p:
+                d, r = p["difference"], p["ratio"]
+                lines.append(f"    difference: D(in line) - larger D (that of the {d['larger_D_is_that_of_the_model_of_fs']:g} fs model) = {num(d['statistic_A'], '+.4f')} +- {num(d['uncertainty_A'])} A: {d['reading']}; "
+                             f"ratio: {num(r['statistic_as_a_factor'], '.2f')} times the larger ratio (logarithm {num(r['its_logarithm'], '+.3f')} +- {num(r['uncertainty_of_the_logarithm'], '.3f')}): {r['reading']}")
+        for kind, p in res["prediction_3"].items():
+            f = p.get("factor_from_the_curve")
+            lines.append(f"prediction_3 ({kind}{'' if kind == 'C-H' else ', beside it'}): " + ("no curve" if f is None else "one-step error as a factor of the curve through 4, 8, 9, 15, 16 and 32 fs: "
+                         + ", ".join(f"{k} fs {num(v, '.2f')}" for k, v in f.items()) + f"; off the curve is beyond {num(p['off_the_curve_is_a_factor_beyond'], '.2f')}") + f": {p['reading']}")
+        p = res["prediction_4"]
+        lines.append("prediction_4: " + "; ".join(f"{t['time_fs']:g} fs: 12 fs model {num(t['error_12fs_A'])} A ({num(t['share_of_rollouts_intact_12fs'], '.2f')} intact), "
+                                                  f"15 fs model {num(t['error_15fs_A'])} A ({num(t['share_of_rollouts_intact_15fs'], '.2f')} intact), {t['values']} values in {t['molecules']} molecules"
+                                                  for t in p.get("times", [])) + f": {p['reading']}")
+    return lines
 
 
 if __name__ == "__main__":

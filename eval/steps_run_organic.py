@@ -20,11 +20,15 @@ molecules they never saw (the split of our first 8 fs model, which the set keeps
 
 Checks, printed and stored in the file:
   - the model's own step is the step of its config (the stepping function refuses otherwise);
-  - after one step from a true state the model is closer to the true next state than the molecule moved, for
-    hydrogens and for heavier atoms, positions and momenta (limit: 0.5 of the movement; a wrong mass scaling of
-    the targets would give 0.7 or more for the heavier atoms);
+  - wiring: for the heavier atoms, the model's movement over one step and its momentum after it are the true ones
+    times a factor near 1 (the best single factor has to lie between 0.5 and 2). A wrong mass scaling of the
+    targets, or a model that predicts the change of momentum read as one that predicts the momentum, gives a
+    factor of about 0.3 or 3.5 for carbon. This does not depend on how accurate the model is;
   - the same state twice gives the same result (limit 1e-5, as eval/vib_run_organic.py);
-  - every single step returned numbers; rollouts that stop being numbers are listed (not a failure of the file).
+  - every single step returned numbers.
+Reported and not judged (a model with a long step may be right and still inaccurate): the size of the one-step
+mistake against what happened during the step, for hydrogens and heavier atoms (root mean square over the three
+components of every atom); and the rollouts that stopped being numbers or raised an error, which are listed.
 Exit code 0 if the checks pass, 1 if one fails (the file is written either way, with the checks in it).
 
 Runs in the training environment (env_train.sh), one graphics card:
@@ -45,7 +49,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 SAVE_FS = 1.0                # spacing of the saved true path
-SHARE_LIMIT = 0.5            # one-step mistake as a share of what happened during the step
+FACTOR_RANGE = (0.5, 2.0)    # wiring: the best single factor between the model's and the true movement and momentum of the heavier atoms
 TWICE_LIMIT = 1e-5
 
 
@@ -108,7 +112,7 @@ def run(F, step_fs, z, one_step_every_fs=5.0, one_step_last_fs=195.0, start_time
         if (s + 1) % 20 == 0 or s + 1 == S:
             log(f"single steps: {s + 1}/{S} starts, {time.time() - t0:.0f} s")
 
-    # ---- check: the one-step mistake against what happened during the step
+    # ---- the one-step mistake against what happened during the step (reported), and the wiring check
     f0 = np.array([index(t) for t in one_times])
     true_q, true_p, start_q, start_p = Tq[f0 + per][:, :S], Tp[f0 + per][:, :S], Tq[f0][:, :S], Tp[f0][:, :S]
     c1 = {}
@@ -120,12 +124,20 @@ def run(F, step_fs, z, one_step_every_fs=5.0, one_step_last_fs=195.0, start_time
                     "momentum_mistake": rms(one_p[m] - true_p[m]), "momentum_changed_by": rms(true_p[m] - start_p[m]), "momentum_size": rms(true_p[m])}
         c1[name]["position_share"] = c1[name]["position_mistake_A"] / c1[name]["moved_A"]
         c1[name]["momentum_share"] = c1[name]["momentum_mistake"] / c1[name]["momentum_size"]
-        log(f"check, {name}: position mistake {c1[name]['position_mistake_A']:.2e} A against {c1[name]['moved_A']:.2e} A moved "
+        log(f"one step, {name}: position mistake {c1[name]['position_mistake_A']:.2e} A against {c1[name]['moved_A']:.2e} A moved "
             f"({c1[name]['position_share']:.3f} of it); momentum mistake {c1[name]['momentum_share']:.3f} of the momentum size")
     real = np.broadcast_to((numbers[:S] > 0)[None, :, :, None], one_q.shape)
     finite = bool(np.isfinite(one_q[real]).all() and np.isfinite(one_p[real]).all())
-    small = bool(finite and all(np.isfinite(v["position_share"]) and v["position_share"] < SHARE_LIMIT and v["momentum_share"] < SHARE_LIMIT for v in c1.values()))
-    log(f"check, every single step returned numbers and the one-step mistake is below {SHARE_LIMIT} of the movement and of the momentum: {'PASS' if small else 'FAIL'}")
+    log(f"check, every single step returned numbers: {'PASS' if finite else 'FAIL'}")
+    heavy = np.broadcast_to((numbers[:S] > 1)[None, :, :, None], true_q.shape)
+    factors, wired = {}, finite
+    if finite and heavy.any():
+        mq, tq = (one_q - start_q)[heavy], (true_q - start_q)[heavy]          # the model's and the true movement over the step
+        mp, tp = one_p[heavy], true_p[heavy]
+        factors = {"movement": float((mq * tq).sum() / max((mq * mq).sum(), 1e-300)), "momentum": float((mp * tp).sum() / max((mp * mp).sum(), 1e-300))}
+        wired = bool(all(FACTOR_RANGE[0] < v < FACTOR_RANGE[1] for v in factors.values()))
+        log(f"check, wiring: for the heavier atoms the true movement is {factors['movement']:.3f} times the model's and the true momentum {factors['momentum']:.3f} times the model's "
+            f"(each has to lie between {FACTOR_RANGE[0]} and {FACTOR_RANGE[1]}): {'PASS' if wired else 'FAIL'}")
 
     # ---- check: the same state twice
     n = n_atoms[0]
@@ -149,17 +161,21 @@ def run(F, step_fs, z, one_step_every_fs=5.0, one_step_last_fs=195.0, start_time
             q, p = np.array(Tq[index(ts), s, :n], float), np.array(Tp[index(ts), s, :n], float)
             RQ[ai, 0, s, :n], RP[ai, 0, s, :n] = q, p
             for k in range(1, n_steps + 1):
-                q, p = F(numbers[s, :n], cells[s], q, p)
+                try:
+                    q, p = F(numbers[s, :n], cells[s], q, p)
+                except Exception as e:  # noqa: BLE001  one rollout that cannot go on must not lose the others; it is listed
+                    stopped.append({"start_time_fs": float(ts), "start": int(s), "first_step_that_is_not_a_number": int(k), "the_model_raised": f"{type(e).__name__}: {str(e)[:200]}"})
+                    break
                 if not (np.isfinite(q).all() and np.isfinite(p).all()):
                     stopped.append({"start_time_fs": float(ts), "start": int(s), "first_step_that_is_not_a_number": int(k)})
                     break
                 RQ[ai, k, s, :n], RP[ai, k, s, :n] = q, p
         log(f"rollouts from {ts:g} fs: {S} starts x {n_steps} steps, {time.time() - t0:.0f} s since the first")
     if stopped:
-        log(f"{len(stopped)} rollout(s) stopped being a number: {stopped[:10]}{' ...' if len(stopped) > 10 else ''}")
-    checks = {"one_step_mistake": c1, "one_step_mistake_is_small": small, "same_state_twice_agrees": twice,
-              "same_state_twice_largest_difference": {"position_relative": twice_q, "momentum_share_of_spread": twice_p},
-              "rollouts_that_stopped_being_numbers": stopped, "passed": bool(small and twice)}
+        log(f"{len(stopped)} of {A * S} rollout(s) stopped being a number or raised an error: {stopped[:10]}{' ...' if len(stopped) > 10 else ''}")
+    checks = {"one_step_mistake": c1, "every_single_step_returned_numbers": finite, "wiring_factors_of_the_heavier_atoms": factors, "wiring_is_right": wired,
+              "same_state_twice_agrees": twice, "same_state_twice_largest_difference": {"position_relative": twice_q, "momentum_share_of_spread": twice_p},
+              "rollouts_that_stopped_being_numbers": stopped, "passed": bool(finite and wired and twice)}
     q0 = RQ[:, 0].copy()
     arrays = {"step_fs": step_fs, "starts": S, "one_times_fs": one_times, "one_q": one_q, "one_p": one_p,
               "start_times_fs": start_times, "roll_steps": n_steps, "roll_dq": (RQ - q0[:, None]).astype(np.float32), "roll_p": RP.astype(np.float32), "roll_q0": q0}
@@ -256,19 +272,51 @@ def selftest():
                     and chk["one_step_mistake"]["hydrogens"]["position_share"] < 1e-6)
     ok &= check("the model is given each molecule's own atoms and its own box", set(calls) >= {(5, 50.0), (3, 51.0), (8, 52.0), (4, 53.0), (5, 54.0)})
 
-    # a model that does not move the atoms: the one-step mistake equals the movement, and the check fails
+    # the model is fed its own output: a model that adds 0.001 A to every x at each step is 0.001 x k off after k steps
+    # only if step k starts from the state of step k - 1 (the potential does not depend on where the molecule is)
+    def shifted(numbers, cell, q, p):
+        q1, p1 = exact(4.0)(numbers, cell, q, p)
+        return q1 + np.array([1e-3, 0.0, 0.0]), p1
+    arr, chk = run(shifted, 4.0, z, one_step_last_fs=20.0, start_times_fs=(0.0, 3.0), rollout_fs=40.0, log=quiet)
+    RQ, _ = read_rollouts(arr)
+    off = np.array([np.nanmax(np.abs(RQ[1, k, 2, :8] - z["q"][10 + 3 + 4 * k, 2, :8] - np.array([1e-3 * k, 0.0, 0.0]))) for k in range(11)])
+    ok &= check(f"a model that shifts every atom by 0.001 A per step: after k steps the rollout is the true state shifted by 0.001 x k (largest difference {off.max():.1e} A), so each step starts from the model's own last state",
+                off.max() < 2e-6 and chk["passed"])
+
+    # a model that does not move the atoms: reported (the mistake equals the movement); its wiring factor for the movement is 0 over 0, so the check fails
     still = lambda numbers, cell, q, p: (np.array(q, float), np.array(p, float))      # noqa: E731
     arr, chk = run(still, 4.0, z, one_step_last_fs=20.0, rollout_fs=40.0, log=quiet)
-    ok &= check(f"a model that leaves every atom where it is: position mistake {chk['one_step_mistake']['hydrogens']['position_share']:.2f} of the movement; the check fails",
-                abs(chk["one_step_mistake"]["hydrogens"]["position_share"] - 1.0) < 1e-9 and not chk["one_step_mistake_is_small"] and not chk["passed"])
+    ok &= check(f"a model that leaves every atom where it is: position mistake {chk['one_step_mistake']['hydrogens']['position_share']:.2f} of the movement (reported); the wiring check fails",
+                abs(chk["one_step_mistake"]["hydrogens"]["position_share"] - 1.0) < 1e-9 and not chk["wiring_is_right"] and not chk["passed"])
 
     # a model whose momenta lack the mass scaling for the heavier atoms (p / sqrt(m) in place of p)
     def unscaled(numbers, cell, q, p):
         q1, p1 = exact(4.0)(numbers, cell, q, p)
         return q1, p1 / np.sqrt(ase.Atoms(numbers=numbers).get_masses())[:, None]
     arr, chk = run(unscaled, 4.0, z, one_step_last_fs=20.0, rollout_fs=40.0, log=quiet)
-    ok &= check(f"a model whose momenta lack the mass scaling: momentum mistake {chk['one_step_mistake']['heavier atoms']['momentum_share']:.2f} of the size for the heavier atoms; the check fails",
-                chk["one_step_mistake"]["heavier atoms"]["momentum_share"] > 0.7 and not chk["passed"])
+    f = chk["wiring_factors_of_the_heavier_atoms"]
+    ok &= check(f"a model whose momenta lack the mass scaling: the true momentum of the heavier atoms is {f['momentum']:.2f} times the model's (sqrt of the mass, 3.4 to 4); the wiring check fails",
+                3.3 < f["momentum"] < 4.1 and abs(f["movement"] - 1) < 1e-6 and not chk["wiring_is_right"] and not chk["passed"])
+
+    # a momentum model read as a model that predicts the change: p0 + (p_out - p0) x sqrt(m) in place of p_out x sqrt(m)
+    def as_change(numbers, cell, q, p):
+        q1, p1 = exact(4.0)(numbers, cell, q, p)
+        sm = np.sqrt(ase.Atoms(numbers=numbers).get_masses())[:, None]
+        return q1, np.asarray(p) + (p1 / sm - np.asarray(p)) * sm
+    arr, chk = run(as_change, 4.0, z, one_step_last_fs=20.0, rollout_fs=40.0, log=quiet)
+    ok &= check(f"a momentum model read as one that predicts the change: wiring factor of the momentum {chk['wiring_factors_of_the_heavier_atoms']['momentum']:.2f}; the wiring check fails", not chk["wiring_is_right"] and not chk["passed"])
+
+    # an inaccurate but rightly wired model (noise of 0.6 of every movement and momentum; the old limit of 0.5 on the mistake would have failed it)
+    nrng = np.random.default_rng(5)
+
+    def weak(numbers, cell, q, p):
+        q1, p1 = exact(4.0)(numbers, cell, q, p)
+        return q1 + 0.6 * (q1 - q) * nrng.normal(size=q1.shape), p1 * (1 + 0.6 * nrng.normal(size=p1.shape))
+    arr, chk = run(weak, 4.0, z, one_step_last_fs=20.0, rollout_fs=40.0, log=quiet)
+    twice_only = [k for k in ("every_single_step_returned_numbers", "wiring_is_right") if not chk[k]]
+    ok &= check(f"an inaccurate model that is wired rightly (mistake {chk['one_step_mistake']['heavier atoms']['position_share']:.2f} of the movement, {chk['one_step_mistake']['heavier atoms']['momentum_share']:.2f} of the momentum): "
+                f"wiring factors {chk['wiring_factors_of_the_heavier_atoms']['movement']:.2f} and {chk['wiring_factors_of_the_heavier_atoms']['momentum']:.2f}; the wiring check passes",
+                twice_only == [] and chk["one_step_mistake"]["heavier atoms"]["momentum_share"] > 0.5)
 
     # a model that gives another result the second time
     count = [0]
@@ -302,6 +350,26 @@ def selftest():
     ok &= check(f"a rollout that stops being a number at its third step: listed ({st}), its first two steps kept, the rest empty, other rollouts complete, file checks still pass",
                 st == [{"start_time_fs": 0.0, "start": 2, "first_step_that_is_not_a_number": 3}] and np.isfinite(RQ[0, :3, 2, :8]).all() and np.isnan(RQ[0, 3:, 2, :8]).all()
                 and np.isfinite(RQ[0, :, 0, :5]).all() and chk["passed"])
+
+    # a model that raises an error in one rollout
+    seen2 = {}
+
+    def raises(numbers, cell, q, p):
+        if len(numbers) == 3 and seen2.get("rolling"):
+            seen2["n"] = seen2.get("n", 0) + 1
+            if seen2["n"] == 2:
+                raise RuntimeError("made-up fault")
+        return exact(4.0)(numbers, cell, q, p)
+
+    def log2(text):
+        if text.startswith("check, the same state twice"):
+            seen2["rolling"] = True
+    arr, chk = run(raises, 4.0, z, one_step_last_fs=20.0, start_times_fs=(0.0,), rollout_fs=40.0, log=log2)
+    RQ, _ = read_rollouts(arr)
+    st = chk["rollouts_that_stopped_being_numbers"]
+    ok &= check("a model that raises an error at the second step of one rollout: that rollout is listed with the error and keeps its first step, the others are complete",
+                len(st) == 1 and st[0]["start"] == 1 and st[0]["first_step_that_is_not_a_number"] == 2 and "made-up fault" in st[0]["the_model_raised"]
+                and np.isfinite(RQ[0, :2, 1, :3]).all() and np.isnan(RQ[0, 2:, 1, :3]).all() and np.isfinite(RQ[0, :, 0, :5]).all() and chk["passed"])
 
     # saving and reading back
     import tempfile

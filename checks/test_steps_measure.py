@@ -11,7 +11,11 @@ the true path plus an error of each bond's length built by a known law:
             is the step, every step adds the same amount, so after k steps the error is k x eps x cos(place);
             for other bonds the additions point different ways and stay small;
   "noise"   every step adds eps x a random number (no dependence on the place): the error grows as sqrt(k) for
-            every bond alike.
+            every bond alike;
+  "gap"     as "noise", but twice as large for the bonds with a cycle near 12 fs, in every model, and growing
+            with the square of the model's step: a difference between the two groups of bonds that has nothing to
+            do with being in line;
+  "slow"    every bond swings 0.5 in 100 too slowly, the same for all bonds: a timing error, nothing adds up in line.
 """
 import os
 import sys
@@ -27,8 +31,11 @@ D0, SWING = 1.09, 0.05
 TIMES = np.arange(-60.0, 421.0, 1.0)
 START_TIMES = (0.0, 3.0, 6.0, 9.0)
 ONE_TIMES = np.arange(0.0, 41.0, 5.0)
-CH_NEAR, CH_FAR = (11.9, 12.0, 12.1), (10.9, 13.2, 13.3)
-NH_NEAR, NH_FAR = (10.9, 11.0, 11.1), (10.3, 11.7, 11.8)
+CH_NEAR, CH_FAR, CH_MIX = (11.9, 12.0, 12.1), (10.9, 13.2, 13.3), (11.9, 12.33, 12.55)       # 12.33: neither near nor far; 12.55: just far
+NH_NEAR, NH_FAR, NH_MIX = (10.9, 11.0, 11.1), (10.3, 11.7, 11.8), (11.0, 11.7, 11.8)
+STEPS = (4, 8, 9, 11, 12, 15, 16, 32)
+ALL = "all molecules"
+UNSEEN = "molecules never seen in training"
 
 
 def check(text, cond):
@@ -37,12 +44,8 @@ def check(text, cond):
 
 
 def world(rng, n_ch=30, n_nh=18):
-    """The true paths. Molecules alternate: three near bonds, three far bonds, or a mix. Three states per molecule."""
-    specs = []
-    for i in range(n_ch):
-        specs.append((6, [CH_NEAR, CH_FAR, (CH_NEAR[0], CH_FAR[0], CH_NEAR[2])][i % 3]))
-    for i in range(n_nh):
-        specs.append((7, [NH_NEAR, NH_FAR, (NH_NEAR[1], NH_FAR[1], NH_FAR[2])][i % 3]))
+    """The true paths. Three kinds of molecule in turn: three near bonds, three far bonds, a mix. Three states each."""
+    specs = [(6, (CH_NEAR, CH_FAR, CH_MIX)[i % 3]) for i in range(n_ch)] + [(7, (NH_NEAR, NH_FAR, NH_MIX)[i % 3]) for i in range(n_nh)]
     S = 3 * len(specs)
     q = np.zeros((len(TIMES), S, 4, 3)); p = np.zeros_like(q)
     numbers = np.zeros((S, 4), int); cyc = np.zeros((S, 3)); ph = np.zeros((S, 3)); molecule, split = [], []
@@ -65,31 +68,61 @@ def place(cyc, ph, t):
     return (t / cyc + ph) % 1.0
 
 
-def fake_run(z, cyc, ph, step, law, eps, rng, rollout_fs=300.0, change=False, one_eps=None):
-    """A made-up model's file in the layout of eval/steps_run_organic.py."""
+def law_errors(z, cyc, ph, step, law, eps, rng, K):
+    """The error of every bond's length at every step of every rollout: [A, K + 1, S, 3]."""
+    S = cyc.shape[0]
+    E = np.zeros((len(START_TIMES), K + 1, S, 3))
+    near12 = (z["numbers"][:, :1] == 6) & (np.abs(cyc - 12.0) <= 0.2)
+    for a, ts in enumerate(START_TIMES):
+        for k in range(1, K + 1):
+            t = ts + (k - 1) * step
+            if law == "adds":
+                add = eps * np.cos(vb.TWO_PI * place(cyc, ph, t))
+            elif law == "noise":
+                add = eps * rng.normal(size=(S, 3))
+            elif law == "gap":
+                add = eps * (step / 12.0) ** 2 * np.where(near12, 2.0, 1.0) * rng.normal(size=(S, 3))
+            else:
+                add = 0.0
+            E[a, k] = E[a, k - 1] + add
+        if law == "slow":                                     # the model's bond is where the true bond was 0.5 in 100 of the elapsed time earlier
+            for k in range(K + 1):
+                t = ts + k * step
+                E[a, k] = SWING * (np.cos(vb.TWO_PI * ((t - 0.005 * k * step) / cyc + ph)) - np.cos(vb.TWO_PI * (t / cyc + ph)))
+    return E
+
+
+def fake_run(z, cyc, ph, step, law, eps, rng, rollout_fs=300.0, change=False, one_eps=None, broken=()):
+    """A made-up model's file in the layout of eval/steps_run_organic.py. broken: starts whose rollouts come apart
+    (one bond 1 A off) from step 3 on."""
     S = z["numbers"].shape[0]
     i0 = int(np.argmin(np.abs(TIMES))); per = int(step); K = int(rollout_fs // step)
     A = len(START_TIMES)
+    E = law_errors(z, cyc, ph, step, law, eps, rng, K)
     RQ = np.zeros((A, K + 1, S, 4, 3)); RP = np.zeros_like(RQ)
     for a, ts in enumerate(START_TIMES):
-        e = np.zeros((S, 3))
         for k in range(K + 1):
             t = ts + k * step
             RQ[a, k] = z["q"][i0 + int(t)]; RP[a, k] = z["p"][i0 + int(t)]
             for b in range(3):
-                RQ[a, k, :, 1 + b, b] += e[:, b]
-            e = e + (eps * np.cos(vb.TWO_PI * place(cyc, ph, t)) if law == "adds" else eps * rng.normal(size=(S, 3)) if law == "noise" else 0.0)
+                RQ[a, k, :, 1 + b, b] += E[a, k, :, b]
+    for s in broken:
+        RQ[:, 3:, s, 1, 0] += 1.0
     one_eps = eps if one_eps is None else one_eps
     one_q = np.zeros((len(ONE_TIMES), S, 4, 3)); one_p = np.zeros_like(one_q)
     for i, t in enumerate(ONE_TIMES):
         one_q[i] = z["q"][i0 + int(t) + per]; one_p[i] = z["p"][i0 + int(t) + per]
-        e = one_eps * np.cos(vb.TWO_PI * place(cyc, ph, t)) if law == "adds" else one_eps * rng.normal(size=(S, 3)) if law == "noise" else np.zeros((S, 3))
+        e = one_eps * np.cos(vb.TWO_PI * place(cyc, ph, t)) if law == "adds" else one_eps * rng.normal(size=(S, 3)) if law in ("noise", "gap") else np.zeros((S, 3))
         for b in range(3):
             one_q[i, :, 1 + b, b] += e[:, b]
     q0 = RQ[:, 0].copy()
     return {"step_fs": float(step), "starts": S, "one_times_fs": ONE_TIMES, "one_q": one_q, "one_p": one_p, "start_times_fs": np.array(START_TIMES), "roll_steps": K,
             "roll_dq": (RQ - q0[:, None]).astype(np.float32), "roll_p": RP.astype(np.float32), "roll_q0": q0,
-            "checks": {"passed": True}, "model": {"predicts_the_change_of_momentum": change}, "path": f"made-up {step:g} fs {law}{' change' if change else ''}"}
+            "checks": {"passed": True}, "model": {"predicts_the_change_of_momentum": change}, "path": f"made-up {step:g} fs {law}{' change' if change else ''}", "law_errors": E}
+
+
+def rms(a):
+    return float(np.sqrt(np.mean(np.asarray(a, float) ** 2)))
 
 
 def main():
@@ -98,6 +131,9 @@ def main():
     quiet = lambda *a, **k: None      # noqa: E731
     z, cyc, ph = world(rng)
     S = z["numbers"].shape[0]
+    flat_cyc = cyc.reshape(-1); heavy = np.repeat(z["numbers"][:, 0], 3)
+    mol_of_bond = np.repeat(np.arange(S) // 3, 3); unseen_bond = mol_of_bond % 2 == 1
+    near_ch = (heavy == 6) & (np.abs(flat_cyc - 12.0) <= 0.2); far_ch = (heavy == 6) & (np.abs(flat_cyc - 12.0) >= 0.5)
 
     # ---- names and JSON
     ok &= check("kinds: C4-H1 and C3-H1 are C-H, N3-H1 is N-H, O2-H1 is O-H, O1-C3 and C4-C4 are bonds between heavier atoms",
@@ -105,15 +141,16 @@ def main():
     ok &= check("values that are not numbers become null in the output", sa.clean({"a": np.array([1.0, np.nan]), 2: np.float64("inf"), "c": np.bool_(True), "d": np.int64(3)}) == {"a": [1.0, None], "2": None, "c": True, "d": 3})
 
     # ---- the bonds from the true paths
-    T = sa.prepare_truth(z, [8.0, 9.0, 11.0, 12.0, 15.0, 16.0], START_TIMES, workers=1, log=quiet)
-    flat_cyc = cyc.reshape(-1); heavy = np.repeat(z["numbers"][:, 0], 3)
+    T = sa.prepare_truth(z, [float(s) for s in STEPS], START_TIMES, workers=1, log=quiet)
     ok &= check(f"{len(T['kind'])} bonds found ({S} starts x 3), kinds by the heavy atom, three bonds per start in the order of the hydrogens",
                 len(T["kind"]) == 3 * S and all(T["rows"][s] == slice(3 * s, 3 * s + 3) for s in range(S))
-                and np.array_equal(T["kind"], np.where(heavy == 6, "C-H", "N-H")) and np.array_equal(T["start"], np.repeat(np.arange(S), 3)))
+                and np.array_equal(T["kind"], np.where(heavy == 6, "C-H", "N-H")) and np.array_equal(T["start"], np.repeat(np.arange(S), 3)) and np.array_equal(T["mol"], mol_of_bond)
+                and np.array_equal(T["start_mol"], np.arange(S) // 3))
     ok &= check(f"cycle times recovered (largest difference {np.abs(T['cycle'] - flat_cyc).max():.3f} fs), every bond usable", np.abs(T["cycle"] - flat_cyc).max() < 0.05 and T["usable"].all())
     want = np.stack([place(cyc, ph, t).reshape(-1) for t in START_TIMES])
     diff = np.abs((T["place_at_start"] - want + 0.5) % 1.0 - 0.5)
-    ok &= check(f"the place of the swing at each of the four start times is the made-up one (largest difference {diff.max():.3f} of a cycle)", T["place_at_start"].shape == (4, 3 * S) and diff.max() < 0.02)
+    ok &= check(f"the place of the swing at each of the four start times is the made-up one (largest difference {diff.max():.3f} of a cycle; the four differ, so a wrong start time would show)",
+                T["place_at_start"].shape == (4, 3 * S) and diff.max() < 0.02 and np.abs((want[1] - want[0] + 0.5) % 1.0 - 0.5).min() > 0.2)
     i12 = T["steps_fs"].index(12.0)
     exact12 = np.abs(flat_cyc - 12.0) < 0.04
     ok &= check(f"steps in line with a 12 fs step: bonds with a cycle of 12.0 fs at least 15, bonds of 10.9 fs at most 2 "
@@ -139,6 +176,14 @@ def main():
                 intact[1, :5, 7].all() and not intact[1, 5:, 7].any() and np.isfinite(err[1, :5, r7]).all() and np.isnan(err[1, 5:, r7]).all()
                 and intact[2, :9, 20].all() and not intact[2, 9:, 20].any() and np.isnan(err[2, 9:, r20]).all() and np.isfinite(err[2, :9, r20]).all()
                 and intact.sum() == intact.size - 21 - 17 and np.isfinite(err[0]).all())
+    ok &= check(f"share of rollouts intact at step 10 among the molecules of starts 6 to 8 and 18 to 20: {sa.intact_share(intact, 10, T, np.array([2, 6])):.4f} (22 of 24)",
+                abs(sa.intact_share(intact, 10, T, np.array([2, 6])) - 22 / 24) < 1e-12 and sa.intact_share(intact, 4, T, np.array([2, 6])) == 1.0)
+    # the errors of a made-up law come back bond by bond, step by step and start time by start time
+    run = fake_run(z, cyc, ph, 9, "adds", 0.002, rng)
+    err, _, one, _ = sa.bond_errors(run, z, T)
+    want_err = run["law_errors"].reshape(4, -1, 3 * S)
+    ok &= check(f"a made-up law: the measured error of every bond at every step and start time is the one put in (largest difference {np.abs(err - want_err).max():.1e} A)",
+                err.shape == want_err.shape and np.abs(err - want_err).max() < 2e-7)
 
     # ---- the typical error and its drawings, against plain loops
     M = len(T["molecules"])
@@ -162,104 +207,181 @@ def main():
 
     # ---- the whole analysis: every step adds an error that depends on the place of the swing
     eps = 0.002
-    law_runs = [fake_run(z, cyc, ph, s, "adds", eps, rng, one_eps=1e-4 * s ** 1.5) for s in (8, 9, 11, 12, 15, 16)]
+    law_runs = [fake_run(z, cyc, ph, s, "adds", eps, rng, one_eps=1e-4 * s ** 1.5) for s in STEPS]
+    by_step = {r["step_fs"]: r for r in law_runs}
     out = sa.analyse(z, law_runs, workers=1, n_draws=300, log=quiet)
-    res = out["by_molecules"]["all molecules"]
+    res = out["by_molecules"][ALL]
     p1, p2 = res["prediction_1"], res["prediction_2"]
     m12 = p1["models"]["12"]
-    # after 10 steps a bond exactly in line has 10 x eps x cos(place): over all places, 10 x eps / sqrt(2)
-    ok &= check(f"errors that add up in line: C-H bonds near 12 fs have {m12['near_A']:.4f} A after 10 steps of the 12 fs model (10 x eps / sqrt 2 = {10 * eps / np.sqrt(2):.4f}), far ones {m12['far_A']:.4f}; "
-                f"in the 9 fs model {p1['models']['9']['near_A']:.4f} and {p1['models']['9']['far_A']:.4f}",
-                abs(m12["near_A"] / (10 * eps / np.sqrt(2)) - 1) < 0.12 and m12["far_A"] < 0.3 * m12["near_A"] and p1["models"]["9"]["near_A"] < 0.3 * m12["near_A"])
-    ok &= check(f"prediction 1 reads 'held' (statistic {p1['statistic_A']:+.4f} +- {p1['statistic_uncertainty_A']:.4f} A; {p1['near_bonds']} near and {p1['far_bonds']} far bonds; ratio {m12['ratio']:.2f} against {p1['models']['15']['ratio']:.2f} at 15 fs)",
-                p1["reading"] == "held" and p1["near_bonds"] == 150 and p1["far_bonds"] == 120 and m12["ratio"] > 3 and p1["models"]["15"]["ratio"] < 0.5 * m12["ratio"])
-    ok &= check(f"prediction 2 (N-H, 11 fs) reads 'held' ({p2['statistic_A']:+.4f} +- {p2['statistic_uncertainty_A']:.4f} A; {p2['near_bonds']} near, {p2['far_bonds']} far)",
-                p2["reading"] == "held" and p2["near_bonds"] == 72 and p2["far_bonds"] == 90 and p2["models"]["11"]["near_A"] > 1.5 * p2["models"]["11"]["far_A"])
-    look = res["models"]["12 fs"]["direct_look"]
+
+    def hand_typical(step, k, sel):
+        return rms(by_step[step]["law_errors"][:, k].reshape(4, -1)[:, sel])
+    hn, hf = hand_typical(12.0, 10, near_ch), hand_typical(12.0, 10, far_ch)
+    ok &= check(f"prediction 1, 12 fs model after exactly 10 steps: near {m12['near_A']:.6f} A, far {m12['far_A']:.6f} A; by hand from the law {hn:.6f} and {hf:.6f} "
+                f"(after 9 steps it would be {hand_typical(12.0, 9, near_ch):.6f}); {p1['near_bonds']} near and {p1['far_bonds']} far bonds of {p1['usable_bonds_of_the_kind']}",
+                abs(m12["near_A"] - hn) < 1e-6 and abs(m12["far_A"] - hf) < 1e-6 and abs(hn - hand_typical(12.0, 9, near_ch)) > 1e-3
+                and p1["near_bonds"] == 120 and p1["far_bonds"] == 120 and p1["usable_bonds_of_the_kind"] == 270 and m12["near_molecules"] == 20 and m12["near_values"] == 480)
+    Dh = {s: hand_typical(s, 10, near_ch) - hand_typical(s, 10, far_ch) for s in (9.0, 12.0, 15.0)}
+    Rh = {s: hand_typical(s, 10, near_ch) / hand_typical(s, 10, far_ch) for s in (9.0, 12.0, 15.0)}
+    worse_d = max((9.0, 15.0), key=lambda s: Dh[s]); worse_r = max((9.0, 15.0), key=lambda s: Rh[s])
+    ok &= check(f"prediction 1, the statistic of the difference is D(12) - the LARGER of D(9), D(15): {p1['difference']['statistic_A']:+.6f} A (by hand {Dh[12.0] - Dh[worse_d]:+.6f}; with the smaller it would be {Dh[12.0] - min(Dh[9.0], Dh[15.0]):+.6f}); "
+                f"of the ratio: {p1['ratio']['statistic_as_a_factor']:.3f} (by hand {Rh[12.0] / Rh[worse_r]:.3f})",
+                abs(p1["difference"]["statistic_A"] - (Dh[12.0] - Dh[worse_d])) < 1e-6 and p1["difference"]["larger_D_is_that_of_the_model_of_fs"] == worse_d and abs(Dh[9.0] - Dh[15.0]) > 1e-5
+                and abs(p1["ratio"]["statistic_as_a_factor"] / (Rh[12.0] / Rh[worse_r]) - 1) < 1e-4 and p1["ratio"]["larger_ratio_is_that_of_the_model_of_fs"] == worse_r)
+    # the uncertainty of D of one model against drawings made here, with another seed
+    brng = np.random.default_rng(77); e10 = by_step[12.0]["law_errors"][:, 10].reshape(4, -1); Dd = []
+    for _ in range(400):
+        pick = brng.integers(0, 48, 48)
+        w = np.bincount(pick, minlength=48)[mol_of_bond]
+        Dd.append(np.sqrt((w[near_ch] * e10[:, near_ch] ** 2).sum() / (4 * w[near_ch].sum())) - np.sqrt((w[far_ch] * e10[:, far_ch] ** 2).sum() / (4 * w[far_ch].sum())))
+    ok &= check(f"the uncertainty of D of the 12 fs model: {m12['difference_uncertainty_A']:.6f} A; from drawings of the molecules made here with another seed {np.std(Dd, ddof=1):.6f}",
+                abs(m12["difference_uncertainty_A"] / np.std(Dd, ddof=1) - 1) < 0.25)
+    ok &= check(f"prediction 1 reads 'held' on both statistics (difference {p1['difference']['reading']}, ratio {p1['ratio']['reading']}); prediction 2 (N-H, 11 fs) too "
+                f"({p2['near_bonds']} near and {p2['far_bonds']} far bonds in {p2['models']['11']['near_molecules']} and {p2['models']['11']['far_molecules']} molecules)",
+                p1["reading"] == "held" and p1["difference"]["reading"] == "held" and p1["ratio"]["reading"] == "held" and p2["reading"] == "held"
+                and p2["near_bonds"] == 72 and p2["far_bonds"] == 90 and p2["models"]["11"]["near_molecules"] == 12 and m12["share_of_rollouts_intact"] == 1.0)
+    un = out["by_molecules"][UNSEEN]
+    ok &= check(f"the 24 molecules never seen: prediction 1 by hand too ({un['prediction_1']['models']['12']['near_A']:.6f} A against {hand_typical(12.0, 10, near_ch & unseen_bond):.6f}; "
+                f"{un['prediction_1']['near_bonds']} near bonds in {un['prediction_1']['models']['12']['near_molecules']} molecules); prediction 2 has its near bonds in "
+                f"{un['prediction_2']['models']['11']['near_molecules']} molecules and gives no reading",
+                un["molecules"] == 24 and un["of_which_never_seen_in_training"] == 24 and abs(un["prediction_1"]["models"]["12"]["near_A"] - hand_typical(12.0, 10, near_ch & unseen_bond)) < 1e-6
+                and un["prediction_1"]["near_bonds"] == 60 and un["prediction_1"]["models"]["12"]["near_molecules"] == 10 and un["prediction_1"]["difference"]["reading"] == "held"
+                and un["prediction_1"]["reading"] == ("held" if un["prediction_1"]["ratio"]["reading"] == "held" else "undecided")
+                and un["prediction_2"]["models"]["11"]["near_molecules"] == 6 and un["prediction_2"]["reading"].startswith("no reading: fewer than 8 molecules")
+                and un["prediction_2"]["difference"]["reading"] == "held")
+    look = res["models"]["12 fs"]["by_starting_place"]
     inl = look[f"C-H, in line with this step for {sa.IN_LINE} steps or more"]["by_steps"]; outl = look[f"C-H, in line for {sa.OUT_OF_LINE} steps or fewer"]["by_steps"]
-    ok &= check(f"the direct look, 12 fs model: for C-H bonds in line the part of the error that follows the starting place grows with the steps "
+    ok &= check(f"by the starting place, 12 fs model: for C-H bonds in line the part of the error that follows the starting place grows with the steps "
                 f"({inl[0]['once_A']:.4f}, {inl[4]['once_A']:.4f}, {inl[9]['once_A']:.4f} A after 1, 5, 10 steps; eps = {eps}); for bonds out of line it stays below 4 x eps ({max(r['once_A'] for r in outl):.4f})",
-                abs(inl[0]["once_A"] / eps - 1) < 0.1 and abs(inl[4]["once_A"] / (5 * eps) - 1) < 0.15 and inl[9]["once_A"] > 7 * eps and max(r["once_A"] for r in outl) < 4 * eps
+                abs(inl[0]["once_A"] / eps - 1) < 0.1 and abs(inl[4]["once_A"] / (5 * eps) - 1) < 0.2 and inl[9]["once_A"] > 6 * eps and max(r["once_A"] for r in outl) < 4 * eps
                 and inl[9]["once_A"] > 5 * inl[9]["once_uncertainty_A"])
-    look9 = res["models"]["9 fs"]["direct_look"]["C-H, all"]["by_steps"]
-    ok &= check(f"the direct look, 9 fs model, all C-H bonds: no growth (largest {max(r['once_A'] for r in look9):.4f} A)", max(r["once_A"] for r in look9) < 2.5 * eps)
     p3 = res["prediction_3"]["C-H"]
-    ok &= check(f"prediction 3 on one-step errors made as 1e-4 x step^1.5: held, power {p3['power_of_the_step']:.2f}, the 11 and 12 fs models within {max(abs(p3['factor_from_the_line'][k] - 1) for k in ('11', '12')):.2f} of the line",
-                p3["reading"] == "held" and abs(p3["power_of_the_step"] - 1.5) < 0.1 and all(abs(p3["factor_from_the_line"][k] - 1) < 0.1 for k in ("11", "12")))
+    ok &= check(f"prediction 3 on one-step errors made as 1e-4 x step^1.5: held, the 11 and 12 fs models within {max(abs(p3['factor_from_the_curve'][k] - 1) for k in ('11', '12')):.3f} of the curve",
+                p3["reading"] == "held" and all(abs(p3["factor_from_the_curve"][k] - 1) < 0.05 for k in ("11", "12")) and p3["curve_through_the_models_of_fs"] == [4.0, 8.0, 9.0, 15.0, 16.0, 32.0])
     one12 = res["one_step"]["12"]["C-H"]
     ok &= check(f"one-step error of the 12 fs model, C-H: {one12['error_A']:.5f} A (made as 1e-4 x 12^1.5 x cos(place): {1e-4 * 12 ** 1.5 / np.sqrt(2):.5f}); {one12['values']} values",
                 abs(one12["error_A"] / (1e-4 * 12 ** 1.5 / np.sqrt(2)) - 1) < 0.1 and one12["values"] == len(ONE_TIMES) * 270)
     hpos = res["one_step"]["12"]["position of hydrogens"]
     ok &= check(f"one-step position error of the hydrogens: {hpos['error_A']:.5f} A (the bond errors are along the bonds, so the same size over C-H and N-H together)",
                 abs(hpos["error_A"] / (1e-4 * 12 ** 1.5 / np.sqrt(2)) - 1) < 0.1 and res["one_step"]["12"]["position of heavier atoms"]["error_A"] == 0.0)
-    unseen = out["by_molecules"]["molecules never seen in training"]
-    ok &= check(f"the same for the 24 molecules never seen: prediction 1 {unseen['prediction_1']['reading']}, with about half the values ({unseen['prediction_1']['models']['12']['near_values']} of {m12['near_values']})",
-                unseen["molecules"] == 24 and unseen["prediction_1"]["reading"] == "held" and 0.35 < unseen["prediction_1"]["models"]["12"]["near_values"] / m12["near_values"] < 0.65
-                and unseen["prediction_1"]["near_bonds"] == 75 and unseen["prediction_1"]["far_bonds"] == 60)
     cur = res["models"]["12 fs"]["curves"]
     g_in = cur["groups"][f"C-H, in line with this step for {sa.IN_LINE} steps or more"]
-    ok &= check(f"curves, 12 fs model: {cur['rollouts_intact'][0]} of {cur['rollouts']} rollouts intact at the start and {cur['rollouts_intact'][-1]} at the end; the in-line C-H curve rises from 0 to {g_in['error_A'][20]:.4f} A at step 20",
-                cur["rollouts"] == 4 * S and cur["rollouts_intact"][0] == 4 * S and g_in["error_A"][0] == 0.0 and g_in["error_A"][20] > 10 * eps and len(g_in["error_A"]) == 26 and g_in["uncertainty_A"][20] > 0)
+    ok &= check(f"curves, 12 fs model: {cur['rollouts_intact'][0]} of {cur['rollouts']} rollouts intact at the start and {cur['rollouts_intact'][-1]} at the end; the in-line C-H curve rises from 0 to {g_in['error_A'][20]:.4f} A at step 20; "
+                f"in the never-seen half {un['models']['12 fs']['curves']['rollouts']} rollouts and {un['models']['12 fs']['curves']['groups']['C-H, all']['bonds']} C-H bonds",
+                cur["rollouts"] == 4 * S and cur["rollouts_intact"][0] == 4 * S and g_in["error_A"][0] == 0.0 and g_in["error_A"][20] > 10 * eps and len(g_in["error_A"]) == 26 and g_in["uncertainty_A"][20] > 0
+                and un["models"]["12 fs"]["curves"]["rollouts"] == 2 * S and un["models"]["12 fs"]["curves"]["groups"]["C-H, all"]["bonds"] == 135 and cur["groups"]["C-H, all"]["bonds"] == 270)
+    ok &= check("the summary lines can be made from the output, and name the readings", any("prediction_1" in line and "held" in line for line in sa.summary(out)) and len(sa.summary(out)) > 12)
 
-    # ---- the same with errors that do not depend on the place: nothing may read as "held"
-    noise_runs = [fake_run(z, cyc, ph, s, "noise", eps, rng) for s in (8, 9, 11, 12, 15, 16)]
-    out_n = sa.analyse(z, noise_runs, workers=1, n_draws=300, log=quiet)
-    rn = out_n["by_molecules"]["all molecules"]
+    # ---- errors that do not depend on the place: nothing may read as "held"
+    noise_runs = [fake_run(z, cyc, ph, s, "noise", eps, rng) for s in STEPS]
+    rn = sa.analyse(z, noise_runs, workers=1, n_draws=300, log=quiet)["by_molecules"][ALL]
     n12 = rn["prediction_1"]["models"]["12"]
     ok &= check(f"errors that do not depend on the place: near and far alike ({n12['near_A']:.4f} and {n12['far_A']:.4f} A after 10 steps; eps x sqrt 10 = {eps * np.sqrt(10):.4f}); "
                 f"predictions 1 and 2 do not read 'held' ({rn['prediction_1']['reading']}, {rn['prediction_2']['reading']})",
-                abs(n12["near_A"] / (eps * np.sqrt(10)) - 1) < 0.1 and abs(n12["ratio"] - 1) < 0.1 and rn["prediction_1"]["reading"] != "held" and rn["prediction_2"]["reading"] != "held")
-    lk = rn["models"]["12 fs"]["direct_look"][f"C-H, in line with this step for {sa.IN_LINE} steps or more"]["by_steps"]
-    ok &= check(f"and the direct look shows no pattern beyond its uncertainty at 10 steps ({lk[9]['once_A']:.4f} +- {lk[9]['once_uncertainty_A']:.4f} A)", lk[9]["once_A"] < 3 * lk[9]["once_uncertainty_A"])
+                abs(n12["near_A"] / (eps * np.sqrt(10)) - 1) < 0.1 and abs(n12["ratio"] - 1) < 0.12 and rn["prediction_1"]["reading"] != "held" and rn["prediction_2"]["reading"] != "held")
     cn = rn["models"]["12 fs"]["curves"]["groups"]["C-H, all"]
     ok &= check(f"curves: the error grows as the square root of the steps ({cn['error_A'][4]:.4f}, {cn['error_A'][16]:.4f} A after 4 and 16 steps; made as {eps * 2:.4f} and {eps * 4:.4f})",
                 abs(cn["error_A"][4] / (2 * eps) - 1) < 0.08 and abs(cn["error_A"][16] / (4 * eps) - 1) < 0.08)
-    # prediction 4: equal noise per step gives the 12 fs model 15 steps and the 15 fs model 12 steps in 180 fs: sqrt(15/12) = 1.118 times the error
-    p4 = rn["prediction_4"]
-    ok &= check(f"prediction 4 at the times both models reach {[t['time_fs'] for t in p4['times']]}: 12 fs model {p4['times'][-1]['error_12fs_A']:.4f} A, 15 fs model {p4['times'][-1]['error_15fs_A']:.4f} A "
-                f"(made as {eps * np.sqrt(15):.4f} and {eps * np.sqrt(12):.4f}); the 12 fs model is worse by more than twice the uncertainty: failed",
-                [t["time_fs"] for t in p4["times"]] == [60.0, 120.0, 180.0] and abs(p4["times"][-1]["error_12fs_A"] / (eps * np.sqrt(15)) - 1) < 0.08
-                and abs(p4["times"][-1]["error_15fs_A"] / (eps * np.sqrt(12)) - 1) < 0.08 and p4["reading"] == "failed")
-    quiet12 = [r if r["step_fs"] != 12 else fake_run(z, cyc, ph, 12, "noise", eps * np.sqrt(12 / 15), rng) for r in noise_runs]
-    p4b = sa.analyse(z, quiet12, workers=1, n_draws=300, log=quiet)["by_molecules"]["all molecules"]["prediction_4"]
-    ok &= check(f"prediction 4 with the two models made equally good at 180 fs ({p4b['times'][-1]['difference_A']:+.5f} +- {p4b['times'][-1]['difference_uncertainty_A']:.5f} A): held", p4b["reading"] == "held")
 
-    # ---- prediction 3 with a jump at 12 fs, and with a gentle curve and no jump
+    # ---- a timing error that is the same for all bonds: nothing adds up in line, yet the starting place shows a growing pattern
+    slow_runs = [fake_run(z, cyc, ph, s, "slow", 0.0, rng) for s in STEPS]
+    rs = sa.analyse(z, slow_runs, workers=1, n_draws=300, log=quiet)["by_molecules"][ALL]
+    s12 = rs["prediction_1"]["models"]["12"]
+    sl = rs["models"]["12 fs"]["by_starting_place"][f"C-H, in line with this step for {sa.IN_LINE} steps or more"]["by_steps"]
+    ok &= check(f"every bond 0.5 in 100 too slow: near and far bonds have errors of the same size after 10 steps of the 12 fs model (ratio {s12['ratio']:.2f}); predictions 1 and 2 do not read 'held' "
+                f"({rs['prediction_1']['reading']}, {rs['prediction_2']['reading']})",
+                abs(s12["ratio"] - 1) < 0.25 and rs["prediction_1"]["reading"] != "held" and rs["prediction_2"]["reading"] != "held")
+    ok &= check(f"and yet 'by the starting place' grows for the bonds in line ({sl[0]['once_A']:.4f}, {sl[4]['once_A']:.4f}, {sl[9]['once_A']:.4f} A after 1, 5, 10 steps): this is why it is a description and not evidence",
+                sl[9]["once_A"] > 4 * sl[0]["once_A"] and sl[9]["once_A"] > 3 * sl[9]["once_uncertainty_A"])
+
+    # ---- a difference between the two groups of bonds that is there in every model and grows with the step
+    gap_runs = [fake_run(z, cyc, ph, s, "gap", eps, rng) for s in STEPS]
+    rg = sa.analyse(z, gap_runs, workers=1, n_draws=300, log=quiet)["by_molecules"][ALL]["prediction_1"]
+    ok &= check(f"near bonds twice as bad in every model, errors growing with the step: ratios {rg['models']['9']['ratio']:.2f}, {rg['models']['12']['ratio']:.2f}, {rg['models']['15']['ratio']:.2f} at 9, 12, 15 fs; "
+                f"the difference reads '{rg['difference']['reading']}' ({rg['difference']['statistic_A']:+.4f} +- {rg['difference']['uncertainty_A']:.4f} A: D is largest for the 15 fs model, only because its errors are larger), "
+                f"the ratio '{rg['ratio']['reading']}' (factor {rg['ratio']['statistic_as_a_factor']:.2f}); neither reads 'held', and the prediction is their common reading or undecided ('{rg['reading']}')",
+                all(abs(rg["models"][k]["ratio"] - 2.0) < 0.3 for k in ("9", "12", "15")) and rg["difference"]["larger_D_is_that_of_the_model_of_fs"] == 15.0
+                and rg["difference"]["statistic_A"] < 0 and rg["difference"]["reading"] != "held" and rg["ratio"]["reading"] != "held" and abs(np.log(rg["ratio"]["statistic_as_a_factor"])) < 0.3
+                and rg["reading"] in ("undecided", "failed") and rg["reading"] == (rg["difference"]["reading"] if rg["difference"]["reading"] == rg["ratio"]["reading"] else "undecided"))
+
+    # ---- rollouts that come apart
+    apart9 = [r if r["step_fs"] != 9 else fake_run(z, cyc, ph, 9, "adds", eps, rng, broken=range(0, S, 5)) for r in law_runs]
+    ra = sa.analyse(z, apart9, workers=1, n_draws=300, log=quiet)["by_molecules"][ALL]["prediction_1"]
+    ok &= check(f"one rollout in five of the 9 fs model comes apart at step 3: share intact after 10 steps {ra['models']['9']['share_of_rollouts_intact']:.2f}; prediction 1 gives no reading and says why",
+                abs(ra["models"]["9"]["share_of_rollouts_intact"] - (1 - len(range(0, S, 5)) / S)) < 1e-9 and ra["reading"].startswith("no reading: fewer than 0.9 of the rollouts") and "[9.0]" in ra["reading"])
+
+    # ---- prediction 4, on arrays made here
+    Dall = {"mols": np.arange(M), "draws": rng.integers(0, M, size=(300, M))}
+    ch = T["kind"] == "C-H"
+    e12 = rng.normal(size=(4, 26, 3 * S)) * 0.004; e15 = rng.normal(size=(4, 21, 3 * S)) * 0.004
+    e12[:, 5] *= 0.25; e12[:, 15] *= 2.0                      # the 12 fs model: better at 60 fs (its step 5), worse at 180 fs (its step 15)
+    full = {12.0: np.ones((4, 26, S), bool), 15.0: np.ones((4, 21, S), bool)}
+    p4 = sa.compare_two({12.0: e12, 15.0: e15}, full, 12.0, 15.0, ch, T, Dall)
+    ok &= check(f"prediction 4 is read at the last time both models reach within 200 fs ({p4['read_at_fs']:g} fs: 12 fs model {p4['times'][-1]['error_12fs_A']:.4f} A, 15 fs model {p4['times'][-1]['error_15fs_A']:.4f} A): failed, "
+                f"although at 60 fs the 12 fs model is the better one ({p4['times'][0]['error_12fs_A']:.4f} against {p4['times'][0]['error_15fs_A']:.4f})",
+                [t["time_fs"] for t in p4["times"]] == [60.0, 120.0, 180.0] and p4["read_at_fs"] == 180.0 and p4["reading"] == "failed" and p4["times"][0]["difference_A"] < 0
+                and abs(p4["times"][-1]["error_12fs_A"] - rms(e12[:, 15][:, ch])) < 1e-12 and abs(p4["times"][-1]["error_15fs_A"] - rms(e15[:, 12][:, ch])) < 1e-12)
+    e12b = e12.copy(); e12b[:, 15] = e12[:, 15] / 2.0
+    gone = np.zeros(3 * S, bool); gone[: 3 * 20] = True       # the bonds of the first 20 starts: no longer used in the 12 fs model, with huge errors in the 15 fs model
+    e12c = e12b.copy(); e12c[:, 15][:, gone] = np.nan
+    e15c = e15.copy(); e15c[:, 12][:, gone] = 0.3
+    p4c = sa.compare_two({12.0: e12c, 15.0: e15c}, full, 12.0, 15.0, ch, T, Dall)
+    keep = ch & ~gone
+    ok &= check(f"prediction 4 uses a bond only where both rollouts are intact: 15 fs model {p4c['times'][-1]['error_15fs_A']:.4f} A over the {p4c['times'][-1]['values']} values both have "
+                f"(by hand {rms(e15[:, 12][:, keep]):.4f}; with its huge errors where the 12 fs model has none it would be {rms(e15c[:, 12][:, ch]):.4f})",
+                abs(p4c["times"][-1]["error_15fs_A"] - rms(e15[:, 12][:, keep])) < 1e-12 and p4c["times"][-1]["values"] == 4 * keep.sum() and p4c["reading"] == "held")
+    part = {12.0: full[12.0].copy(), 15.0: full[15.0]}; part[12.0][:, 6:, : S // 3] = False
+    p4d = sa.compare_two({12.0: e12b, 15.0: e15}, part, 12.0, 15.0, ch, T, Dall)
+    ok &= check(f"prediction 4 with a third of the 12 fs model's rollouts no longer intact at 180 fs (share {p4d['times'][-1]['share_of_rollouts_intact_12fs']:.2f}): no reading, the shares are the result",
+                abs(p4d["times"][-1]["share_of_rollouts_intact_12fs"] - 2 / 3) < 1e-9 and p4d["times"][-1]["share_of_rollouts_intact_15fs"] == 1.0 and p4d["reading"].startswith("no reading: fewer than 0.9"))
+
+    # ---- prediction 3 by itself
     steps = np.array([1.0, 4.0, 8.0, 9.0, 11.0, 12.0, 15.0, 16.0, 32.0, 64.0])
     smooth = 1e-4 * steps ** 1.5
-    j = smooth.copy(); j[steps == 12.0] *= 1.3
-    a, b = sa.smooth_check(steps, smooth), sa.smooth_check(steps, j)
-    ok &= check(f"prediction 3 by itself: a pure power law has no jump; the 12 fs model 1.3 times above it is a jump (factor {b['factor_from_the_line']['12']:.2f}, limit {b['a_jump_is_a_factor_above']:.2f})",
-                a["reading"] == "held" and a["models_with_a_jump_fs"] == [] and b["reading"] == "failed" and b["models_with_a_jump_fs"] == [12.0] and abs(b["factor_from_the_line"]["12"] - 1.3) < 1e-9)
-    bent = 1e-4 * steps ** 1.5 * np.exp(-0.15 * np.log(steps / 11.5) ** 2 * 4)           # a smooth curve that bends: the middle lies above the line through its ends
-    c = sa.smooth_check(steps, bent)
-    ok &= check(f"a smooth curve that bends (11 and 12 fs lie {c['factor_from_the_line']['11']:.2f} and {c['factor_from_the_line']['12']:.2f} times the line, limit {c['a_jump_is_a_factor_above']:.2f}): no jump",
-                c["reading"] == "held" and c["factor_from_the_line"]["12"] > 1.02)
-    ok &= check("prediction 3 without one of the four models of the line: no reading", "no reading" in sa.smooth_check(steps[steps != 16.0], smooth[steps != 16.0])["reading"])
+    up = smooth.copy(); up[steps == 12.0] *= 1.3
+    down = smooth.copy(); down[steps == 12.0] /= 1.3
+    a, b, c = sa.smooth_check(steps, smooth), sa.smooth_check(steps, up), sa.smooth_check(steps, down)
+    ok &= check(f"prediction 3: a pure power law is on the curve; the 12 fs model 1.3 times above it is off (factor {b['factor_from_the_curve']['12']:.2f}, limit {b['off_the_curve_is_a_factor_beyond']:.2f}); "
+                f"1.3 times below it is off too (factor {c['factor_from_the_curve']['12']:.2f})",
+                a["reading"] == "held" and a["models_off_the_curve_fs"] == [] and b["reading"] == "failed" and b["models_off_the_curve_fs"] == [12.0] and abs(b["factor_from_the_curve"]["12"] - 1.3) < 1e-9
+                and c["reading"] == "failed" and c["models_off_the_curve_fs"] == [12.0] and abs(c["factor_from_the_curve"]["12"] - 1 / 1.3) < 1e-9)
+    bend = np.exp(np.log(1e-4) + 1.2 * np.log(steps) + 0.25 * np.log(steps) ** 2)          # the slope changes smoothly from 1.2 to 2.9 between 1 and 32 fs
+    d = sa.smooth_check(steps, bend)
+    line = np.polyfit(np.log([8.0, 9.0, 15.0, 16.0]), np.log(bend[np.isin(steps, [8.0, 9.0, 15.0, 16.0])]), 1)
+    ok &= check(f"a curve whose slope changes smoothly: on the curve (11 and 12 fs at {d['factor_from_the_curve']['11']:.3f} and {d['factor_from_the_curve']['12']:.3f}); "
+                f"a straight line through its neighbours would have put 12 fs at {np.exp(np.log(bend[steps == 12.0][0]) - np.polyval(line, np.log(12.0))):.3f}",
+                d["reading"] == "held" and all(abs(d["factor_from_the_curve"][k] - 1) < 1e-6 for k in ("11", "12")))
+    scatter = smooth * np.where(np.isin(steps, [8.0, 15.0]), 1.12, np.where(np.isin(steps, [9.0, 16.0]), 1 / 1.12, 1.0))     # the six models of the curve scatter by 1.1 themselves
+    e = scatter.copy(); e[steps == 12.0] *= 1.25
+    f = sa.smooth_check(steps, e)
+    ok &= check(f"when the six models of the curve scatter by a factor of {f['largest_factor_of_the_six_from_their_own_curve']:.2f} themselves, a 12 fs model {f['factor_from_the_curve']['12']:.2f} from the curve is not off "
+                f"(limit {f['off_the_curve_is_a_factor_beyond']:.2f}, three times that scatter and more than 1.15)",
+                f["reading"] == "held" and f["off_the_curve_is_a_factor_beyond"] > 1.2 and abs(np.log(f["factor_from_the_curve"]["12"])) > np.log(1.15))
+    ok &= check("prediction 3 without one of the six models of the curve: no reading", "no reading" in sa.smooth_check(steps[steps != 32.0], smooth[steps != 32.0])["reading"])
 
     # ---- the change model stays out of the predictions; refusals
     with_change = law_runs + [fake_run(z, cyc, ph, 12, "noise", 0.05, rng, change=True)]
     out_c = sa.analyse(z, with_change, workers=1, n_draws=300, log=quiet)
-    rc = out_c["by_molecules"]["all molecules"]
+    rc = out_c["by_molecules"][ALL]
     ok &= check("a model that predicts the change of momentum, with large errors, at the same step as a momentum model: predictions 1, 3 and 4 are unchanged; it has its own curves and its own one-step line",
-                rc["prediction_1"]["models"] == res["prediction_1"]["models"] and rc["prediction_3"] == res["prediction_3"] and rc["prediction_4"] == res["prediction_4"]
+                rc["prediction_1"] == res["prediction_1"] and rc["prediction_3"] == res["prediction_3"] and rc["prediction_4"] == res["prediction_4"]
                 and "12 fs, predicts the change of momentum" in rc["models"] and "12" in rc["one_step_of_the_models_that_predict_the_change"]
                 and out_c["models_that_predict_the_change_of_momentum_fs"] == [12.0])
-    for text, runs in (("two runs of the same kind with the same step", law_runs + [fake_run(z, cyc, ph, 12, "exact", 0.0, rng)]),):
-        try:
-            sa.analyse(z, runs, workers=1, n_draws=50, log=quiet); refused = False
-        except AssertionError:
-            refused = True
-        ok &= check(f"refused: {text}", refused)
+    try:
+        sa.analyse(z, law_runs + [fake_run(z, cyc, ph, 12, "exact", 0.0, rng)], workers=1, n_draws=50, log=quiet); refused = False
+    except AssertionError:
+        refused = True
+    ok &= check("refused: two runs of the same kind with the same step", refused)
     other = fake_run(z, cyc, ph, 15, "exact", 0.0, rng); other["start_times_fs"] = np.array([0.0, 3.0, 6.0, 10.0])
     try:
         sa.analyse(z, [law_runs[0], other], workers=1, n_draws=50, log=quiet); refused = False
     except AssertionError:
         refused = True
     ok &= check("refused: runs made with different start times", refused)
-    only = sa.analyse(z, [r for r in law_runs if r["step_fs"] in (11.0, 12.0)], workers=1, n_draws=50, log=quiet)["by_molecules"]["all molecules"]
-    ok &= check("with the comparison models missing, predictions 1, 3 and 4 say so and give no reading",
-                "missing" in only["prediction_1"]["reading"] and "missing" in only["prediction_3"]["C-H"]["reading"] and "missing" in only["prediction_4"]["reading"])
+    only_out = sa.analyse(z, [r for r in law_runs if r["step_fs"] in (11.0, 12.0)], workers=1, n_draws=50, log=quiet)
+    only = only_out["by_molecules"][ALL]
+    ok &= check("with the comparison models missing, predictions 1, 3 and 4 say so and give no reading, and the summary is still made",
+                "missing" in only["prediction_1"]["reading"] and "missing" in only["prediction_3"]["C-H"]["reading"] and "missing" in only["prediction_4"]["reading"] and len(sa.summary(only_out)) > 6)
     print("ALL PASS" if ok else "SOME FAILED")
     return 0 if ok else 1
 

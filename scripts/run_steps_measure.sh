@@ -11,14 +11,17 @@
 #       single steps and rollouts of each named model on its card, each in its own tmux session
 #       (measure_<model>), log results/eval/r15/steps_<model>.log, output results/eval/r15/steps_<model>.npz.
 #       Models: 1 4 8 9 11 12 15 16 32 64 and 1c (the 1 fs model that predicts the change of momentum).
-#       A model is started only if its training is finished (results/runs/<name>/model.pt exists and no session
-#       train_<name> runs on this node), its output does not exist yet and its card is free. The cluster is shared:
-#       read the cards first (nvidia-smi) and name only free ones. If any named model cannot be started, nothing
-#       is started.
+#       A model is started only if its training is finished (results/runs/<name>/model.pt exists, the last line of
+#       its supervisor.log says "finished", whichever node trained it, and no session train_<name> runs on this
+#       node), its output does not exist yet, no other run of it is going (a folder steps_<model>.lock marks one,
+#       also from the other node) and its card is free. The cluster is shared: read the cards first (nvidia-smi)
+#       and name only free ones. If any named model cannot be started, nothing is started.
 #   bash scripts/run_steps_measure.sh analyse
 #       the numbers of the four predictions from all eleven runs: results/eval/r15/steps.json and the lines
 #       printed into results/eval/r15/steps_analyse.log. Refuses unless all eleven runs are there and passed
-#       their own checks. No card.
+#       their own checks. No card. A model whose run cannot be used (its own checks failed, and the reason is
+#       understood) is left out by name: LEAVE_OUT="64" bash scripts/run_steps_measure.sh analyse. A prediction
+#       that needs a model that is left out then says "no reading".
 #
 # Every model gets the same true states (results/eval/r14/organic_truth.npz, R14), the same start times and the
 # same total time; see eval/steps_run_organic.py. The exit code printed at the end of each log is the program's.
@@ -58,6 +61,7 @@ parse() {                                      # fills MODELS and GPUS from <mod
 ready() {                                      # can this model be measured? prints why not
   local m="$1" name; name="$(name_of "$m")"
   [ -f "results/runs/$name/model.pt" ] || { echo "$name: results/runs/$name/model.pt is not there (the training has not finished)"; return 1; }
+  tail -n 1 "results/runs/$name/supervisor.log" 2>/dev/null | grep -q " finished: " || { echo "$name: the last line of results/runs/$name/supervisor.log does not say that the training finished"; return 1; }
   [ -f "configs/$name.yaml" ] || { echo "configs/$name.yaml is missing"; return 1; }
   if tmux has-session -t "=train_$name" 2>/dev/null; then echo "$name: its training session is still running on this node"; return 1; fi
   [ -f "$TRUTH" ] || { echo "$TRUTH (the true paths of R14) is missing"; return 1; }
@@ -95,12 +99,13 @@ elif [ "$STAGE" = "run" ]; then
     ready "$m" || { echo "nothing is started"; exit 1; }
     [ ! -e "$OUT/steps_$tag.npz" ] || { echo "$OUT/steps_$tag.npz exists; nothing is overwritten and nothing is started"; exit 1; }
     if tmux has-session -t "=measure_$tag" 2>/dev/null; then echo "the session measure_$tag is already running; nothing is started"; exit 1; fi
+    [ ! -e "$OUT/steps_$tag.lock" ] || { echo "$OUT/steps_$tag.lock exists: a run of this model is going (on $(cat "$OUT/steps_$tag.lock/host" 2>/dev/null || echo "an unknown node")), or one stopped without tidying up; nothing is started"; exit 1; }
     cards_free "${GPUS[$k]}" || { echo "nothing is started"; exit 1; }
   done
   FAILED=0
   for k in "${!MODELS[@]}"; do
     m="${MODELS[$k]}"; G="${GPUS[$k]}"; name="$(name_of "$m")"; tag="$(tag_of "$m")"
-    if tmux new-session -d -s "measure_$tag" "cd $REPO && bash scripts/run_steps_measure.sh _one $m $G >> $OUT/steps_$tag.log 2>&1"; then
+    if tmux new-session -d -s "measure_$tag" "cd '$REPO' && bash scripts/run_steps_measure.sh _one $m $G >> $OUT/steps_$tag.log 2>&1"; then
       echo "$name: started on card $G (tmux session measure_$tag; log $OUT/steps_$tag.log)"
     else
       echo "$name: tmux could NOT start the session; this model is not being measured"; FAILED=1
@@ -115,6 +120,10 @@ elif [ "$STAGE" = "_one" ]; then               # one model on one card, in the f
   ready "$m" || exit 1
   source scripts/cards.sh
   cards_free "$G" || { echo "$name: nothing is run"; exit 1; }     # looked at again: someone may have taken the card since the stage "run" looked
+  mkdir -p "$OUT"
+  mkdir "$OUT/steps_$tag.lock" 2>/dev/null || { echo "$name: $OUT/steps_$tag.lock exists (another run of this model, perhaps on the other node); nothing is run"; exit 1; }
+  hostname -s > "$OUT/steps_$tag.lock/host"
+  trap 'rm -rf "$OUT/steps_$tag.lock"' EXIT
   CUDA_VISIBLE_DEVICES="$G" python eval/steps_run_organic.py --truth "$TRUTH" --model "results/runs/$name/model.pt" --config "configs/$name.yaml" --out "$OUT/steps_$tag.npz"
   rc=$?
   echo "$(date '+%F %T') $name: exit code $rc"; exit $rc
@@ -122,13 +131,17 @@ elif [ "$STAGE" = "_one" ]; then               # one model on one card, in the f
 elif [ "$STAGE" = "analyse" ]; then
   RUNS=()
   for m in "${ALL[@]}"; do
+    if [[ " ${LEAVE_OUT:-} " == *" $m "* ]]; then echo "left out by name: $(name_of "$m")"; continue; fi
     f="$OUT/steps_$(tag_of "$m").npz"
-    [ -f "$f" ] || { echo "$f is missing: the analysis waits for all eleven runs"; exit 1; }
-    if tmux has-session -t "=measure_$(tag_of "$m")" 2>/dev/null; then echo "the session measure_$(tag_of "$m") is still running"; exit 1; fi
+    [ -f "$f" ] || { echo "$f is missing: the analysis waits for all eleven runs (or name the model in LEAVE_OUT)"; exit 1; }
+    if tmux has-session -t "=measure_$(tag_of "$m")" 2>/dev/null || [ -e "$OUT/steps_$(tag_of "$m").lock" ]; then echo "the run of $(name_of "$m") is still going"; exit 1; fi
     RUNS+=("$f")
   done
+  for m in ${LEAVE_OUT:-}; do [[ " ${ALL[*]} " == *" $m "* ]] || { echo "LEAVE_OUT names '$m', which is no model of this set (models: ${ALL[*]})"; exit 1; }; done
+  [ "${#RUNS[@]}" -gt 0 ] || { echo "no run is left to analyse"; exit 1; }
   [ ! -e "$OUT/steps.json" ] || { echo "$OUT/steps.json exists; nothing is overwritten"; exit 1; }
-  CUDA_VISIBLE_DEVICES="" python eval/steps_analyse_organic.py --truth "$TRUTH" --runs "${RUNS[@]}" --out "$OUT/steps.json" --workers 16 2>&1 | tee -a "$OUT/steps_analyse.log"
+  { echo "== $(date '+%F %T') analysis on $(hostname -s), code version $CODE, left out: ${LEAVE_OUT:-none}"
+    CUDA_VISIBLE_DEVICES="" python eval/steps_analyse_organic.py --truth "$TRUTH" --runs "${RUNS[@]}" --out "$OUT/steps.json" --workers 16; } 2>&1 | tee -a "$OUT/steps_analyse.log"
   rc=${PIPESTATUS[0]}
   echo "$(date '+%F %T') analysis: exit code $rc" | tee -a "$OUT/steps_analyse.log"; exit $rc
 
