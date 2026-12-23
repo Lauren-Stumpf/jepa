@@ -1,6 +1,6 @@
 # R15: does a model's error add up when its step is as long as one swing of a bond?
 
-Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). The six models are part of the set of eleven of `experiments/R12/card.md`, trained on the data of one run of the dynamics (Lauren, 19 Dec: "do data first and then models"); the eleven trainings were started on 22 Dec. The measurement code (this card, "The measurement") was written on 22 Dec while they train; it has not run on a trained model, and it is run on the cluster only with Lauren's go-ahead.
+Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). The six models are part of the set of eleven of `experiments/R12/card.md`, trained on the data of one run of the dynamics (Lauren, 19 Dec: "do data first and then models"); the eleven trainings were started on 22 Dec. The measurement code (this card, "The measurement") was written on 22 Dec while they trained. **Measured on 23 Dec with Lauren's go-ahead: see Result (predictions 1 and 2 undecided with a statistic of zero within its uncertainty, 3 and 4 held).**
 
 **Why this exists.** A bond swings back and forth with a fixed cycle time. If a model's step is as long as one cycle, every step lands the bond on the same part of its swing. If the model's error depends on the part of the swing, the error would then point the same way step after step and add up. With any other step length the landing place moves round the swing and such errors partly cancel. R14 found that none of our existing models has a step that matches a cycle, so they could not show this.
 
@@ -109,7 +109,54 @@ First independent review, 11 Dec, before anything ran: nothing blocking. Taken u
 
 ## Result
 
-No measurement yet (22 Dec): the eleven models are training since 22 Dec, 15:06.
+**Measured on 23 Dec 2026** (Lauren, 23 Dec: "should be able to connect run it"). In one sentence: the failure this card looks for did not show. The models whose step matches a bond's cycle time (12 fs for C-H, 11 fs for N-H) build up bond-length error like their neighbours at 9 and 15 fs do. Predictions 1 and 2 read "undecided" by the rules fixed beforehand, with a statistic of zero within its uncertainty; predictions 3 and 4 held.
+
+**What ran.** torrnode7 only (all cards of torrnode15 were in use by others), code f69a149, after `git pull --ff-only` with no training session running.
+- The eleven trainings had all finished (100 epochs, no error; `experiments/R12/card.md`, "How the eleven trainings ended").
+- `bash scripts/run_steps_measure.sh selftest`: exit code 0 (the runner's self-test, `checks/test_steps_measure.py`, `checks/test_vibrations.py`, `checks/test_vib_cycle_times.py`).
+- `bash scripts/run_steps_measure.sh timing 12:0`: exit code 0, all checks passed.
+- `bash scripts/run_steps_measure.sh run 1:0 1c:1 4:2 8:3 9:4 11:5 12:6 15:7` (21:30), then `run 16:4 32:5 64:6` (21:37) on cards that had become free. Every run ended with exit code 0 and "all checks passed": every single step returned numbers; for the heavier atoms the true movement and the true momentum are 0.997 to 1.000 times the model's in the models of 1 to 16 fs, 0.993 to 0.998 at 32 fs and 0.959 to 0.993 at 64 fs (the check asks for 0.5 to 2.0; it shows that targets, masses and step are wired as trained); the same state given twice returns the same numbers; no rollout was cut short by an error of the program. The 8 to 64 fs runs took 3 to 7 minutes each, the 4 fs run 12, the two 1 fs runs 35.
+- `bash scripts/run_steps_measure.sh analyse` (22:05, processors only): exit code 0. Files: `results/eval/r15/steps_<tag>.npz` and `.log`, `results/eval/r15/steps.json`, `results/eval/r15/steps_analyse.log`.
+
+**Tested on.** R04's 126 starts: 63 states of 21 molecules the models were trained on and 63 states of 21 molecules they never saw. True paths from exact PET-MAD dynamics (R14). From each start, rollouts from the true states at 0, 3, 6 and 9 fs, 300 fs long: 504 rollouts per model. Between 488 and 499 of the 504 were intact at the end (every bond within 0.5 Å of the truth), depending on the model; the 12 fs model 497, the 15 fs model 498.
+
+**Prediction 1 (C-H bonds, 12 fs model): undecided.** Error in bond length after 10 steps, C-H bonds with a cycle within 0.2 fs of 12 fs ("near", 227 bonds in 32 molecules) against those 0.5 fs or more away ("far", 272 bonds in 33 molecules):
+
+| model | near | far | near minus far |
+|---|---|---|---|
+| 9 fs | 0.0124 Å | 0.0103 Å | +0.0021 Å |
+| 12 fs | 0.0220 Å | 0.0171 Å | +0.0050 Å |
+| 15 fs | 0.0255 Å | 0.0204 Å | +0.0051 Å |
+
+The near bonds are harder than the far bonds in every one of the three models, and the 12 fs model's gap is the same as the 15 fs model's. The statistic of the prediction (the 12 fs model's gap minus the larger gap of the two comparison models) is −0.0002 ± 0.0018 Å; as a ratio, 1.03 times the larger ratio (logarithm +0.03 ± 0.08). Both read "undecided": the prediction is not confirmed, and the measured extra is zero within its uncertainty. An extra gap of more than about 0.0034 Å (the statistic plus twice its uncertainty) would have shown; the 12 fs model's error on the near bonds is 0.0220 Å. At least 0.99 of the rollouts that hold these bonds were intact after 10 steps in all three models.
+The gap in the other models, for comparison (same bonds, after 10 steps of each): 1 fs +0.0003, 4 fs +0.0023, 8 fs +0.0010, 11 fs +0.0011, 16 fs +0.0042 Å. So C-H bonds with a cycle near 12 fs are somewhat harder than the others for every step length; that is a property of the bonds.
+
+**Prediction 2 (N-H bonds, 11 fs model): undecided.** Near 11 fs: 37 bonds in 11 molecules; far: 21 bonds in 12 molecules.
+
+| model | near | far | near minus far |
+|---|---|---|---|
+| 9 fs | 0.0199 Å | 0.0227 Å | −0.0029 Å |
+| 11 fs | 0.0250 Å | 0.0244 Å | +0.0005 Å |
+| 15 fs | 0.0277 Å | 0.0356 Å | −0.0079 Å |
+
+Statistic +0.0034 ± 0.0051 Å; ratio 1.17 times the larger ratio (logarithm +0.16 ± 0.22). The sign is the one the prediction named, but the uncertainty is larger than the value: with this few N-H bonds an effect of up to about 0.014 Å could neither be seen nor excluded. All rollouts that hold these bonds were intact after 10 steps.
+
+**Prediction 3 (one-step error grows smoothly, no jump at 11 or 12 fs): held.** Error of C-H bond lengths after one step from true states: 1 fs 0.00013, 4 fs 0.00145, 8 fs 0.00260, 9 fs 0.00285, 11 fs 0.00357, 12 fs 0.00393, 15 fs 0.00491, 16 fs 0.00550, 32 fs 0.01328, 64 fs 0.03712 Å. The 11 and 12 fs models lie 1.01 times above the curve through the 4, 8, 9, 15, 16 and 32 fs models; those six lie within 1.02 of it; "off the curve" was fixed at beyond 1.15. Beside it: N-H 0.98 and 0.99 (the 15 fs model lies 1.21 above its curve there, so the limit for N-H is 1.76), positions of the hydrogens 1.02 and 1.03.
+
+**Prediction 4 (over a rollout the 12 fs model is not worse in C-H bond length than the 15 fs model): held.** All C-H bonds, both rollouts intact: at 60 fs 0.0112 against 0.0109 Å, at 120 fs 0.0201 against 0.0191 Å, at 180 fs 0.0278 against 0.0273 Å (difference +0.0005 ± 0.0009 Å; 3,881 values in 36 molecules; 0.99 of the rollouts intact in both).
+
+**The check on the 21 molecules never seen in training.** Prediction 1: undecided (statistic +0.0016 ± 0.0020 Å; near minus far 9 fs +0.0007, 12 fs +0.0043, 15 fs +0.0027 Å). Prediction 2: no reading (5 and 3 molecules hold the near and the far N-H bonds; at least 8 are needed). Prediction 3: held (C-H 1.01 and 1.03). Prediction 4: held (180 fs: 0.0288 against 0.0286 Å). Nothing in this check differs from the reading over all molecules.
+
+**Descriptions (no verdict was fixed for these).**
+- *The same bonds in three models.* The 377 C-H bonds that stay in line with a 12 fs step for 8 steps or more: after 10 steps 0.0139 Å in the 9 fs model, 0.0217 Å in the 12 fs model and 0.0250 Å in the 15 fs model; after 20 steps 0.0254, 0.0432 and 0.0509 Å. The 12 fs model lies between the other two at every step from 1 to 20. The 59 N-H bonds in line with an 11 fs step: after 10 steps 0.0192 (9 fs), 0.0251 (11 fs) and 0.0294 Å (15 fs), and the 11 fs model lies between the other two at every step from 1 to 20 (uncertainties 0.003 to 0.004 Å, so the three curves overlap).
+- *By the place in the swing at which the rollout started* (Lauren's idea of 10 Dec). For the 377 C-H bonds, a once-per-cycle pattern of the error against the starting place has, after 10 steps, a size of 0.0004 ± 0.0010 Å (9 fs model), 0.0021 ± 0.0011 (11 fs), 0.0020 ± 0.0014 (12 fs) and 0.0025 ± 0.0021 Å (15 fs). Where the rollout starts in the swing matters as little for the 12 fs model as for the others.
+- *Equal time, all step lengths.* Error of all C-H bonds about 180 fs into the rollout: 1 fs 0.0231, 4 fs 0.0241, 8 fs 0.0241 (176 fs), 9 fs 0.0223, 11 fs 0.0248 (176 fs), 12 fs 0.0278, 15 fs 0.0273, 16 fs 0.0292 (176 fs), 32 fs 0.0371 (192 fs), 64 fs 0.0570 Å (192 fs); uncertainties 0.002 to 0.003 Å. From 1 to 16 fs the step length changes this error little: many small steps and few large ones end in nearly the same place.
+- *The two 1 fs models* (momentum against change of momentum; compared only with each other). One step: C-H 0.00013 against 0.00014 Å. After 300 fs: C-H 0.0381 ± 0.0039 against 0.0370 ± 0.0038 Å, N-H 0.0482 ± 0.0045 against 0.0509 ± 0.0062 Å; rollouts intact at the end 488 against 494 of 504. No difference between the two in bond lengths. Their losses weigh momentum and position differently (`experiments/R12/card.md`), which belongs to the choice "predict the change".
+- *One group that stands out, not explained.* In the 11 fs model, the 23 C-H bonds whose own cycle is in line with an 11 fs step (the fastest C-H bonds) have 0.0306 ± 0.0063 Å after 10 steps, against 0.0131 ± 0.0015 Å for the 500 C-H bonds out of line with it. They are already harder after one step (0.0050 against 0.0033 Å), so part of this is the bonds and not the adding up. Whether the rest is the step matching their cycle cannot be read from this run: the analysis does not follow these 23 bonds in the 9, 12 and 15 fs models. This was looked at after the result and is 23 bonds; it is a question, not a finding. Answering it needs one more group in `eval/steps_analyse_organic.py` (a review, then a run on processors from the stored rollouts; no model is run again).
+
+**What this does and does not show.** For C-H bonds, which are well measured (hundreds of bonds, more than 30 molecules), a model stepping once per swing does not build up bond-length error faster than its neighbours: any extra is below about 0.003 to 0.004 Å after 10 steps, against an error of 0.022 Å. For N-H bonds the molecules at hand are too few to say. This holds for these models (one recipe, 100 epochs, trained on exact PET-MAD dynamics), for isolated organic molecules and for bond lengths; it says nothing about quantities that were not measured here (energy, angles) or about condensed systems.
+
+Figure: `r15_step_matches_swing_time.png` (drawn from `steps.json`; on Lauren's laptop in `claude-cluster\r15_results\`, with the script that draws it, `steps.json.gz` and the logs).
 
 **The pairs (computed 11 Dec on torrnode7, 2 hours 10 minutes on six cards; checked 19 Dec with `run_r15.sh check`).**
 - Written: 84,000 training, 10,500 validation and 10,500 test frames for each of 1, 8, 9, 11, 12 and 15 fs (`data/r15/organic<step>`).
@@ -124,3 +171,8 @@ No measurement yet (22 Dec): the eleven models are training since 22 Dec, 15:06.
 - "Our exact dynamics is the authors'": holds at 8 fs for all 52,500 states (typical 0.0000001 Å).
 
 ## Next
+
+1. With Lauren's word: follow the 23 fast C-H bonds that stand out in the 11 fs model in the 9, 12 and 15 fs models too (one more group in `eval/steps_analyse_organic.py`, an independent review, then a run on processors from the stored rollouts). If they are as hard in the other models, the question of this card is closed for C-H; if only the 11 fs model has the gap, it is the first sign of the failure and is looked at with more molecules.
+2. N-H cannot be settled with 37 and 21 bonds. More molecules with N-H bonds would be needed (new true paths and rollouts, no new training).
+3. Parked by Lauren on 8 Dec, to come back to: the energy-sharing check and the control with heavier hydrogens. From 10 Dec: synthetic examples.
+4. Still open from 8 Dec: a 1 fs water model that predicts the full momentum; the organic vibration graphs with the published models (`eval/vib_analyse_organic.py`, review points not yet fixed).

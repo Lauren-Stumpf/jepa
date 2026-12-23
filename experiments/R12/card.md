@@ -172,6 +172,24 @@ Lauren, 19 Dec 2026, in the vibration chat, asked whether to start the single da
 - **The change set, 22 Dec, exit code 0** (`results/make_change_set.log`): `data/organic_steps/organic1_change`, 83,996 / 10,500 / 10,500 frames; read again, the new column differs from the source's by at most 2e-8 and everything else is equal.
 - **The eleven trainings were started on 22 Dec** with `LEFT_OUT_PAIRS=2 bash scripts/launch_steps.sh ...` (`results/launch_steps.log`, exit code 0 on both nodes; all sixteen cards of the two nodes were free): on torrnode7 at 15:06 the models 12, 11, 9, 15, 8, 1, 1c (change) and 4 fs on cards 0 to 7; on torrnode15 at 15:08 the models 16, 32 and 64 fs on cards 0 to 2. Looked at after one minute and again after eight: eleven sessions, each supervisor log says "starting", every card in use by its model (4 to 6 GB), no error in any `train.log`.
 - **The two 1 fs models, what metatrain prints about their data** (the review's remark on the scales): the spread of the stored momentum target is 0.261 (eV u)^(1/2) in the 1 fs set and 0.721 in the change set, because the change set stores the input momentum plus the mass-scaled change. Whether the loss of the change model is scaled by this number or by the spread of the change itself is not printed at the start; to be read from the first epochs' losses of the two models before they are compared.
+- **How the eleven trainings ended (read 23 Dec, 21:25):** all eleven ran their 100 epochs with no error in any `train.log`; each `supervisor.log` ends with "finished", each run folder holds `model.pt`. The eight on torrnode7 ended between 07:29 and 07:33 on 23 Dec (16.4 hours), the three on torrnode15 between 02:57 and 03:17 (about 12 hours). Error on the validation set after the last epoch, as metatrain prints it (momentum in (eV u)^(1/2) per atom, position in Å per atom; the momentum is the mass-scaled one of the stored target):
+
+  | step | momentum | position |
+  |---|---|---|
+  | 1 fs | 0.00324 | 0.00016 |
+  | 4 fs | 0.00989 | 0.00215 |
+  | 8 fs | 0.01508 | 0.00684 |
+  | 9 fs | 0.01633 | 0.00862 |
+  | 11 fs | 0.01851 | 0.01187 |
+  | 12 fs | 0.01924 | 0.01303 |
+  | 15 fs | 0.02380 | 0.01704 |
+  | 16 fs | 0.02538 | 0.01834 |
+  | 32 fs | 0.05358 | 0.04628 |
+  | 64 fs | 0.12428 | 0.13930 |
+  | 1 fs, predicts the change | 0.00351 | 0.00018 |
+
+  The error grows evenly with the step; nothing stands out at 11 or 12 fs in these numbers (they are single steps on the validation pairs, all atoms together).
+- **The two 1 fs models' losses (the open point above).** At the last epoch the two have nearly the same errors (table), but the validation loss is 0.147 for the momentum model and 3.59 for the change model (training loss 0.213 and 2.67). The same error counts 12 to 24 times more in the change model's loss. This is what one expects if metatrain scales the momentum part of the loss by the spread of what the network itself puts out: for the change model that is the change over 1 fs, which is much smaller than the momentum. Not checked in metatrain's code. Consequence: inside the loss the change model weighs momentum error against position error more heavily than the momentum model does. The two are the same recipe as far as the config goes, and this difference in weighting comes with the choice "predict the change"; it is stated wherever the two are compared.
 
 ### The eleven trainings: configs, the change set, the starting script and the comparison with the pairs of 11 Dec (written and reviewed 19 Dec; see Reviews)
 
