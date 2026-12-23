@@ -101,14 +101,15 @@ def value_of(arguments, flag):
 
 def check_runner_arguments(kind, theirs):
     """Stops with a ValueError unless the runner's arguments describe a model run with the rotation on, in a folder that
-    lies in a folder named after the kind. Returns the run's folder."""
+    lies in a folder named after the kind. Returns the run's folder as an absolute path: the runner changes the working
+    folder into the run's folder and stays there, so a relative path would no longer lead to it after the run."""
     if "--selftest" in theirs:
         raise ValueError("--selftest of eval/paper_water.py is not run through this program")
     if value_of(theirs, "--kind") != "flashmd":
         raise ValueError("only model runs have a rotation: --kind flashmd")
     if value_of(theirs, "--rotation") != "on":
         raise ValueError("the rotation has to be on (--rotation on), or its kind does not matter")
-    out_dir = os.path.normpath(value_of(theirs, "--out_dir"))
+    out_dir = os.path.abspath(value_of(theirs, "--out_dir"))
     if os.path.basename(os.path.dirname(out_dir)) != kind:
         raise ValueError(f"the run's folder has to lie in a folder named {kind} (the kind of rotation); got {out_dir}")
     return out_dir
@@ -240,6 +241,8 @@ def selftest():
     refuses(lambda: split_arguments(good), 'no "--"')
     refuses(lambda: split_arguments(["--rotation_kind", "improper", "--"] + good), "an unknown kind before the --")
     refuses(lambda: split_arguments(["--rotation_kind", "proper", "--length_ps", "5", "--"] + good), "anything else before the --")
+    relative = good[:-3] + ["results/rotation_x/proper/m4_Ton_Foff"] + good[-2:]
+    ok(check_runner_arguments("proper", relative) == os.path.join(os.getcwd(), "results/rotation_x/proper/m4_Ton_Foff"), "a relative folder is made absolute before the runner changes the working folder")
     refuses(lambda: check_runner_arguments("mirror", good), "a folder named after another kind")
     refuses(lambda: check_runner_arguments("proper", [a if a != "on" or good[i - 1] != "--rotation" else "off" for i, a in enumerate(good)]), "the rotation off")
     refuses(lambda: check_runner_arguments("proper", ["reference" if a == "flashmd" else a for a in good]), "an ordinary simulation")
