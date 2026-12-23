@@ -160,7 +160,7 @@ elif [ "$STAGE" = "analyse" ]; then
   echo "$(date '+%F %T') analysis: exit code $rc" | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"; exit $rc
 
 elif [ "$STAGE" = "same" ]; then
-  # everything the analysis of 23 Dec (steps.json) holds has to be in a later analysis unchanged; reads two files, writes nothing
+  # everything the analysis of 23 Dec (steps.json) holds has to be in a later analysis unchanged; reads the two files and appends its lines to the later analysis's log
   ANALYSIS_NAME="${ANALYSIS_NAME:-}"
   [[ "$ANALYSIS_NAME" =~ ^steps(_[a-z0-9]+)+$ ]] || { echo "name the later analysis: ANALYSIS_NAME=steps_<name> bash scripts/run_steps_measure.sh same"; exit 1; }
   for f in "$OUT/steps.json" "$OUT/$ANALYSIS_NAME.json"; do [ -f "$f" ] || { echo "$f does not exist; nothing is compared and nothing is written"; exit 1; }; done
