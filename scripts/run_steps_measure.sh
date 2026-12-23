@@ -22,6 +22,12 @@
 #       their own checks. No card. A model whose run cannot be used (its own checks failed, and the reason is
 #       understood) is left out by name: LEAVE_OUT="64" bash scripts/run_steps_measure.sh analyse. A prediction
 #       that needs a model that is left out then says "no reading".
+#       A later analysis of the same runs (code that gives more numbers) gets its own name and never replaces
+#       steps.json: ANALYSIS_NAME=steps_look bash scripts/run_steps_measure.sh analyse writes
+#       results/eval/r15/steps_look.json and steps_look_analyse.log.
+#   ANALYSIS_NAME=steps_look bash scripts/run_steps_measure.sh same
+#       checks that everything steps.json holds is in the later analysis unchanged (checks/compare_steps_json.py);
+#       reads the two files and writes nothing but its lines into the later analysis's log.
 #
 # Every model gets the same true states (results/eval/r14/organic_truth.npz, R14), the same start times and the
 # same total time; see eval/steps_run_organic.py. The exit code printed at the end of each log is the program's.
@@ -34,7 +40,7 @@ TRUTH=results/eval/r14/organic_truth.npz
 name_of() { if [ "$1" = "1c" ]; then echo "flashmd_organic1_steps_change"; else echo "flashmd_organic${1}_steps"; fi; }
 tag_of() { if [ "$1" = "1c" ]; then echo "1fs_change"; else echo "${1}fs"; fi; }
 
-[ -f scripts/cards.sh ] && [ -f eval/steps_run_organic.py ] && [ -f eval/steps_analyse_organic.py ] && [ -f env_train.sh ] || { echo "run this from the repository root"; exit 1; }
+[ -f scripts/cards.sh ] && [ -f eval/steps_run_organic.py ] && [ -f eval/steps_analyse_organic.py ] && [ -f checks/compare_steps_json.py ] && [ -f env_train.sh ] || { echo "run this from the repository root"; exit 1; }
 REPO="$(pwd)"
 CODE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && CODE="$CODE with uncommitted changes"
@@ -69,7 +75,7 @@ ready() {                                      # can this model be measured? pri
 
 if [ "$STAGE" = "selftest" ]; then
   rc=0
-  for t in "eval/steps_run_organic.py --selftest" "checks/test_steps_measure.py" "checks/test_vibrations.py" "checks/test_vib_cycle_times.py"; do
+  for t in "eval/steps_run_organic.py --selftest" "checks/test_steps_measure.py" "checks/test_vibrations.py" "checks/test_vib_cycle_times.py" "checks/compare_steps_json.py --selftest"; do
     CUDA_VISIBLE_DEVICES="" python $t > "/tmp/steps_measure_selftest_$$.log" 2>&1; r=$?
     echo "$t: exit code $r; last line: $(tail -n 1 "/tmp/steps_measure_selftest_$$.log")"
     [ $r -eq 0 ] || { rc=1; tail -n 30 "/tmp/steps_measure_selftest_$$.log"; }
@@ -144,12 +150,23 @@ elif [ "$STAGE" = "analyse" ]; then
   done
   for m in ${LEAVE_OUT:-}; do [[ " ${ALL[*]} " == *" $m "* ]] || { echo "LEAVE_OUT names '$m', which is no model of this set (models: ${ALL[*]})"; exit 1; }; done
   [ "${#RUNS[@]}" -gt 0 ] || { echo "no run is left to analyse"; exit 1; }
-  [ ! -e "$OUT/steps.json" ] || { echo "$OUT/steps.json exists; nothing is overwritten"; exit 1; }
-  { echo "== $(date '+%F %T') analysis on $(hostname -s), code version $CODE, left out: ${LEAVE_OUT:-none}"
-    CUDA_VISIBLE_DEVICES="" python eval/steps_analyse_organic.py --truth "$TRUTH" --runs "${RUNS[@]}" --out "$OUT/steps.json" --workers 16; } 2>&1 | tee -a "$OUT/steps_analyse.log"
+  ANALYSIS_NAME="${ANALYSIS_NAME:-steps}"                      # the analysis writes $OUT/<name>.json and <name>_analyse.log; "steps" is the analysis of 23 Dec
+  [[ "$ANALYSIS_NAME" =~ ^steps[a-z0-9_]*$ ]] || { echo "ANALYSIS_NAME has to be 'steps' or 'steps' followed by small letters, digits and underscores (it is '$ANALYSIS_NAME')"; exit 1; }
+  for m in "${ALL[@]}"; do [ "$ANALYSIS_NAME" != "steps_$(tag_of "$m")" ] || { echo "ANALYSIS_NAME '$ANALYSIS_NAME' is the name of a run's files"; exit 1; }; done
+  [ ! -e "$OUT/$ANALYSIS_NAME.json" ] || { echo "$OUT/$ANALYSIS_NAME.json exists; nothing is overwritten"; exit 1; }
+  { echo "== $(date '+%F %T') analysis '$ANALYSIS_NAME' on $(hostname -s), code version $CODE, left out: ${LEAVE_OUT:-none}"
+    CUDA_VISIBLE_DEVICES="" python eval/steps_analyse_organic.py --truth "$TRUTH" --runs "${RUNS[@]}" --out "$OUT/$ANALYSIS_NAME.json" --workers 16; } 2>&1 | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"
   rc=${PIPESTATUS[0]}
-  echo "$(date '+%F %T') analysis: exit code $rc" | tee -a "$OUT/steps_analyse.log"; exit $rc
+  echo "$(date '+%F %T') analysis: exit code $rc" | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"; exit $rc
+
+elif [ "$STAGE" = "same" ]; then
+  # everything the analysis of 23 Dec (steps.json) holds has to be in a later analysis unchanged; reads two files, writes nothing
+  ANALYSIS_NAME="${ANALYSIS_NAME:-}"
+  [[ "$ANALYSIS_NAME" =~ ^steps[a-z0-9_]+$ ]] || { echo "name the later analysis: ANALYSIS_NAME=steps_<name> bash scripts/run_steps_measure.sh same"; exit 1; }
+  python checks/compare_steps_json.py "$OUT/steps.json" "$OUT/$ANALYSIS_NAME.json" 2>&1 | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"
+  rc=${PIPESTATUS[0]}
+  echo "$(date '+%F %T') comparison with steps.json: exit code $rc" | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"; exit $rc
 
 else
-  echo "usage: bash scripts/run_steps_measure.sh selftest | timing <model>:<card> | run <model>:<card> ... | analyse   (models: ${ALL[*]})"; exit 1
+  echo "usage: bash scripts/run_steps_measure.sh selftest | timing <model>:<card> | run <model>:<card> ... | analyse | same   (models: ${ALL[*]})"; exit 1
 fi

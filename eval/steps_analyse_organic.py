@@ -59,6 +59,15 @@ quarter of a cycle of the same place of its swing). Then, for every model:
            model, for the C-H bonds in line with a 12 fs step and the N-H bonds in line with an 11 fs step for 8
            steps or more. With each curve: how many of the rollouts that hold such bonds are still intact.
 
+  the look at the fast C-H bonds (added 23 Dec 2026, AFTER the result; a question, not a prediction)
+      In the 11 fs model the C-H bonds in line with its step for 8 steps or more (23 bonds) had a much larger
+      error after 10 steps than the C-H bonds out of line with it. The look follows the same two groups of bonds
+      (in line with an 11 fs step for 8 steps or more; for 2 steps or fewer) in the 9 and 15 fs models, with the
+      statistic and the reading rules of predictions 1 and 2: the 11 fs model's gap minus the larger gap of the
+      two comparison models, and the same as a ratio. The reading is after 10 steps; after 1, 5 and 20 steps the
+      same numbers are given as a description. Because the group was picked for standing out in the 11 fs model,
+      "held" here is a reason to test on new molecules and not a finding.
+
 Which reading counts: the one over all 42 molecules. The numbers for the 21 molecules never seen in training are
 given beside it; they have half the molecules and are a check, not a second reading.
 
@@ -92,6 +101,8 @@ CURVE_THROUGH = (4.0, 8.0, 9.0, 15.0, 16.0, 32.0)
 MIN_MOLECULES = 8                 # predictions 1 and 2: molecules that hold the near bonds, and the far bonds
 INTACT_SHARE = 0.9                # predictions 1, 2 and 4: share of rollouts that have to be intact where they are read
 WAVE_STEPS = 20
+LOOK = ("C-H", 11.0)                # the look of 23 Dec 2026: C-H bonds in line with an 11 fs step, in the 11 fs model against 9 and 15 fs
+LOOK_ALSO_AFTER = (1, 5, 20)        # the look is read after STEP_CHECKED steps; these are given beside it as a description
 HEAVY = "bond between heavier atoms"
 
 
@@ -292,10 +303,32 @@ def intact_share(intact, k, T, mols, bonds=None):
 
 
 def prediction_in_line(E, I, T, kind, target_fs, controls, Dr, k=STEP_CHECKED):
-    """Predictions 1 and 2. E: {step: err array}, I: {step: intact array} for the models that predict the momentum."""
+    """Predictions 1 and 2. E: {step: err array}, I: {step: intact array} for the models that predict the momentum.
+    near: usable bonds of the kind with a cycle time within NEAR_FS of the step; far: FAR_FS or more away."""
     sel = (T["kind"] == kind) & T["usable"]
     near = sel & (np.abs(T["cycle"] - target_fs) <= NEAR_FS)
     far = sel & (np.abs(T["cycle"] - target_fs) >= FAR_FS)
+    return two_groups(E, I, T, kind, sel, near, far, target_fs, controls, Dr, k)
+
+
+def look_in_line(E, I, T, kind, target_fs, controls, Dr, k=STEP_CHECKED):
+    """A look decided AFTER the result of 23 Dec 2026 (experiments/R15/card.md, "The look at the fast C-H bonds").
+    The same statistic and reading as predictions 1 and 2, but the two groups are the groups of the curves:
+    "near" = usable bonds of the kind that stay in line with a step of target_fs for IN_LINE steps or more,
+    "far" = those in line with it for OUT_OF_LINE steps or fewer. The same bonds in every model."""
+    sel = (T["kind"] == kind) & T["usable"]
+    sil = T["steps_in_line"][:, T["steps_fs"].index(float(target_fs))]
+    near = sel & (sil >= IN_LINE)
+    far = sel & (sil <= OUT_OF_LINE)
+    out = two_groups(E, I, T, kind, sel, near, far, target_fs, controls, Dr, k)
+    out["near_is"] = f"usable {kind} bonds in line with a {target_fs:g} fs step for {IN_LINE} steps or more"
+    out["far_is"] = f"usable {kind} bonds in line with a {target_fs:g} fs step for {OUT_OF_LINE} steps or fewer"
+    return out
+
+
+def two_groups(E, I, T, kind, sel, near, far, target_fs, controls, Dr, k=STEP_CHECKED):
+    """Two groups of bonds (masks near, far; sel: the bonds they were chosen from) in the model of target_fs against
+    the same two groups in the comparison models, after k steps: the numbers and the reading of predictions 1 and 2."""
     here = np.isin(T["mol"], Dr["mols"])                       # the bonds of the molecules that are looked at
     out = {"bonds": kind, "step_of_the_model_in_line_fs": target_fs, "comparison_models_fs": list(controls), "after_steps": k,
            "near_bonds": int((near & here).sum()), "far_bonds": int((far & here).sum()),
@@ -447,16 +480,21 @@ def by_starting_place(err, groups, T, molecules_used, steps=WAVE_STEPS):
 def groups_for(T, step_index):
     """The groups of bonds drawn for one model. By kind; by how long they stay in line with THIS model's step; and,
     the same bonds in every model, by how long they stay in line with a 12 fs step (C-H) and an 11 fs step (N-H):
-    these last are the curves that are compared between the model in line and the 9 and 15 fs models."""
+    these last are the curves that are compared between the model in line and the 9 and 15 fs models.
+    Added 23 Dec 2026 for the look at the fast C-H bonds: the C-H bonds in line with an 11 fs step for IN_LINE
+    steps or more, and those in line with it for OUT_OF_LINE steps or fewer (the same bonds in every model)."""
     sil = T["steps_in_line"][:, step_index]
     g = {}
-    for kind, fixed in (("C-H", 12.0), ("N-H", 11.0), ("O-H", None)):
+    for kind, fixed_steps in (("C-H", (12.0, 11.0)), ("N-H", (11.0,)), ("O-H", ())):
         sel = T["kind"] == kind
         g[f"{kind}, all"] = sel
         g[f"{kind}, in line with this step for {IN_LINE} steps or more"] = sel & T["usable"] & (sil >= IN_LINE)
         g[f"{kind}, in line for {OUT_OF_LINE} steps or fewer"] = sel & T["usable"] & (sil <= OUT_OF_LINE)
-        if fixed is not None:
-            g[f"{kind}, in line with a {fixed:g} fs step for {IN_LINE} steps or more (the same bonds in every model)"] = sel & T["usable"] & (T["steps_in_line"][:, T["steps_fs"].index(fixed)] >= IN_LINE)
+        for fixed in fixed_steps:
+            fixed_sil = T["steps_in_line"][:, T["steps_fs"].index(fixed)]
+            g[f"{kind}, in line with a {fixed:g} fs step for {IN_LINE} steps or more (the same bonds in every model)"] = sel & T["usable"] & (fixed_sil >= IN_LINE)
+            if (kind, fixed) == LOOK:                           # the counterpart of the look of 23 Dec; the groups of 22 Dec are left as they were
+                g[f"{kind}, in line with a {fixed:g} fs step for {OUT_OF_LINE} steps or fewer (the same bonds in every model)"] = sel & T["usable"] & (fixed_sil <= OUT_OF_LINE)
     g["bonds between heavier atoms, all"] = T["kind"] == HEAVY
     return g
 
@@ -508,6 +546,10 @@ def analyse(z, runs, workers=1, n_draws=1000, seed=0, log=print):
                "one_step": table,
                "prediction_3": {kind: smooth_check(sorted(momentum), [table[f"{s:g}"][kind]["error_A"] for s in sorted(momentum)]) for kind in ("C-H", "N-H", "position of hydrogens")},
                "prediction_4": compare_two(Em, Im, 12.0, 15.0, T["kind"] == "C-H", T, d),
+               "look_fast_c_h": {"what": "decided after the result of 23 Dec 2026, so not a prediction: the C-H bonds in line with an 11 fs step, in the 11 fs model against the same bonds in the 9 and 15 fs models",
+                                 "read_after_steps": STEP_CHECKED,
+                                 "reading_after_10_steps": look_in_line(Em, Im, T, LOOK[0], LOOK[1], (9.0, 15.0), d),
+                                 "description_after_other_steps": {str(k): look_in_line(Em, Im, T, LOOK[0], LOOK[1], (9.0, 15.0), d, k=k) for k in LOOK_ALSO_AFTER}},
                "models": {}}
         for (s, is_change), err in E.items():
             g = groups_for(T, T["steps_fs"].index(s))
@@ -582,6 +624,18 @@ def summary(out):
             f = p.get("factor_from_the_curve")
             lines.append(f"prediction_3 ({kind}{'' if kind == 'C-H' else ', beside it'}): " + ("no curve" if f is None else "one-step error as a factor of the curve through 4, 8, 9, 15, 16 and 32 fs: "
                          + ", ".join(f"{k} fs {num(v, '.2f')}" for k, v in f.items() if 4.0 <= float(k) <= 32.0) + f"; off the curve is beyond {num(p['off_the_curve_is_a_factor_beyond'], '.2f')}") + f": {p['reading']}")
+        look = res.get("look_fast_c_h")
+        if look:
+            for label, p in [(f"after {look['read_after_steps']} steps (the reading)", look["reading_after_10_steps"])] + [(f"after {k} steps (description)", q) for k, q in look["description_after_other_steps"].items()]:
+                line = f"look at the fast C-H bonds, {label}: {p['near_bonds']} bonds in line with an 11 fs step, {p['far_bonds']} out of line: {p['reading']}"
+                for s_, m in p["models"].items():
+                    if float(s_) in (9.0, 11.0, 12.0, 15.0):
+                        line += f" | {s_} fs model: in line {num(m['near_A'])} A ({m['near_molecules']} molecules), out of line {num(m['far_A'])} A ({m['far_molecules']} molecules), gap {num(m['difference_A'], '+.4f')} +- {num(m['difference_uncertainty_A'])} A, ratio {num(m['ratio'], '.2f')}"
+                if "difference" in p:
+                    d, r = p["difference"], p["ratio"]
+                    line += (f" | gap(11) - larger gap (that of the {d['larger_D_is_that_of_the_model_of_fs']:g} fs model) = {num(d['statistic_A'], '+.4f')} +- {num(d['uncertainty_A'])} A: {d['reading']}; "
+                             f"ratio: {num(r['statistic_as_a_factor'], '.2f')} times the larger ratio (logarithm {num(r['its_logarithm'], '+.3f')} +- {num(r['uncertainty_of_the_logarithm'], '.3f')}): {r['reading']}")
+                lines.append(line)
         p = res["prediction_4"]
         lines.append("prediction_4: " + "; ".join(f"{t['time_fs']:g} fs: 12 fs model {num(t['error_12fs_A'])} A ({num(t['share_of_rollouts_intact_12fs'], '.2f')} intact), "
                                                   f"15 fs model {num(t['error_15fs_A'])} A ({num(t['share_of_rollouts_intact_15fs'], '.2f')} intact), difference {num(t['difference_A'], '+.4f')} +- {num(t['difference_uncertainty_A'])} A, "

@@ -165,6 +165,31 @@ Figure: `r15_step_matches_swing_time.png` (drawn from `steps.json`; on Lauren's 
 
 **Change of plan, 14 to 15 Dec (made in the step-length chat).** These six models became part of one set with the four of R12 (4, 16, 32, 64 fs) and a second 1 fs model that predicts the change of momentum. All of them are to be trained on data from one new run of the dynamics that keeps the state every 1 fs up to 64 fs (`experiments/R12/card.md` on the branch `frozen-water-experiments`, section "One set of organic models with the vibration chat"). The pairs above then serve as a free check of that run: its 1, 8, 9, 11, 12 and 15 fs targets have to equal these to the rounding of the files. That plan was carried out from 19 to 22 Dec (`experiments/R12/card.md`): the run of 19 Dec gave the trajectories of these pairs again (validation and test files identical to the last digit, the training file to 1.4e-7 Å at most), two training pairs further than 0.0001 Å from the authors' 8 fs targets were left out of all ten sets on Lauren's decision, and the eleven trainings were started on 22 Dec. Each set therefore has 83,996 training frames, not the 84,000 written above.
 
+### The look at the fast C-H bonds (written 23 Dec, after the result above and before this look is run; Lauren, 23 Dec: "yes")
+
+**Why.** In the 11 fs model the 23 C-H bonds in line with an 11 fs step stood out (last description above). The analysis of 23 Dec does not follow those bonds in the other models, so it cannot say whether they are simply harder bonds or whether the 11 fs model has a problem of its own with them.
+
+**What is added.** No model is run again; the stored rollouts (`results/eval/r15/steps_<tag>.npz`) are read once more, on processors.
+- Two groups of bonds, the same bonds in every model: A, the usable C-H bonds in line with an 11 fs step for 8 steps or more (the 23 bonds); B, the usable C-H bonds in line with an 11 fs step for 2 steps or fewer (the 500).
+- For every model that predicts the momentum: the typical error of A and of B after 10 steps, their gap (A minus B) and their ratio, with the uncertainty from drawing molecules again; the same after 1, 5 and 20 steps as a description; and the curves of A and B against the number of steps.
+- One statistic, read as predictions 1 and 2 are read: the 11 fs model's gap minus the larger gap of the 9 and 15 fs models, and the 11 fs model's ratio divided by the larger ratio of the two. "Held" if both are above "no difference" by more than twice their uncertainty, "failed" if both are below by more than twice, "undecided" otherwise. No reading if fewer than 8 molecules hold values of A or of B after the 10 steps in one of the three models, or if fewer than 0.9 of the rollouts that hold such bonds are intact.
+
+**How it may be used.** The group was picked because it stood out in the 11 fs model. A group picked that way looks larger in that model than it would in a fresh sample, so this look leans towards "held". Therefore:
+- "held" is a reason to test again on molecules that were not part of this run (new true paths with more fast C-H bonds), and is not a finding;
+- "undecided" or "failed" with the 9 and 15 fs models showing these bonds harder too closes the question for C-H: the bonds are harder for every model;
+- "no reading" (too few molecules) leaves the numbers as a description, and the question is settled only with more molecules.
+
+**Expectation (Claude's, before the look).** These bonds are already harder after a single step (0.0050 against 0.0033 Å), which no adding up can explain. So: in the 9 and 15 fs models, A is harder than B as well, by a ratio of 1.5 or more in both (confidence 70 in 100), and the look does not read "held". Separately: 23 bonds are about 8 bonds seen in three states each, so fewer than 8 molecules may hold them and the rule may give no reading (about 50 in 100).
+
+**Code and tests** (reviewed before the run; see Review). `eval/steps_analyse_organic.py`: `look_in_line` and the two curve groups; the part of predictions 1 and 2 that compares two groups became its own function (`two_groups`) so that the look uses the very same statistic. `checks/test_steps_measure.py`: the look against by-hand values, on made-up models whose errors add up in line (reads "held"), do not depend on the place (does not), and whose fast C-H bonds are twice as bad in every model (does not). `checks/compare_steps_json.py`: everything `steps.json` holds has to be in the later analysis unchanged.
+
+**Commands** (torrnode7, repository root, no card):
+1. `bash scripts/run_steps_measure.sh selftest`
+2. `ANALYSIS_NAME=steps_look bash scripts/run_steps_measure.sh analyse` writes `results/eval/r15/steps_look.json` and `steps_look_analyse.log`; `steps.json` is not touched.
+3. `ANALYSIS_NAME=steps_look bash scripts/run_steps_measure.sh same` checks that the predictions and descriptions of 23 Dec are in the new file unchanged.
+
+**Result of the look.** Not yet run.
+
 ## Assumptions check
 
 - "The stored starting states are typical points of their runs": holds, by the side-by-side numbers under Result.
