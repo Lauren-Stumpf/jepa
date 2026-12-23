@@ -6,12 +6,16 @@ unchanged. Reads two JSON files and writes nothing.
   python checks/compare_steps_json.py --selftest
 
 It walks the FIRST file. Every key of it has to be in the second file at the same place, with the same value:
-texts, true/false and "no value" exactly; numbers to 1e-9 of their size (the same code on the same files gives
-the same digits; the allowance is only for sums taken in another order). Lists have to have the same length.
+texts, true/false and "no value" exactly; whole numbers (counts) exactly; other numbers to 1e-9 of their size (the
+same code on the same files gives the same digits; the allowance is only for sums taken in another order; numbers
+that differ by less than 1e-15 are taken as the same, which in steps.json only concerns uncertainties of about
+1e-17). A value that is not a number or is infinite on one side only is different. Lists have to have the same
+length.
 What the second file holds in addition is counted and named, not judged: a later analysis is allowed to give more.
 Exit code 0 if nothing is missing and nothing differs, 1 otherwise.
 """
 import json
+import math
 import sys
 
 REL = 1e-9
@@ -46,9 +50,13 @@ def walk(a, b, path, found):
         if is_number(a) and is_number(b):
             if a == b:
                 found["identical"] += 1; return
+            if isinstance(a, int) and isinstance(b, int):      # counts: exactly, whatever their size
+                found["different"].append((path, f"{a!r} in the first file, {b!r} in the second")); return
+            if not (math.isfinite(a) and math.isfinite(b)):    # not-a-number or infinite on either side (equal infinities were taken above)
+                found["different"].append((path, f"{a!r} in the first file, {b!r} in the second")); return
             rel = abs(a - b) / max(abs(a), abs(b))
             found["largest"] = max(found["largest"], rel)
-            if abs(a - b) > ABS and rel > REL:
+            if not (abs(a - b) <= ABS or rel <= REL):
                 found["different"].append((path, f"{a!r} in the first file, {b!r} in the second"))
         elif type(a) is type(b) and a == b:
             found["identical"] += 1
@@ -108,6 +116,21 @@ def selftest():
         other = copy.deepcopy(base); change(other)
         f = compare(base, other)
         ok &= check(f"{text}: found ({len(f['different'])} different)", not report(f, "1", "2")[1] and len(f["different"]) == 1 and not f["missing"])
+    for text, first, second in (("not-a-number in the second file against a number", {"a": 1.5}, {"a": float("nan")}),
+                                ("not-a-number in the first file against a number", {"a": float("nan")}, {"a": 1.5}),
+                                ("infinite against a number", {"a": 1.5}, {"a": float("inf")}),
+                                ("a count of 3,000,000,000 against 3,000,000,001", {"a": 3000000000}, {"a": 3000000001}),
+                                ("a longer list in the second file", {"a": [1, 2]}, {"a": [1, 2, 3]}),
+                                ("a table inside a list with one number changed", {"a": [{"x": 1.0, "y": [2.0, {"z": 3.0}]}]}, {"a": [{"x": 1.0, "y": [2.0, {"z": 3.5}]}]}),
+                                ("a table inside a list with a key missing", {"a": [{"x": 1.0, "y": 2.0}]}, {"a": [{"x": 1.0}]}),
+                                ("zero against 1e-12", {"a": 0.0}, {"a": 1e-12}),
+                                ("a number against the same number as a text", {"a": 1.5}, {"a": "1.5"})):
+        f = compare(first, second)
+        ok &= check(f"{text}: found", not report(f, "1", "2")[1] and len(f["different"]) + len(f["missing"]) == 1)
+    ok &= check("a table inside a list with a key added in the second file: allowed and named", report(compare({"a": [{"x": 1.0}]}, {"a": [{"x": 1.0, "new": 2}]}), "1", "2")[1]
+                and compare({"a": [{"x": 1.0}]}, {"a": [{"x": 1.0, "new": 2}]})["added"] == ["/a[0]/new"])
+    ok &= check("two numbers that differ by less than 1e-15 (1e-17 against 3e-17) are taken as the same; 1e-12 against 2e-12 is different",
+                report(compare({"a": 1e-17}, {"a": 3e-17}), "1", "2")[1] and not report(compare({"a": 1e-12}, {"a": 2e-12}), "1", "2")[1])
     tiny = copy.deepcopy(base); tiny["a"] = 1.5 * (1 + 1e-12)
     f = compare(base, tiny)
     ok &= check(f"a number that differs by 1e-12 of its size passes and is reported as the largest difference ({f['largest']:.1e}), not as identical", report(f, "1", "2")[1] and 5e-13 < f["largest"] < 2e-12 and f["identical"] == 7)

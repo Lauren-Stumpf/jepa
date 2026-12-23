@@ -65,8 +65,10 @@ quarter of a cycle of the same place of its swing). Then, for every model:
       (in line with an 11 fs step for 8 steps or more; for 2 steps or fewer) in the 9 and 15 fs models, with the
       statistic and the reading rules of predictions 1 and 2: the 11 fs model's gap minus the larger gap of the
       two comparison models, and the same as a ratio. The reading is after 10 steps; after 1, 5 and 20 steps the
-      same numbers are given as a description. Because the group was picked for standing out in the 11 fs model,
-      "held" here is a reason to test on new molecules and not a finding.
+      same numbers are given as a description, without a verdict. Because the group was picked for standing out
+      in the 11 fs model, "held" here is a reason to test on new molecules and not a finding; and "undecided"
+      does not close the question: the size of extra that would have shown (the statistic plus twice its
+      uncertainty) is printed with the reading, and the card says how small it has to be.
 
 Which reading counts: the one over all 42 molecules. The numbers for the 21 molecules never seen in training are
 given beside it; they have half the molecules and are a check, not a second reading.
@@ -326,6 +328,18 @@ def look_in_line(E, I, T, kind, target_fs, controls, Dr, k=STEP_CHECKED):
     return out
 
 
+def without_verdict(p):
+    """An output of two_groups given as a description: the numbers stay, the words held / failed / undecided go.
+    (Four verdicts after four numbers of steps would invite picking one; the look is read after STEP_CHECKED steps.)"""
+    p = dict(p)
+    was = p.pop("reading", None)
+    for key in ("difference", "ratio"):
+        if key in p:
+            p[key] = {k: v for k, v in p[key].items() if k != "reading"}
+    p["verdict"] = "none: a description beside the reading" + (f" ({was})" if isinstance(was, str) and was.startswith("no reading: a model is missing") else "")
+    return p
+
+
 def two_groups(E, I, T, kind, sel, near, far, target_fs, controls, Dr, k=STEP_CHECKED):
     """Two groups of bonds (masks near, far; sel: the bonds they were chosen from) in the model of target_fs against
     the same two groups in the comparison models, after k steps: the numbers and the reading of predictions 1 and 2."""
@@ -549,7 +563,7 @@ def analyse(z, runs, workers=1, n_draws=1000, seed=0, log=print):
                "look_fast_c_h": {"what": "decided after the result of 23 Dec 2026, so not a prediction: the C-H bonds in line with an 11 fs step, in the 11 fs model against the same bonds in the 9 and 15 fs models",
                                  "read_after_steps": STEP_CHECKED,
                                  "reading_after_10_steps": look_in_line(Em, Im, T, LOOK[0], LOOK[1], (9.0, 15.0), d),
-                                 "description_after_other_steps": {str(k): look_in_line(Em, Im, T, LOOK[0], LOOK[1], (9.0, 15.0), d, k=k) for k in LOOK_ALSO_AFTER}},
+                                 "description_after_other_steps": {str(k): without_verdict(look_in_line(Em, Im, T, LOOK[0], LOOK[1], (9.0, 15.0), d, k=k)) for k in LOOK_ALSO_AFTER}},
                "models": {}}
         for (s, is_change), err in E.items():
             g = groups_for(T, T["steps_fs"].index(s))
@@ -626,15 +640,22 @@ def summary(out):
                          + ", ".join(f"{k} fs {num(v, '.2f')}" for k, v in f.items() if 4.0 <= float(k) <= 32.0) + f"; off the curve is beyond {num(p['off_the_curve_is_a_factor_beyond'], '.2f')}") + f": {p['reading']}")
         look = res.get("look_fast_c_h")
         if look:
-            for label, p in [(f"after {look['read_after_steps']} steps (the reading)", look["reading_after_10_steps"])] + [(f"after {k} steps (description)", q) for k, q in look["description_after_other_steps"].items()]:
-                line = f"look at the fast C-H bonds, {label}: {p['near_bonds']} bonds in line with an 11 fs step, {p['far_bonds']} out of line: {p['reading']}"
+            rows = [(look["read_after_steps"], look["reading_after_10_steps"], True)] + [(int(k), q, False) for k, q in look["description_after_other_steps"].items()]
+            for k, p, is_reading in rows:
+                role = ("the reading" if name == "all molecules" else "the check beside the reading") if is_reading else "description, no verdict"
+                line = f"look at the fast C-H bonds, after {k} step{'' if k == 1 else 's'} ({role}): {p['near_bonds']} bonds in line with an 11 fs step, {p['far_bonds']} out of line"
+                has_reading = is_reading and not str(p["reading"]).startswith("no reading")
+                if is_reading:
+                    line += f": {p['reading']}"
                 for s_, m in p["models"].items():
                     if float(s_) in (9.0, 11.0, 12.0, 15.0):
                         line += f" | {s_} fs model: in line {num(m['near_A'])} A ({m['near_molecules']} molecules), out of line {num(m['far_A'])} A ({m['far_molecules']} molecules), gap {num(m['difference_A'], '+.4f')} +- {num(m['difference_uncertainty_A'])} A, ratio {num(m['ratio'], '.2f')}"
                 if "difference" in p:
                     d, r = p["difference"], p["ratio"]
-                    line += (f" | gap(11) - larger gap (that of the {d['larger_D_is_that_of_the_model_of_fs']:g} fs model) = {num(d['statistic_A'], '+.4f')} +- {num(d['uncertainty_A'])} A: {d['reading']}; "
-                             f"ratio: {num(r['statistic_as_a_factor'], '.2f')} times the larger ratio (logarithm {num(r['its_logarithm'], '+.3f')} +- {num(r['uncertainty_of_the_logarithm'], '.3f')}): {r['reading']}")
+                    line += (f" | gap(11) - larger gap (that of the {d['larger_D_is_that_of_the_model_of_fs']:g} fs model) = {num(d['statistic_A'], '+.4f')} +- {num(d['uncertainty_A'])} A" + (f": {d['reading']}" if has_reading else "") + "; "
+                             f"ratio: {num(r['statistic_as_a_factor'], '.2f')} times the larger ratio (logarithm {num(r['its_logarithm'], '+.3f')} +- {num(r['uncertainty_of_the_logarithm'], '.3f')})" + (f": {r['reading']}" if has_reading else ""))
+                    if has_reading and d["statistic_A"] is not None and d["uncertainty_A"] is not None:
+                        line += f" | an extra that would have shown: {num(d['statistic_A'] + 2 * d['uncertainty_A'], '.4f')} A (the statistic plus twice its uncertainty)"
                 lines.append(line)
         p = res["prediction_4"]
         lines.append("prediction_4: " + "; ".join(f"{t['time_fs']:g} fs: 12 fs model {num(t['error_12fs_A'])} A ({num(t['share_of_rollouts_intact_12fs'], '.2f')} intact), "

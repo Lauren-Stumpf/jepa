@@ -362,8 +362,43 @@ def main():
                 c9[same11]["bonds"] == 30 == c15[same11]["bonds"] and c9[out_same11]["bonds"] == int(out11.sum()) and abs(c9[same11]["error_A"][10] - hand_typical(9.0, 10, in11)) < 1e-6
                 and abs(c15[out_same11]["error_A"][10] - hand_typical(15.0, 10, out11)) < 1e-6 and same in c9 and not any("12 fs step" in k and "or fewer" in k for k in c9)
                 and not any("N-H" in k and "or fewer (the same bonds" in k for k in c9) and same11 in res["models"]["12 fs"]["by_starting_place"])
-    ok &= check("the summary has the look's line for the reading and for the description after 1, 5 and 20 steps, for each of the two sets of molecules", sum("look at the fast C-H bonds" in line for line in sa.summary(out)) == 8
-                and any("look at the fast C-H bonds, after 10 steps (the reading)" in line and "held" in line and "gap(11) - larger gap" in line for line in sa.summary(out)))
+    alsou = un["look_fast_c_h"]["description_after_other_steps"]
+    ok &= check(f"the description has numbers and no verdict: no 'reading' in it or in its two statistics, the comparison models are the 9 and 15 fs models, and under the never seen it is over the never seen "
+                f"(after 5 steps, 11 fs model in line {alsou['5']['models']['11']['near_A']:.6f} A; by hand over their bonds {hand_typical(11.0, 5, in11 & unseen_bond):.6f}, over all {hand_typical(11.0, 5, in11):.6f})",
+                all("reading" not in also[k] and "reading" not in also[k]["difference"] and "reading" not in also[k]["ratio"] and also[k]["verdict"].startswith("none") and also[k]["comparison_models_fs"] == [9.0, 15.0]
+                    and also[k]["step_of_the_model_in_line_fs"] == 11.0 and "statistic_A" in also[k]["difference"] for k in also)
+                and abs(alsou["5"]["models"]["11"]["near_A"] - hand_typical(11.0, 5, in11 & unseen_bond)) < 1e-6 and abs(also["5"]["models"]["11"]["near_A"] - hand_typical(11.0, 5, in11)) < 1e-6
+                and abs(hand_typical(11.0, 5, in11 & unseen_bond) - hand_typical(11.0, 5, in11)) > 1e-5 and abs(alsou["20"]["models"]["15"]["far_A"] - hand_typical(15.0, 20, out11 & unseen_bond)) < 1e-6
+                and abs(also["5"]["difference"]["statistic_A"] - ((hand_typical(11.0, 5, in11) - hand_typical(11.0, 5, out11)) - max(hand_typical(c, 5, in11) - hand_typical(c, 5, out11) for c in (9.0, 15.0)))) < 1e-6)
+    look_lines = [line for line in sa.summary(out) if "look at the fast C-H bonds" in line]
+
+    def model_part(lab, m):
+        return (f"| {lab} fs model: in line {sa.num(m['near_A'])} A ({m['near_molecules']} molecules), out of line {sa.num(m['far_A'])} A ({m['far_molecules']} molecules), "
+                f"gap {sa.num(m['difference_A'], '+.4f')} +- {sa.num(m['difference_uncertainty_A'])} A, ratio {sa.num(m['ratio'], '.2f')}")
+    hand_models = {(k, lab): hand_typical(float(lab), k, in11) for k in (1, 5, 10, 20) for lab in ("9", "11", "12", "15")}
+    shown = lambda k, lab: (sa.num(hand_typical(float(lab), k, in11)), sa.num(hand_typical(float(lab), k, out11)))      # noqa: E731  the two errors as the line prints them
+    distinct = (len({shown(10, lab) for lab in ("9", "11", "12", "15")}) == 4 and len({shown(k, "11") for k in (1, 5, 10, 20)}) == 4 and len({shown(k, "15") for k in (1, 5, 10, 20)}) == 4
+                and model_part("11", lk["models"]["11"]) != model_part("11", lku["models"]["11"]))     # so that a line with another model's, another step's or the other subset's numbers cannot pass
+    r_all, d1, d5, d20, r_un = look_lines[0], look_lines[1], look_lines[2], look_lines[3], look_lines[4]
+    ok &= check("the summary's lines of the look, checked number by number against the output: the reading's line has the 9, 11, 12 and 15 fs models' own numbers after 10 steps, the statistic and the extra that would have shown; "
+                "the lines after 1, 5 and 20 steps have those steps' numbers; the never-seen lines have the never-seen numbers; the printed errors differ between the four models after 10 steps, between the four numbers of steps and between the two sets of molecules, so a mix-up would show",
+                len(look_lines) == 8 and distinct
+                and r_all.startswith(f"look at the fast C-H bonds, after 10 steps (the reading): {lk['near_bonds']} bonds in line with an 11 fs step, {lk['far_bonds']} out of line: held |")
+                and all(model_part(lab, lk["models"][lab]) in r_all for lab in ("9", "11", "12", "15")) and all(abs(lk["models"][lab]["near_A"] - hand_models[(10, lab)]) < 1e-6 for lab in ("9", "11", "12", "15"))
+                and r_all.index("| 9 fs model") < r_all.index("| 11 fs model") < r_all.index("| 12 fs model") < r_all.index("| 15 fs model") and "| 8 fs model" not in r_all and "| 16 fs model" not in r_all
+                and f"gap(11) - larger gap (that of the {lk['difference']['larger_D_is_that_of_the_model_of_fs']:g} fs model) = {sa.num(lk['difference']['statistic_A'], '+.4f')} +- {sa.num(lk['difference']['uncertainty_A'])} A: held; " in r_all
+                and f"ratio: {sa.num(lk['ratio']['statistic_as_a_factor'], '.2f')} times the larger ratio" in r_all and r_all.rstrip().endswith("(the statistic plus twice its uncertainty)")
+                and f"an extra that would have shown: {sa.num(lk['difference']['statistic_A'] + 2 * lk['difference']['uncertainty_A'], '.4f')} A" in r_all
+                and d1.startswith("look at the fast C-H bonds, after 1 step (description, no verdict): ") and d5.startswith("look at the fast C-H bonds, after 5 steps (description, no verdict): ")
+                and d20.startswith("look at the fast C-H bonds, after 20 steps (description, no verdict): ")
+                and all(model_part(lab, also[k]["models"][lab]) in line for k, line in (("1", d1), ("5", d5), ("20", d20)) for lab in ("9", "11", "12", "15"))
+                and all(abs(also[str(k)]["models"][lab]["near_A"] - hand_models[(k, lab)]) < 1e-6 for k in (1, 5, 20) for lab in ("9", "11", "12", "15"))
+                and r_un.startswith("look at the fast C-H bonds, after 10 steps (the check beside the reading): ") and model_part("11", lku["models"]["11"]) in r_un
+                and model_part("11", lk["models"]["11"]) not in r_un and model_part("15", alsou["20"]["models"]["15"]) in look_lines[7])
+    ok &= check("no verdict word on a description line; on the never-seen line, where the look has no reading, the two statistics carry no verdict word either",
+                all(not any(w in line for w in ("held", "failed", "undecided")) for line in (d1, d5, d20, look_lines[5], look_lines[6], look_lines[7]))
+                and "no reading: fewer than 8 molecules" in r_un and not any(w in r_un for w in ("held", "failed", "undecided")) and "gap(11) - larger gap" in r_un and "gap(11) - larger gap" in d5
+                and "an extra that would have shown" not in r_un and not any("an extra that would have shown" in line for line in (d1, d5, d20)))
 
     # ---- errors that do not depend on the place: nothing may read as "held"
     noise_runs = [fake_run(z, cyc, ph, s, "noise", eps, rng) for s in STEPS]
@@ -448,6 +483,53 @@ def main():
         q = sa.prediction_in_line(Ex, whole, T, "C-H", 12.0, (9.0, 15.0), Dall)
         ok &= check(f"values of {text} after 10 steps in 7 molecules only: no reading, naming that model", q["reading"].startswith("no reading: fewer than 8 molecules") and f"[{model}]" in q["reading"])
 
+    # ---- the look and the groups of the curves on a table of bonds changed by hand: bonds that are not usable, numbers of steps in line at the limits
+    T2 = dict(T); T2["steps_in_line"] = T["steps_in_line"].copy(); T2["usable"] = T["usable"].copy()
+    col11, col12, col9 = T["steps_fs"].index(11.0), T["steps_fs"].index(12.0), T["steps_fs"].index(9.0)
+    chb = np.flatnonzero(T["kind"] == "C-H")
+    by_mol = [chb[T["mol"][chb] == m] for m in range(30)]                                      # the nine C-H bond rows of each of the 30 C-H molecules
+    set11 = {}
+    for m in range(30):                                                                       # column of the 11 fs step. Per molecule: its first state holds a bond in line only, its second bonds out of line only, its third both
+        values = ((8, 7, 7, 2, 3, 4, 20, 2, 4), (9, 3, 3, 0, 4, 4, 9, 1, 3), (20, 4, 7, 1, 3, 3, 8, 0, 4))[m % 3]
+        for j, b in enumerate(by_mol[m]):
+            T2["steps_in_line"][b, col11] = values[j]; set11[b] = values[j]
+    off = np.array([by_mol[0][0], by_mol[1][6], by_mol[2][3], by_mol[3][7], by_mol[4][4]])      # not usable: bonds in line 8 and 9 steps, 1 and 2 steps, and one of 4 steps
+    T2["usable"][off] = False
+    v11 = T2["steps_in_line"][:, col11]
+    hand_near = np.array([T2["kind"][b] == "C-H" and T2["usable"][b] and v11[b] >= 8 for b in range(3 * S)]); hand_far = np.array([T2["kind"][b] == "C-H" and T2["usable"][b] and v11[b] <= 2 for b in range(3 * S)])
+    whole11 = {st: np.ones((4, 11, S), bool) for st in (9.0, 11.0, 15.0)}
+    Eh = {st: rng.normal(size=(4, 11, 3 * S)) * sd for st, sd in ((9.0, 0.003), (11.0, 0.004), (15.0, 0.005))}
+    Eh[11.0][:, :, hand_near] *= 3.0
+    qh = sa.look_in_line(Eh, whole11, T2, "C-H", 11.0, (9.0, 15.0), Dall)
+    ok &= check(f"the look on a table changed by hand: in line are the usable C-H bonds with 8, 9 or 20 steps ({qh['near_bonds']}; by hand {int(hand_near.sum())}), not those with 7; out of line those with 0, 1 or 2 ({qh['far_bonds']}; by hand "
+                f"{int(hand_far.sum())}), not those with 3 or 4; the five bonds that are not usable are in neither and not among the {qh['usable_bonds_of_the_kind']} usable; errors {qh['models']['11']['near_A']:.6f} and {qh['models']['11']['far_A']:.6f} A by hand too",
+                qh["near_bonds"] == int(hand_near.sum()) == 30 * 2 - 2 and qh["far_bonds"] == int(hand_far.sum()) == 30 * 2 - 2 and qh["usable_bonds_of_the_kind"] == 270 - 5
+                and all(T["start"][by_mol[m][j]] == T["start"][by_mol[m][0]] + j // 3 for m in (0, 7, 29) for j in range(9))
+                and abs(qh["models"]["11"]["near_A"] - rms(Eh[11.0][:, 10][:, hand_near])) < 1e-12 and abs(qh["models"]["11"]["far_A"] - rms(Eh[11.0][:, 10][:, hand_far])) < 1e-12
+                and abs(qh["models"]["15"]["near_A"] - rms(Eh[15.0][:, 10][:, hand_near])) < 1e-12 and qh["reading"] == "held"
+                and not hand_near[off].any() and not hand_far[off].any() and (v11[off] >= 8).sum() == 2 and (v11[off] <= 2).sum() == 2)
+    g9 = sa.groups_for(T2, col9); g11 = sa.groups_for(T2, col11)
+    v12, v9 = T2["steps_in_line"][:, col12], T2["steps_in_line"][:, col9]
+    is_ch = T2["kind"] == "C-H"
+    ok &= check("the groups of the curves on that table: the two groups of the look are the look's bonds in the 9 fs model's groups and in the 11 fs model's; the group of the 12 fs step and the model's own groups leave out the bonds that are not usable",
+                np.array_equal(g9[same11], hand_near) and np.array_equal(g9[out_same11], hand_far) and np.array_equal(g11[same11], hand_near) and np.array_equal(g11[out_same11], hand_far)
+                and np.array_equal(g9[same], is_ch & T2["usable"] & (v12 >= 8)) and (is_ch & ~T2["usable"] & (v12 >= 8)).any()
+                and np.array_equal(g11[f"C-H, in line with this step for {sa.IN_LINE} steps or more"], hand_near) and np.array_equal(g11[f"C-H, in line for {sa.OUT_OF_LINE} steps or fewer"], hand_far)
+                and np.array_equal(g9[f"C-H, in line for {sa.OUT_OF_LINE} steps or fewer"], is_ch & T2["usable"] & (v9 <= 2)) and np.array_equal(g9["C-H, all"], is_ch) and g9["C-H, all"].sum() == 270)
+    # rollouts lost: the shares are over the starts that hold the look's bonds, and too many lost takes the reading away
+    near_starts11 = np.unique(T2["start"][hand_near]); far_starts11 = np.unique(T2["start"][hand_far])
+    only_far = np.setdiff1d(far_starts11, near_starts11); only_near = np.setdiff1d(near_starts11, far_starts11)
+    lost = {st: v.copy() for st, v in whole11.items()}; lost[15.0][:, 6:, only_far[:4]] = False; lost[15.0][1, 6:, only_near[0]] = False
+    ql = sa.look_in_line(Eh, lost, T2, "C-H", 11.0, (9.0, 15.0), Dall)
+    want_n = lost[15.0][:, 10][:, near_starts11].mean(); want_f = lost[15.0][:, 10][:, far_starts11].mean()
+    ok &= check(f"the look with rollouts of the 15 fs model lost: of the rollouts that hold bonds in line {ql['models']['15']['share_of_rollouts_intact_near']:.4f} are intact after 10 steps (by hand {want_n:.4f}), of those that hold bonds out of line "
+                f"{ql['models']['15']['share_of_rollouts_intact_far']:.4f} (by hand {want_f:.4f}); the two differ, and with both above 0.9 the look keeps a reading ('{ql['reading']}')",
+                abs(ql["models"]["15"]["share_of_rollouts_intact_near"] - want_n) < 1e-12 and abs(ql["models"]["15"]["share_of_rollouts_intact_far"] - want_f) < 1e-12 and abs(want_n - want_f) > 1e-3
+                and min(want_n, want_f) >= 0.9 and len(only_far) >= 12 and not ql["reading"].startswith("no reading") and ql["models"]["11"]["share_of_rollouts_intact_near"] == 1.0)
+    lost2 = {st: v.copy() for st, v in whole11.items()}; lost2[15.0][:, 6:, only_far[:12]] = False
+    ql2 = sa.look_in_line(Eh, lost2, T2, "C-H", 11.0, (9.0, 15.0), Dall)
+    ok &= check(f"with {ql2['models']['15']['share_of_rollouts_intact_far']:.3f} of the rollouts that hold bonds out of line intact in the 15 fs model (and all of those that hold bonds in line): the look has no reading and names the 15 fs model",
+                ql2["models"]["15"]["share_of_rollouts_intact_far"] < 0.9 and ql2["models"]["15"]["share_of_rollouts_intact_near"] == 1.0 and ql2["reading"].startswith("no reading: fewer than 0.9 of the rollouts that hold") and "[15.0]" in ql2["reading"])
 
     # ---- prediction 4, on arrays made here
     ch = T["kind"] == "C-H"
@@ -525,7 +607,7 @@ def main():
     out_c = sa.analyse(z, with_change, workers=1, n_draws=300, log=quiet)
     rc = out_c["by_molecules"][ALL]
     ok &= check("a model that predicts the change of momentum, with large errors, at the same step as a momentum model: predictions 1, 3 and 4 are unchanged; it has its own curves and its own one-step line",
-                rc["prediction_1"] == res["prediction_1"] and rc["prediction_3"] == res["prediction_3"] and rc["prediction_4"] == res["prediction_4"]
+                rc["prediction_1"] == res["prediction_1"] and rc["prediction_3"] == res["prediction_3"] and rc["prediction_4"] == res["prediction_4"] and rc["look_fast_c_h"] == res["look_fast_c_h"]
                 and "12 fs, predicts the change of momentum" in rc["models"] and "12" in rc["one_step_of_the_models_that_predict_the_change"]
                 and out_c["models_that_predict_the_change_of_momentum_fs"] == [12.0])
     try:
@@ -543,7 +625,8 @@ def main():
     only = only_out["by_molecules"][ALL]
     ok &= check("with the comparison models missing, predictions 1, 3 and 4 say so and give no reading, and the summary is still made",
                 "missing" in only["prediction_1"]["reading"] and "missing" in only["prediction_3"]["C-H"]["reading"] and "missing" in only["prediction_4"]["reading"] and len(sa.summary(only_out)) > 6
-                and "missing" in only["look_fast_c_h"]["reading_after_10_steps"]["reading"] and "missing" in only["look_fast_c_h"]["description_after_other_steps"]["20"]["reading"])
+                and "missing" in only["look_fast_c_h"]["reading_after_10_steps"]["reading"] and "missing" in only["look_fast_c_h"]["description_after_other_steps"]["20"]["verdict"]
+                and "reading" not in only["look_fast_c_h"]["description_after_other_steps"]["20"])
     print("ALL PASS" if ok else "SOME FAILED")
     return 0 if ok else 1
 

@@ -151,7 +151,7 @@ elif [ "$STAGE" = "analyse" ]; then
   for m in ${LEAVE_OUT:-}; do [[ " ${ALL[*]} " == *" $m "* ]] || { echo "LEAVE_OUT names '$m', which is no model of this set (models: ${ALL[*]})"; exit 1; }; done
   [ "${#RUNS[@]}" -gt 0 ] || { echo "no run is left to analyse"; exit 1; }
   ANALYSIS_NAME="${ANALYSIS_NAME:-steps}"                      # the analysis writes $OUT/<name>.json and <name>_analyse.log; "steps" is the analysis of 23 Dec
-  [[ "$ANALYSIS_NAME" =~ ^steps[a-z0-9_]*$ ]] || { echo "ANALYSIS_NAME has to be 'steps' or 'steps' followed by small letters, digits and underscores (it is '$ANALYSIS_NAME')"; exit 1; }
+  [[ "$ANALYSIS_NAME" =~ ^steps(_[a-z0-9]+)*$ ]] || { echo "ANALYSIS_NAME has to be 'steps' or 'steps_' followed by small letters and digits, with single underscores between words (it is '$ANALYSIS_NAME')"; exit 1; }
   for m in "${ALL[@]}"; do [ "$ANALYSIS_NAME" != "steps_$(tag_of "$m")" ] || { echo "ANALYSIS_NAME '$ANALYSIS_NAME' is the name of a run's files"; exit 1; }; done
   [ ! -e "$OUT/$ANALYSIS_NAME.json" ] || { echo "$OUT/$ANALYSIS_NAME.json exists; nothing is overwritten"; exit 1; }
   { echo "== $(date '+%F %T') analysis '$ANALYSIS_NAME' on $(hostname -s), code version $CODE, left out: ${LEAVE_OUT:-none}"
@@ -162,7 +162,8 @@ elif [ "$STAGE" = "analyse" ]; then
 elif [ "$STAGE" = "same" ]; then
   # everything the analysis of 23 Dec (steps.json) holds has to be in a later analysis unchanged; reads two files, writes nothing
   ANALYSIS_NAME="${ANALYSIS_NAME:-}"
-  [[ "$ANALYSIS_NAME" =~ ^steps[a-z0-9_]+$ ]] || { echo "name the later analysis: ANALYSIS_NAME=steps_<name> bash scripts/run_steps_measure.sh same"; exit 1; }
+  [[ "$ANALYSIS_NAME" =~ ^steps(_[a-z0-9]+)+$ ]] || { echo "name the later analysis: ANALYSIS_NAME=steps_<name> bash scripts/run_steps_measure.sh same"; exit 1; }
+  for f in "$OUT/steps.json" "$OUT/$ANALYSIS_NAME.json"; do [ -f "$f" ] || { echo "$f does not exist; nothing is compared and nothing is written"; exit 1; }; done
   python checks/compare_steps_json.py "$OUT/steps.json" "$OUT/$ANALYSIS_NAME.json" 2>&1 | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"
   rc=${PIPESTATUS[0]}
   echo "$(date '+%F %T') comparison with steps.json: exit code $rc" | tee -a "$OUT/${ANALYSIS_NAME}_analyse.log"; exit $rc
