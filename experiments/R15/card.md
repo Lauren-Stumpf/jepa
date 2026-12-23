@@ -1,6 +1,6 @@
 # R15: does a model's error add up when its step is as long as one swing of a bond?
 
-Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). The six models are part of the set of eleven of `experiments/R12/card.md`, trained on the data of one run of the dynamics (Lauren, 19 Dec: "do data first and then models"); the eleven trainings were started on 22 Dec. The measurement code (this card, "The measurement") was written on 22 Dec while they trained. **Measured on 23 Dec with Lauren's go-ahead: see Result (predictions 1 and 2 undecided with a statistic of zero within its uncertainty, 3 and 4 held).**
+Status: approved by Lauren on 11 Dec 2026 ("do all these and also 1 fs because im curios make sure its fair between them"; on adding an 8 fs model and keeping the time-reversed copies: "yes to both go ahead"). The six models are part of the set of eleven of `experiments/R12/card.md`, trained on the data of one run of the dynamics (Lauren, 19 Dec: "do data first and then models"); the eleven trainings were started on 22 Dec. The measurement code (this card, "The measurement") was written on 22 Dec while they trained. **Measured on 23 Dec with Lauren's go-ahead: see Result (predictions 1 and 2 undecided with a statistic of zero within its uncertainty, 3 and 4 held). A look decided afterwards at 23 fast C-H bonds that stood out in the 11 fs model: harder in every model, no reading on anything more (5 molecules).**
 
 **Why this exists.** A bond swings back and forth with a fixed cycle time. If a model's step is as long as one cycle, every step lands the bond on the same part of its swing. If the model's error depends on the part of the swing, the error would then point the same way step after step and add up. With any other step length the landing place moves round the swing and such errors partly cancel. R14 found that none of our existing models has a step that matches a cycle, so they could not show this.
 
@@ -196,7 +196,30 @@ Figure: `r15_step_matches_swing_time.png` (drawn from `steps.json`; on Lauren's 
 2. `ANALYSIS_NAME=steps_look bash scripts/run_steps_measure.sh analyse` writes `results/eval/r15/steps_look.json` and `steps_look_analyse.log`; `steps.json` is not touched.
 3. `ANALYSIS_NAME=steps_look bash scripts/run_steps_measure.sh same` checks that the predictions and descriptions of 23 Dec are in the new file unchanged.
 
-**Result of the look.** Not yet run.
+**Result of the look (23 Dec 2026, 23:35, torrnode7, code 1a95031, processors only).** No reading: the 23 fast C-H bonds lie in 5 molecules, and the rule asks for 8. So by the rule fixed beforehand the numbers below are a description with no verdict, and the question of whether the 11 fs model has a problem of its own with these bonds stays open. What the description does show is that these bonds are harder for every model, which accounts for most of what stood out.
+- Commands and checks: `selftest` exit code 0; `ANALYSIS_NAME=steps_look ... analyse` exit code 0 (`results/eval/r15/steps_look.json`, `steps_look_analyse.log`); `ANALYSIS_NAME=steps_look ... same` exit code 0: all 104,243 values of `steps.json` are in the new file, identical to the last digit, nothing missing, 90 places added. `steps.json` itself is unchanged (same checksum before and after). The look's 11 fs numbers after 10 steps are the stored ones of the first analysis: 23 and 500 bonds, 0.0306 and 0.0131 Å, 92 and 1,982 values.
+- After 10 steps, the 23 fast bonds against the 500 other C-H bonds (all rollouts that hold the fast bonds intact; at least 0.98 of those that hold the others):
+
+  | model | fast bonds | other C-H bonds | fast minus other |
+  |---|---|---|---|
+  | 4 fs | 0.0071 Å | 0.0046 Å | +0.0024 Å |
+  | 8 fs | 0.0199 Å | 0.0091 Å | +0.0108 Å |
+  | 9 fs | 0.0182 Å | 0.0111 Å | +0.0071 Å |
+  | 11 fs | 0.0306 Å | 0.0131 Å | +0.0175 Å |
+  | 12 fs | 0.0285 Å | 0.0160 Å | +0.0125 Å |
+  | 15 fs | 0.0371 Å | 0.0181 Å | +0.0190 Å |
+  | 16 fs | 0.0406 Å | 0.0210 Å | +0.0196 Å |
+
+  The fast bonds have the larger error in every model from 4 fs on (in the 1 fs model both groups have 0.0019 Å), and in the 9, 11, 12 and 15 fs models at every step from 1 to 20. The 15 and 16 fs models' differences are larger than the 11 fs model's. Seen as "how many times the other bonds' error", the 11 fs model has the largest number after 10 steps (2.3), and the 8 fs model (2.2) and the 15 fs model (2.1), which are not in line with these bonds, are close to it.
+- After a single step the fast bonds are 1.5 to 1.6 times as far off as the other bonds in all four models (9 fs 0.0041 against 0.0025 Å, 11 fs 0.0050 against 0.0033, 12 fs 0.0056 against 0.0036, 15 fs 0.0066 against 0.0042). After 5 steps: 0.0091 against 0.0061 (9 fs), 0.0176 against 0.0075 (11 fs), 0.0160 against 0.0093 (12 fs), 0.0182 against 0.0107 Å (15 fs). After 20 steps: 0.0252 against 0.0192, 0.0472 against 0.0270, 0.0460 against 0.0328, 0.0515 against 0.0348 Å. Between 5 and 15 steps the 11 fs model's fast bonds are a little further above its other bonds than in the neighbouring models; with 5 molecules this cannot be told from chance, and the uncertainties the program prints for a group of 5 molecules are too small to be quoted.
+- The statistic that would have been read, given for the record only (no reading): the 11 fs model's difference minus the larger one of the 9 and 15 fs models (the 15 fs model's) is −0.0015 Å; as a ratio 1.14 times the larger ratio.
+- The 14 fast bonds in molecules never seen in training lie in 3 molecules: no reading either; same picture (after 10 steps 0.0178 against 0.0110 Å in the 9 fs model, 0.0273 against 0.0136 in the 11 fs model, 0.0290 against 0.0169 in the 12 fs model, 0.0346 against 0.0193 Å in the 15 fs model).
+- What the fast bonds are (from R14's cycle-time file, `claude-cluster\r14_results\organic_cycle_times.json.gz`): 17 of the 23 are hydrogens on a carbon with three neighbours and 6 on a carbon with four; among all 749 usable C-H bonds it is 170 and 579. Their cycle times are 10.9 to 11.4 fs. They lie in the molecules 2041 (8), 4824 (6), 1611 (5), 3321 (3) and 9125 (1).
+- Claude's expectation, written before: the fast bonds harder than the others by 1.5 times or more in both the 9 and the 15 fs model (70 in 100): so it came out (1.6 and 2.1 times after 10 steps). No reading for want of molecules (50 in 100): so it came out.
+
+**Where this leaves the card's question.** For C-H bonds as a whole, prediction 1 stands as measured: no extra error in the model in line, to within about 0.003 to 0.004 Å. The group that stood out afterwards is explained for the most part by the bonds themselves, which every model finds harder. Whether a small extra of the 11 fs model sits on top of that cannot be said with 5 molecules; saying it needs new true paths and rollouts of molecules with more such bonds (no new training).
+
+Figure: `r15_fast_ch_bonds_in_four_models.png` (from `steps_look.json`; on Lauren's laptop in `claude-cluster\r15_results\` with its script, `steps_look.json.gz` and the log).
 
 ## Assumptions check
 
@@ -205,7 +228,7 @@ Figure: `r15_step_matches_swing_time.png` (drawn from `steps.json`; on Lauren's 
 
 ## Next
 
-1. With Lauren's word: follow the 23 fast C-H bonds that stand out in the 11 fs model in the 9, 12 and 15 fs models too (one more group in `eval/steps_analyse_organic.py`, an independent review, then a run on processors from the stored rollouts). How the outcome is used is fixed in the section "The look at the fast C-H bonds": at most it gives a reason to test on new molecules.
+1. Done 23 Dec ("The look at the fast C-H bonds"): the 23 fast C-H bonds are harder in every model; no reading on an extra of the 11 fs model's own, because they lie in 5 molecules. Settling it needs more molecules with such bonds (hydrogens on carbons with three neighbours): new true paths and rollouts, no new training. Only with Lauren's word.
 2. N-H cannot be settled with 37 and 21 bonds. More molecules with N-H bonds would be needed (new true paths and rollouts, no new training).
 3. Parked by Lauren on 8 Dec, to come back to: the energy-sharing check and the control with heavier hydrogens. From 10 Dec: synthetic examples.
 4. Still open from 8 Dec: a 1 fs water model that predicts the full momentum; the organic vibration graphs with the published models (`eval/vib_analyse_organic.py`, review points not yet fixed).
