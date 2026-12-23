@@ -436,3 +436,43 @@ hydrogen (rotation on): 1 fs -57.2 / +28.1; 4 fs -98.8 / +49.0; 8 fs +32.5 / -14
 0.30, 0.95 and 0.45 ps for a move of 100 K at 1, 4 and 16 fs; measured 0.22, 0.12 and 12 ps). 2 (thermostat only within 5 K of the paper): wrong, see 1 above. 3 (fix
 only: total energy flat, oxygen and hydrogen apart): right. 4 (both on within 2 K): right. 5 (ordinary simulation keeps
 energy to 1 K per atom): right. Rotation off was predicted to matter little: wrong.
+
+## Rotation tests (prepared 23 Dec 2026; NOT yet run: waiting for Lauren's written yes)
+
+Question: which part of the random rotation makes the 1 fs and 4 fs models put in so much more energy than with the
+rotation off (thermostat only: +101 and +198 K against +2 and -22 K), and does any variant give the paper's numbers?
+The rotation of the set, as in the authors' own runs, is a new uniformly random rotation at every step that is also
+a mirror image half the time. Three variants, each as 5 ps runs of the 16, 4 and 1 fs models with the thermostat on,
+the energy fix off and drift removal on (nine runs, about 40 minutes on one Quadro RTX 6000):
+
+| kind | what the model is shown at every step | what it would tell |
+|---|---|---|
+| proper | a new random rotation, never a mirror image | whether the mirror images are the cause |
+| mirror | no turning; inverted through the origin half the time | the other half of the same question |
+| fixed | one random rotation, the same at every step | whether the heat comes from the direction changing at every step |
+
+Together with rotation off and the set's own rotation these make a two-by-two table (turning or not, mirror images or
+not), plus the fixed direction as a control. Compared by the energy the model's steps put in per fs (column 3) over
+the first 5 ps, against the first 5 ps of the set's runs of the same name.
+
+Code: `eval/paper_water_rotation.py` (runs `eval/paper_water.py` unchanged in the same process after replacing the
+one routine flashmd takes its rotation matrix from; writes `rotation_kind.json` into each run's folder) and
+`scripts/run_paper_water_rotation.sh` (one card; the set's lock files, card check before every run, private pet_mad
+cache, model files compared with the set's by sha256). Start, from the root of the cluster copy:
+`tmux new-session -d -s pw_rot "CARD=<free card> bash scripts/run_paper_water_rotation.sh >> results/paper/water/run_paper_water_rotation_$(hostname -s).log 2>&1"`.
+Results go to `results/paper/water/rotation_<time>_<node>/<kind>/<run name>/`.
+
+Review: tenth look, 23 Dec (commit c077a6e): not fit; one fault (with a relative folder the rotation record was not
+written, because the runner changes the working folder; the start script would have stopped after its first run).
+Repaired. Eleventh look, 23 Dec (d7b5a07): fit to run as it is. The reviewer also confirmed on the node that the
+installed flashmd looks the routine up at every step, and that the fixed rotation should be the same in all three
+runs (a turn of 120.6 degrees, beginning 0.0672, -0.7638, -0.6420).
+
+State on the cluster, 23 Dec evening: the copy `/storage3/lauren/code/jepa_paper` is at d7b5a07 (files as reviewed);
+nothing started. Cards 0 and 1 of torrnode7 are used by the step-length chat's measurement; cards 2 to 7 are idle.
+
+Also checked on 22 and 23 Dec, without a run: the authors' archive has the same input file, the same order of a step
+and the same rotation routine (their frozen i-PI) as ours; the published model files are NanoPET models exported on
+1 June 2025 from the authors' own working folder; the neighbour search of the node's environment gives the same
+pairs for a rotated and for a mirrored box. The first version of the paper (May 2025) already reports about +34 K
+for the 1 fs model with the thermostat only.
