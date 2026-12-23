@@ -14,8 +14,9 @@ For each run two numbers are taken from its record file (read with the reviewed 
 
     temperature   mean of the simulation program's temperature column from 1 ps to 5 ps, minus 450 K; also for the
                   oxygen and the hydrogen atoms alone, as in the authors' table script. The first picosecond is left
-                  out because the box starts about 30 K above the thermostat's temperature. Its uncertainty is the
-                  standard error of the means of the eight 0.5 ps blocks between 1 and 5 ps.
+                  out while the thermostat settles (the runs start from freshly drawn velocities and read 415.5 K
+                  at step 0). Its uncertainty is the standard error of the means of the eight 0.5 ps blocks between
+                  1 and 5 ps; that is on the low side: 4 ps means inside the 100 ps runs scatter by about 5 K.
     energy put in the fitted slope of column 3 of the record file ("conserved") over 0 to 5 ps, in K per atom per fs.
                   With the energy fix off, the change of that column is the energy the model's own steps put in.
 

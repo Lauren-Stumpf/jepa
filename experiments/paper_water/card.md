@@ -437,7 +437,7 @@ hydrogen (rotation on): 1 fs -57.2 / +28.1; 4 fs -98.8 / +49.0; 8 fs +32.5 / -14
 only: total energy flat, oxygen and hydrogen apart): right. 4 (both on within 2 K): right. 5 (ordinary simulation keeps
 energy to 1 K per atom): right. Rotation off was predicted to matter little: wrong.
 
-## Rotation tests (prepared 23 Dec 2026; NOT yet run: waiting for Lauren's written yes)
+## Rotation tests (run 23 Dec 2026, 22:04 to 22:43, torrnode7 card 5, with Lauren's written yes of 22:03)
 
 Question: which part of the random rotation makes the 1 fs and 4 fs models put in so much more energy than with the
 rotation off (thermostat only: +101 and +198 K against +2 and -22 K), and does any variant give the paper's numbers?
@@ -468,11 +468,117 @@ Repaired. Eleventh look, 23 Dec (d7b5a07): fit to run as it is. The reviewer als
 installed flashmd looks the routine up at every step, and that the fixed rotation should be the same in all three
 runs (a turn of 120.6 degrees, beginning 0.0672, -0.7638, -0.6420).
 
-State on the cluster, 23 Dec evening: the copy `/storage3/lauren/code/jepa_paper` is at d7b5a07 (files as reviewed);
-nothing started. Cards 0 and 1 of torrnode7 are used by the step-length chat's measurement; cards 2 to 7 are idle.
+Run: the copy `/storage3/lauren/code/jepa_paper` was brought to d7b5a07 by git (files as reviewed, compared by
+sha256). A first start at 21:50 was refused by the session's own permission check, because Lauren's message then
+("you should be able to connect") was not an explicit yes; she gave it in writing at 22:03. Started at 22:04 in tmux
+session `pw_rot` on card 5 (cards 0 and 1 were in use by the step-length chat's measurement). All nine runs reached
+5 ps with exit code 0; the last ended at 22:43:32. Results: `results/paper/water/rotation_20261223_220410_torrnode7/`
+(61 MB), log `results/paper/water/run_paper_water_rotation_torrnode7.log`. Record files copied to Lauren's laptop as
+`claude-cluster/paper_water/rotation_tests_small.tgz`.
 
 Also checked on 22 and 23 Dec, without a run: the authors' archive has the same input file, the same order of a step
 and the same rotation routine (their frozen i-PI) as ours; the published model files are NanoPET models exported on
 1 June 2025 from the authors' own working folder; the neighbour search of the node's environment gives the same
 pairs for a rotated and for a mirrored box. The first version of the paper (May 2025) already reports about +34 K
 for the 1 fs model with the thermostat only.
+
+
+### Results of the rotation tests
+
+Read with `eval/paper_water_rotation_table.py` (uses the reviewed reader unchanged; 9 built-in checks). Table and
+picture: `experiments/paper_water/results_rotation_tests/`. Thermostat on, energy fix off, drift removal on. "off" and
+"both" are the first 5 ps of the 100 ps set's runs `m<S>_Ton_Foff_Roff` and `m<S>_Ton_Foff`. Temperature: mean of
+column 4 from 1 ps to 5 ps minus 450 K (the runs start from freshly drawn velocities, 415.5 K at step 0). Energy put
+in: fitted slope of column 3 over 0 to 5 ps, K per atom per fs. A 5 ps run cannot resolve temperature differences
+under about 10 K (4 ps means inside the 100 ps runs scatter by 4.3 to 6.4 K; the +- from 0.5 ps blocks in the table
+file, 2.2 to 9.4 K, is on the low side).
+
+| model | version of the rotation | temperature - 450 K | oxygen | hydrogen | energy put in |
+|---|---|---|---|---|---|
+| 1 fs | off: no rotation | +3.5 | +13.4 | -1.4 | +0.046 |
+| 1 fs | fixed: one rotation, the same at every step | -6.0 | +7.5 | -12.7 | +0.017 |
+| 1 fs | proper: new rotation every step, no mirror image | +95.1 | +29.6 | +128.2 | +2.070 |
+| 1 fs | mirror: no rotation, mirror image on half the steps | +96.3 | +33.9 | +127.9 | +1.911 |
+| 1 fs | both, as published | +109.4 | +42.2 | +143.5 | +2.070 |
+| 4 fs | off | -18.8 | +1.7 | -29.1 | -0.394 |
+| 4 fs | fixed | -19.3 | +2.2 | -30.0 | -0.396 |
+| 4 fs | proper | +199.6 | +75.8 | +262.3 | +4.008 |
+| 4 fs | mirror | +198.0 | +84.8 | +255.3 | +3.895 |
+| 4 fs | both, as published | +194.4 | +78.0 | +253.4 | +3.926 |
+| 16 fs | off | -13.7 | -7.6 | -16.8 | -0.297 |
+| 16 fs | fixed | -14.3 | -5.9 | -18.5 | -0.296 |
+| 16 fs | proper | +1.7 | -12.2 | +8.6 | -0.028 |
+| 16 fs | mirror | +10.8 | -4.7 | +18.6 | +0.071 |
+| 16 fs | both, as published | +2.2 | -8.9 | +7.8 | +0.022 |
+
+Paper (authors' table, universal models, Langevin, energy fix off, 100 ps): +33.8, +10.7, -22.5 K for 1, 4, 16 fs,
+with oxygen and hydrogen within 5.3 K of each other (O +36.2 / H +32.8; +7.3 / +12.5; -20.9 / -23.5).
+
+Checks of the records: kind as asked; one matrix for every step (5000, 1250, 312); mirror images 2522, 626 and 172 in
+the mirror runs, none in the others; the fixed rotation is the same in the three runs (a turn of 120.6 degrees, first
+row 0.0672, -0.7638, -0.6420, as the reviewer expected); model files those of the set (sha256).
+
+What the three tests were to tell, scored:
+- proper (are the mirror images the cause?): no. Without mirror images the result is that of the published setting.
+- mirror: mirror images alone, without any rotation, also give the result of the published setting.
+- fixed (does the heat come from the direction changing at every step?): yes. One fixed rotation gives the result of
+  no rotation.
+
+So for each of the three models there are two groups: the direction the model sees stays the same at every step (off,
+fixed), or it changes between steps (proper, mirror, both). Within a group the versions agree within the noise of 5 ps
+runs. Between the groups the energy put in differs by 2.0 (1 fs), 4.3 to 4.4 (4 fs) and 0.27 to 0.37 (16 fs) K per
+atom per fs. The extra kinetic energy is mostly in the hydrogen atoms: hydrogen is above oxygen by 94 to 101 K (1 fs)
+and 170 to 186 K (4 fs) in the changing-direction runs, and below it by 15 to 20 K and 31 to 32 K in the others.
+
+Reading (an inference, not tested): the model's answer has a part that stays fixed to the model's own axes instead of
+turning with the box, and that part is nearly the same for a box and its mirror image. Shown from one direction, it
+is the same small push at every step and does not heat. Shown from a direction that changes, it is a kick in a new
+direction at every step, which heats. If the part changed freely with the direction, the mirror-only version would be
+expected to heat about half as much as the others; it heats as much. A one-step measurement (the same state shown
+from many directions and mirrored) would test this directly; not built.
+
+None of the five versions gives the paper's temperatures, and the paper's runs do not show the oxygen and hydrogen gap
+of our changing-direction runs.
+
+Review, twelfth look (23 Dec, script at 4ae718a): numbers and script fit to be reported; all 15 rows recomputed from
+the record files by the reviewer's own code (largest difference 0.049 K and 0.0005 K per atom per fs). Three points,
+none changing a number: the +- is on the low side (above); the script's description gave a wrong reason for leaving
+out the first picosecond (corrected afterwards in the description only; the script still writes the same table byte
+for byte, sha256 93d77c216a1f4bb3...); `check_rotation_record` compares only the model file with the set's run (the
+reviewer compared the other settings himself: no difference). On the picture: the paper's values are 100 ps means
+while ours are 1 to 5 ps, and for the 16 fs model "extra heat" means relative to no rotation (the changing-direction
+runs sit near 450 K and the others 14 K below).
+
+## The published model files were replaced on 1 June 2025 (found 23 Dec 2026)
+
+The authors' Hugging Face page (lab-cosmo/flashmd) has two versions of the six files `flashmd_<S>fs.pt`:
+
+| commit | date | message | file format inside |
+|---|---|---|---|
+| 709c1baee30d18a2ad8b0c105a34753e0d42c342 | 25 May 2025 (the day of the paper's first version on arXiv) | Add FlashMD models | metatensor 0.7.3 |
+| f0067e871ed6fa8a3d1ecf880aa46662f6245a99 | 1 June 2025 | Upload metatomic models | metatomic 0.1.1 |
+
+All our runs used the second version (sha256 of each file equals `model_sha256` in the run summaries). Both versions
+were downloaded into the cloud workspace and compared as zip archives, without loading them as models: each holds 98
+weight arrays of 1 kB or more (49.54 MB, 32-bit floats, same sizes in the same order in both versions).
+
+| model | weight arrays identical in the two versions | middle correlation of matching arrays (reviewer) |
+|---|---|---|
+| 8 fs, 64 fs | all 98 | (identical) |
+| 1 fs | none | 0.997 |
+| 4 fs | none | 0.974 |
+| 16 fs | none | 0.9993 |
+| 32 fs | none | 0.998 |
+
+So the 8 and 64 fs models were only re-exported in a new file format, and the 1, 4, 16 and 32 fs models have different
+weights since 1 June 2025: closely related to the first ones, which fits further training or another checkpoint of
+the same training (the reviewer's inference). Inside the files, the first uploads were exported between 8 and 11 May
+2025. sha256 of the first uploads: 1 fs dbf5de6d..., 4 fs 43ea6e4b..., 8 fs 0c8bdd5b..., 16 fs 711f873f...,
+32 fs f9861264..., 64 fs 752d7148....
+
+What this does and does not show: the paper's water table (already in the first arXiv version of 25 May 2025) uses the
+1, 4 and 16 fs universal models, which are three of the four that changed. The files do not say which weights the
+table was made with, and the authors' archive holds no model files. The test that would say: the same thermostat-only
+water runs with the first-upload files. They are in the older file format, so the run script needs a way to load them
+(not built; no run asked for yet). Checked by the reviewer (twelfth look, statement e): yes, different weights, not a
+harmless cause (same number format and byte order; a re-export left the 8 and 64 fs arrays untouched).
