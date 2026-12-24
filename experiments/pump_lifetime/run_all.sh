@@ -13,7 +13,7 @@ OUT=$PUMP/results/pump_lifetime
 E28=$MAIN/results/eval/e28
 TESTED="28 water test runs (same liquid as training, runs never seen); flashmd_water16_scratch, one seed; energy correction, no thermostat"
 mkdir -p "$OUT"
-source $MAIN/env_train.sh
+set +u; source $MAIN/env_train.sh; set -u      # the environment script may read variables that are not set
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd $PUMP
 echo "start $(date)  commit $(git rev-parse --short HEAD)  GPU $GPU"
@@ -24,7 +24,7 @@ echo "self-test passed $(date)"
 nice python eval/pump_lifetime_water.py exact --like $E28/rollout_energy.npz --compare $E28/exact_reference.npz --n_steps 12500 \
     --save_states --workers 28 --out $OUT/exact_features.npz > $OUT/exact.log 2>&1 &
 A=$!
-( cd $MAIN && OMP_NUM_THREADS=8 CUDA_VISIBLE_DEVICES=$GPU python eval/rollout_water.py results/runs/flashmd_water16_scratch/model.pt \
+( cd $MAIN && env -u OPENBLAS_NUM_THREADS -u MKL_NUM_THREADS OMP_NUM_THREADS=8 CUDA_VISIBLE_DEVICES=$GPU python eval/rollout_water.py results/runs/flashmd_water16_scratch/model.pt \
     configs/flashmd_water16_scratch.yaml --conserve_energy --save_every 1 --out $OUT/rollout_energy_every_step.npz > $OUT/rollout.log 2>&1 ) &
 B=$!
 # 3 while they run: the zero control (P1)
