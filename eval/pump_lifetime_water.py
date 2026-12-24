@@ -51,9 +51,11 @@ Modes
   analyse  the comparison; writes a json file with every number and curve
 
   python eval/pump_lifetime_water.py --selftest
-  python eval/pump_lifetime_water.py exact --like results/eval/e28/rollout_energy.npz --out OUT/exact_features.npz --workers 28
-  python eval/pump_lifetime_water.py pump --rollout ROLLOUT.npz --out OUT/pump.npz --workers 56 --kick_steps 62 --kick_from 650 --kick_every 50
+  python eval/pump_lifetime_water.py exact --like results/eval/e28/rollout_energy.npz --n_steps 12500 --save_states --out OUT/exact_features.npz --workers 28
+  python eval/pump_lifetime_water.py pump --rollout results/eval/e28/exact_reference.npz --zero_control --kick_steps 31 --kick_from 0 --kick_every 1000 --out OUT/pump_control_exact.npz --workers 8
+  python eval/pump_lifetime_water.py pump --rollout ROLLOUT.npz --out OUT/pump.npz --workers 56 --kick_steps 31 --kick_from 650 --kick_every 50
   python eval/pump_lifetime_water.py analyse --exact OUT/exact_features.npz --rollout ROLLOUT.npz --pump OUT/pump.npz --out OUT/result.json
+(the card experiments/pump_lifetime/card.md has the commands as run)
 
 Tested on: whatever the files hold. For the card: the 28 water test runs (the same liquid at
 300 K as training; runs never seen in training), model flashmd_water16_scratch, rolled out with
@@ -194,6 +196,13 @@ def gain(C, N):
     return np.linalg.solve(C[0].T, S.T).T              # S C0^-1
 
 
+def closure(C, N):
+    """G(N) times (1 minus the one-step map C[1] C[0]^-1). The identity if each step of exact dynamics
+    were a fixed linear map of the properties plus fresh noise (so that they carry all the memory
+    between them) and N covered the whole memory."""
+    return gain(C, N) @ (np.eye(C.shape[-1]) - np.linalg.solve(C[0].T, C[1].T).T)
+
+
 def bootstrap(values_fn, B, n_boot, seed):
     """values_fn(run indices) -> array. Returns (estimate on all runs, standard error, 2.5 and 97.5
     percentiles) from resampling the runs with replacement."""
@@ -228,14 +237,14 @@ def _kin(p, masses):
 
 def _exact_run(job):
     from eval.qtip4pf_ase import exact_dynamics, potential_energy
-    b, numbers, cell, masses, q0, p0, n_steps = job
+    b, numbers, cell, masses, q0, p0, n_steps, keep = job
     t0 = time.time()
     e0 = potential_energy(_calc, numbers, q0, cell, masses) + _kin(p0, masses)
     _, _, rq, rp = exact_dynamics(_calc, numbers, q0, p0, cell, masses, n_steps * RAW_PER_STEP, record_every=RAW_PER_STEP)
     rq, rp = np.array(rq), np.array(rp)
     assert len(rq) == n_steps + 1, (len(rq), n_steps)
     e1 = potential_energy(_calc, numbers, rq[-1], cell, masses) + _kin(rp[-1], masses)
-    return b, features(rq, rp, masses, cell), rq[1], rp[1], rq[-1], rp[-1], e0, e1, time.time() - t0
+    return b, features(rq, rp, masses, cell), rq[1], rp[1], (rq, rp) if keep else None, e0, e1, time.time() - t0
 
 
 def mode_exact(args):
@@ -243,6 +252,9 @@ def mode_exact(args):
     from multiprocessing import Pool
     from eval.qtip4pf_ase import stored_quantum
     assert shutil.which("i-pi-driver"), "i-pi-driver is not on PATH (source env_train.sh first)"
+    assert args.out and args.like, "exact needs --like and --out"
+    assert not args.compare or os.path.exists(args.compare), f"no file {args.compare}"
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     r = np.load(args.like, allow_pickle=True)
     numbers, cell, masses = r["numbers"], r["cell"], r["masses"]
     ref_q, ref_p = r["ref_q"], r["ref_p"]              # (runs, 126, atoms, 3): the stored true frames, every 16 fs
@@ -251,14 +263,20 @@ def mode_exact(args):
     if args.runs:
         B = min(B, args.runs)
     n_steps = args.n_steps or int(r["saved_steps"].max())
-    jobs = [(b, numbers, cell, masses, ref_q[b, 0], ref_p[b, 0], n_steps) for b in range(B)]
+    jobs = [(b, numbers, cell, masses, ref_q[b, 0], ref_p[b, 0], n_steps, args.save_states) for b in range(B)]
     feat = np.full((B, n_steps + 1, len(NAMES)), np.nan)
-    q1 = np.empty((B, N, 3)); p1 = np.empty((B, N, 3)); qe = np.empty((B, N, 3)); pe = np.empty((B, N, 3))
+    q1 = np.empty((B, N, 3)); p1 = np.empty((B, N, 3))
     e0 = np.empty(B); e1 = np.empty(B)
+    stem = args.out[:-4] if args.out.endswith(".npz") else args.out
+    if args.save_states:                               # every state, for later one-step comparisons from true states: (runs, steps + 1, atoms, 3)
+        sq = np.lib.format.open_memmap(stem + "_states_q.npy", mode="w+", dtype=np.float64, shape=(B, n_steps + 1, N, 3))
+        sp = np.lib.format.open_memmap(stem + "_states_p.npy", mode="w+", dtype=np.float64, shape=(B, n_steps + 1, N, 3))
     t0 = time.time()
     with Pool(min(args.workers, B), initializer=_init) as pool:
-        for b, f, a, c, d, e, x0, x1, secs in pool.imap_unordered(_exact_run, jobs):
-            feat[b], q1[b], p1[b], qe[b], pe[b], e0[b], e1[b] = f, a, c, d, e, x0, x1
+        for b, f, a, c, states, x0, x1, secs in pool.imap_unordered(_exact_run, jobs):
+            feat[b], q1[b], p1[b], e0[b], e1[b] = f, a, c, x0, x1
+            if states is not None:
+                sq[b], sp[b] = states
             print(f"run {b} ({r['runs'][b]}) done in {secs:.0f} s; {time.time() - t0:.0f} s since the start", flush=True)
         pool.close()
         pool.join()
@@ -279,22 +297,21 @@ def mode_exact(args):
           f"{np.abs(drift).max():.4f} meV per molecule (limit {limit:.2f}): {'PASS' if ok2 else 'FAIL'}")
     ok3 = bool(np.isfinite(feat).all())
     print(f"check 3, every property is finite at every step: {'PASS' if ok3 else 'FAIL'}")
-    cmp_early = cmp_all = np.full(len(NAMES), np.nan)
-    if args.compare:                                   # reported, not a pass condition: an earlier exact reference from the same starts
+    if args.save_states:
+        sq.flush(); sp.flush()
+    np.savez_compressed(args.out, feat=feat, names=np.array(NAMES), runs=r["runs"][:B], like=args.like, stride_fs=16.0,
+                        n_mol=N // 3, total_energy_eV=e0, energy_drift_meV_per_molecule=drift, check_reproduces_data=ok1,
+                        check_conserves_energy=ok2, check_finite=ok3, states_saved=bool(args.save_states))
+    print(f"written {args.out}: {B} runs of {n_steps} steps, {time.time() - t0:.0f} s")
+    if args.compare:                                   # reported only, after the file is safe: an earlier exact reference from the same starts
         e = np.load(args.compare, allow_pickle=True)
         cs = np.array([int(k) for k in e["saved_steps"]])
         keep = cs <= n_steps
         fc = features(np.swapaxes(e["q"][keep][:, :B], 0, 1), np.swapaxes(e["p"][keep][:, :B], 0, 1), masses, cell)
         d = np.abs(fc - feat[:, cs[keep]])             # [runs, saved steps, properties]
-        cmp_early, cmp_all = d[:, cs[keep] <= 62].max((0, 1)), d.max((0, 1))
         print(f"reported: largest difference of each property from {args.compare} (chaos makes any rounding difference grow)")
         for i, nm in enumerate(NAMES):
-            print(f"   {nm:14s} first 1 ps {cmp_early[i]:.3e}   whole run {cmp_all[i]:.3e}")
-    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    np.savez_compressed(args.out, feat=feat, names=np.array(NAMES), runs=r["runs"][:B], like=args.like, stride_fs=16.0,
-                        n_mol=N // 3, total_energy_eV=e0, energy_drift_meV_per_molecule=drift, check_reproduces_data=ok1,
-                        check_conserves_energy=ok2, check_finite=ok3, compare_first_1ps=cmp_early, compare_whole_run=cmp_all)
-    print(f"written {args.out}: {B} runs of {n_steps} steps, {time.time() - t0:.0f} s")
+            print(f"   {nm:14s} first 1 ps {d[:, cs[keep] <= 62, i].max():.3e}   whole run {d[:, :, i].max():.3e}")
     return 0 if (ok1 and ok2 and ok3) else 1
 
 
@@ -316,6 +333,8 @@ def mode_pump(args):
     import shutil
     from multiprocessing import Pool
     assert shutil.which("i-pi-driver"), "i-pi-driver is not on PATH (source env_train.sh first)"
+    assert args.out and args.rollout, "pump needs --rollout and --out"
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     r = dict(np.load(args.rollout, allow_pickle=True))
     steps = [int(k) for k in r["saved_steps"]]
     pos = {k: i for i, k in enumerate(steps)}
@@ -359,7 +378,10 @@ def mode_pump(args):
     print("state k+1 of the file minus 16 fs of exact dynamics from state k, over all pairs (the spread is between pairs):")
     for i, nm in enumerate(NAMES):
         print(f"   {nm:14s} mean {dd[:, i].mean():+.3e}   spread {dd[:, i].std(ddof=1):.3e}   largest size {np.abs(dd[:, i]).max():.3e}")
-    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    if args.zero_control:                              # the file holds exact dynamics: every difference must vanish
+        worst = max(float(np.abs(dd).max()), float(np.abs(kick_model - kick_exact).max()) if n_kick else 0.0)
+        ok = ok and worst < 1e-6
+        print(f"zero control, largest difference of any property at any pair and lag {worst:.3e} (limit 1e-6): {'PASS' if worst < 1e-6 else 'FAIL'}")
     np.savez_compressed(args.out, pair_step=np.array([k for k, _ in pairs]), pair_run=np.array([b for _, b in pairs]),
                         model_next=model_next, exact_next=exact_next, kick_pair=kick_pair, kick_model=kick_model,
                         kick_exact=kick_exact, kick_steps=args.kick_steps, names=np.array(NAMES), rollout=args.rollout,
@@ -373,8 +395,9 @@ def mode_pump(args):
 def rollout_features(path):
     """Properties of the saved states of a rollout file, evenly spaced over the whole run: every step
     if every step is saved, otherwise the multiples of 10 (the layout of eval/rollout_water.py).
-    Returns steps [T], feat [runs, T, d], run names, and [runs, T] the share of the kinetic energy that
-    is the box moving as a whole (zero in the data and in exact dynamics)."""
+    Returns steps [T], feat [runs, T, d], run names, [runs, T] the share of the kinetic energy that is
+    the box moving as a whole (zero in the data and in exact dynamics), and [runs, T] the hydrogen
+    minus oxygen temperature with that motion left in (the definition of E28's table)."""
     r = np.load(path, allow_pickle=True)
     steps = np.array([int(k) for k in r["saved_steps"]])
     n_steps = int(steps.max())
@@ -388,11 +411,17 @@ def rollout_features(path):
     f = features(np.swapaxes(q, 0, 1), np.swapaxes(p, 0, 1), r["masses"], r["cell"])
     m = r["masses"]
     box = (p.sum(2) ** 2).sum(-1) / (2 * m.sum()) / (0.5 * ((p ** 2).sum(-1) / m).sum(-1))   # share of the kinetic energy that is the box moving as a whole
-    return steps[idx], f, [str(x) for x in r["runs"]], box.T
+    ke = ((p ** 2).sum(-1) / (2 * m)).reshape(p.shape[0], p.shape[1], -1, 3)                   # eV per atom, box motion NOT removed (as E28's scores)
+    raw_gap = (2 * ke[..., 1:].mean((-1, -2)) - 2 * ke[..., 0].mean(-1)) / (3 * KB)
+    return steps[idx], f, [str(x) for x in r["runs"]], box.T, raw_gap.T
 
 
-def verdict_for(measured, pred, pred_lo, pred_hi):
+def verdict_for(measured, measured_se, pred, pred_lo, pred_hi):
     """The rule fixed in the card before the runs. Bands are around the measured value."""
+    if not np.isfinite([measured, measured_se, pred, pred_lo, pred_hi]).all():
+        return "no verdict: a value is not finite"
+    if abs(measured) < 3 * measured_se:
+        return "no verdict: the measured error is less than 3 standard errors from zero"
     band = lambda f: (min(measured / f, measured * f), max(measured / f, measured * f))  # noqa: E731
     lo15, hi15 = band(1.5)
     lo2, hi2 = band(2.0)
@@ -422,6 +451,7 @@ def analyse(exact_feat, energy, roll_steps, roll_feat, pump, lo, hi, pump_from, 
     #    exact dynamics from the same start (from step lo to the end of the exact run)
     win = (roll_steps >= lo) & (roll_steps <= hi)
     assert win.sum() > 10
+    assert np.isfinite(roll_feat).all(), "a rollout stopped early (states that are not finite): decide by hand what to do with that run"
     ex_win = exact_feat[:, lo:].mean(1)
     ro_win = np.nanmean(roll_feat[:, win], 1)
     bias_run = ro_win - ex_win                         # [runs, d]
@@ -467,6 +497,9 @@ def analyse(exact_feat, energy, roll_steps, roll_feat, pump, lo, hi, pump_from, 
     out["own_memory_steps"] = {int(N): {n: float(Cm[:N + 1, i, i].sum() / Cm[0, i, i]) for i, n in enumerate(names)} for N in n_list}
     ev = np.linalg.eigvals(gain(Cm, n_head))
     out["gain_eigenvalues_steps"] = sorted([[float(e.real), float(e.imag)] for e in ev], key=lambda t: -t[0])
+    # if the properties carried all the memory between them (each step a fixed linear map of the seven
+    # plus noise), this matrix would be the identity: G times (1 minus the one-step map)
+    out["closure_check"] = closure(Cm, n_head).tolist()
 
     # 4. measured bias, pump, prediction from fluctuations at each lag, and the pump the measured bias would need
     def stat(idx):
@@ -511,6 +544,13 @@ def analyse(exact_feat, energy, roll_steps, roll_feat, pump, lo, hi, pump_from, 
         m, s_ = mean_se(cum_run)
         ml, sl = mean_se(lag_run)
         pk = np.nanmean(np.stack([diff[kp][krun == r_].mean(0) if has[r_] else np.full(d, np.nan) for r_ in range(B)]), 0)
+        # P5: direct estimate minus the estimate from fluctuations for the same pairs, summed to the last lag, per run
+        jm = allnames.index(MAIN)
+        gk = gain(Cm, K - 1)
+        dif = np.array([cum_run[r_, -1, jm] - (gk @ diff[kp][krun == r_].mean(0))[names.index(MAIN)] if has[r_] else np.nan for r_ in range(B)])
+        dm, ds = mean_se(dif)
+        out["p5"] = {"property": MAIN, "lags_summed": int(K), "direct": float(m[-1, jm]), "direct_se": float(s_[-1, jm]),
+                     "direct_minus_from_fluctuations": float(dm), "standard_error": float(ds), "within_2_standard_errors": bool(abs(dm) <= 2 * ds)}
         out["kick"] = {"pairs": int(len(kp)), "runs_with_pairs": int(sum(has)), "lags": K, "names": allnames,
                        "direct_cumulative": m.tolist(), "direct_cumulative_se": s_.tolist(),
                        "direct_per_lag": ml.tolist(), "direct_per_lag_se": sl.tolist(),
@@ -519,7 +559,10 @@ def analyse(exact_feat, energy, roll_steps, roll_feat, pump, lo, hi, pump_from, 
     # 6. the rule fixed in the card, for the hydrogen-minus-oxygen temperature
     j = allnames.index(MAIN)
     row = 2 + list(n_list).index(n_head)
-    v = verdict_for(est[0, j], est[row, j], lo95[row, j], hi95[row, j])
+    v = verdict_for(est[0, j], se[0, j], est[row, j], lo95[row, j], hi95[row, j])
+    clear = [n for jn, n in enumerate(allnames) if abs(est[0, jn]) > 3 * se[0, jn]]
+    out["p4"] = {"properties_with_a_clear_measured_error": clear,
+                 "same_sign": {n: bool(est[0, allnames.index(n)] * est[row, allnames.index(n)] > 0) for n in clear}}
     out["rule"] = {"property": MAIN, "measured": float(est[0, j]), "measured_se": float(se[0, j]), "predicted": float(est[row, j]),
                    "predicted_se": float(se[row, j]), "predicted_low95": float(lo95[row, j]), "predicted_high95": float(hi95[row, j]),
                    "verdict": v}
@@ -533,7 +576,7 @@ def mode_analyse(args):
     assert bool(e["check_reproduces_data"]) and bool(e["check_conserves_energy"]) and bool(e["check_finite"]), "the exact file failed its checks"
     X = e["feat"]
     assert [str(n) for n in e["names"]] == NAMES
-    steps, rf, runs, box = rollout_features(args.rollout)
+    steps, rf, runs, box, raw_gap = rollout_features(args.rollout)
     B = X.shape[0]
     assert runs[:B] == [str(x) for x in e["runs"]], "the rollout and the exact file do not hold the same runs in the same order"
     pz = dict(np.load(args.pump, allow_pickle=True))
@@ -547,6 +590,7 @@ def mode_analyse(args):
     win = (steps >= args.lo) & (steps <= args.hi)
     out.update({"exact": args.exact, "rollout": args.rollout, "pump": args.pump, "rollout_frames_every_steps": int(steps[1] - steps[0]),
                 "box_motion_share_of_kinetic_energy": float(np.nanmean(box[:B][:, win])),
+                "rollout_H_minus_O_K_with_box_motion_left_in": [float(v) for v in mean_se(np.nanmean(raw_gap[:B][:, win], 1))],
                 "energy_spread_between_runs_eV": float(np.std(e["total_energy_eV"], ddof=1)), "tested_on": args.tested_on})
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     json.dump(out, open(args.out, "w"), indent=1)
@@ -619,13 +663,13 @@ def selftest():
     m3 = masses[:3]
     r_eq, th = REOH * BOHR_A, np.radians(THETA_DEG)
 
-    def box(dr1=0.0, dth=0.0, turn=True):
-        """n molecules on a 3 x 3 x 3 grid (3.1 A apart), each turned at random; bond 1 longer by dr1 (A), angle wider by dth (rad)."""
+    def box(dr1=0.0, dth=0.0, turn=True, dr2=0.0, r_eq=r_eq):
+        """n molecules on a 3 x 3 x 3 grid (3.1 A apart), each turned at random; bonds longer by dr1 and dr2 (A), angle wider by dth (rad)."""
         q = np.empty((n, 3, 3))
         grid = np.array([[i, j, k] for i in range(3) for j in range(3) for k in range(3)]) * 3.1 + 0.4
         for a in range(n):
             mol = np.array([[0, 0, 0], [(r_eq + dr1), 0, 0],
-                            [r_eq * np.cos(th + dth), r_eq * np.sin(th + dth), 0]])
+                            [(r_eq + dr2) * np.cos(th + dth), (r_eq + dr2) * np.sin(th + dth), 0]])
             if turn:
                 Q, R = np.linalg.qr(rng.standard_normal((3, 3)))
                 Q = Q * np.sign(np.diag(R))
@@ -646,6 +690,16 @@ def selftest():
     f = features(box(dth=np.radians(5.0)), p0, masses, L)
     by_hand = DEB_H * np.radians(5.0) ** 2 * HARTREE_EV / KB
     check("bend energy of an angle 5 degrees too wide", abs(f[5] - by_hand) < 1e-6 * by_hand and abs(f[4]) < 1e-9, f"{f[5]:.4f} against {by_hand:.4f} K")
+    # the same two energies from the published q-TIP4P/f values (Habershon, Markland and Manolopoulos 2009), typed
+    # here in their own units and not taken from the constants above: D = 116.09 kcal/mol, alpha = 2.287 per A,
+    # r = 0.9419 A, k = 87.85 kcal/mol per rad^2, 107.4 degrees; 1 kcal/mol = 503.22 K
+    f = features(box(dr1=0.05, dr2=-0.03, r_eq=0.9419), p0, masses, L)
+    morse = lambda x: 116.09 * (2.287 ** 2 * x ** 2 - 2.287 ** 3 * x ** 3 + (7 / 12) * 2.287 ** 4 * x ** 4) * 503.22  # noqa: E731
+    pub = morse(0.05) + morse(-0.03)
+    check("stretch energy of two bonds (+0.05 and -0.03 A) against the published values, within 0.5%", abs(f[4] / pub - 1) < 5e-3, f"{f[4]:.2f} against {pub:.2f} K")
+    f = features(box(dth=np.radians(5.0), r_eq=0.9419), p0, masses, L)
+    pub = 0.5 * 87.85 * np.radians(5.0) ** 2 * 503.22
+    check("bend energy (5 degrees) against the published values, within 0.5%", abs(f[5] / pub - 1) < 5e-3, f"{f[5]:.2f} against {pub:.2f} K")
     # whole-molecule movement only (zero total momentum)
     v = rng.standard_normal((n, 1, 3)); v -= v.mean(0)
     p = (v * m3[None, :, None]).reshape(3 * n, 3)
@@ -688,7 +742,7 @@ def selftest():
     check("stacked states give the same as one at a time", np.allclose(fa, np.stack([features(Q[i], Pm[i], masses, L) for i in range(3)])))
     # near oxygens: two molecules 2.8 A apart, the rest far away
     qq = np.zeros((2, 3, 3)); mol = np.array([[0, 0, 0], [r_eq, 0, 0], [r_eq * np.cos(th), r_eq * np.sin(th), 0]])
-    for d_oo, expect in ((2.8, 1.0), (3.0, 0.0), (2.6, 0.0), (20.0 - 2.8, 1.0)):
+    for d_oo, expect in ((2.8, 1.0), (3.0, 0.0), (2.6, 0.0), (20.0 - 2.8, 1.0), (2.66, 1.0), (2.64, 0.0), (2.89, 1.0), (2.91, 0.0)):
         qq[0] = mol + [1.0, 1.0, 1.0]; qq[1] = mol + [1.0, 1.0, 1.0 + d_oo]
         fn = features(qq.reshape(6, 3), np.zeros((6, 3)), np.tile(m3, 2), np.array([20.0, 20.0, 20.0]))
         check(f"near oxygens at {d_oo} A in a 20 A box", fn[6] == expect, f"{fn[6]}")
@@ -718,7 +772,16 @@ def selftest():
           f"largest difference {rel:.3f} of the largest entry")
     low = (g_en[0, 0] - g_own[0, 0]) / truth[0, 0]
     check("the same with each run's own mean comes out lower, by about 2 N / steps = 10% (between 5% and 13%)", 0.05 < low < 0.13, f"{low:.3f}")
-    check("with no future steps the sum is the identity", np.allclose(gain(corr_runs(centre_runs(X, en), 5).mean(0), 0), np.eye(3)))
+    Q = np.array([[1.0, 0.4, 0.0], [0.4, 2.0, -0.3], [0.0, -0.3, 0.5]])     # noise covariance, not a multiple of the identity
+    C0 = sum(np.linalg.matrix_power(A, k_) @ Q @ np.linalg.matrix_power(A, k_).T for k_ in range(3000))
+    Cex = np.stack([np.linalg.matrix_power(A, k_) @ C0 for k_ in range(1501)])   # exact covariances of that process
+    check("from exact covariances of a map that is not symmetric: the sum equals the sum of powers of the map",
+          np.abs(gain(Cex, 1500) - np.linalg.inv(np.eye(3) - A)).max() < 1e-8 and np.abs(gain(Cex, 1500).T - np.linalg.inv(np.eye(3) - A)).max() > 1.0)
+    check("from the same: the closure check is the identity", np.abs(closure(Cex, 1500) - np.eye(3)).max() < 1e-8)
+    v = rng.standard_normal((400, 1))
+    e_, s_, l_, h_ = bootstrap(lambda idx: v[idx].mean(0), 400, 2000, 0)
+    check("resampling: the 95% interval of a mean is 1.96 standard errors either side, within 10%",
+          abs((h_[0] - l_[0]) / (2 * 1.96 * s_[0]) - 1) < 0.1 and abs(s_[0] / (v.std(ddof=1) / 20) - 1) < 0.1, f"{(h_[0] - l_[0]) / (2 * 1.96 * s_[0]):.3f}")
 
     # must work: the whole comparison on the toy with light and heavy particles (lifetime 10 steps)
     th10 = 0.5 * np.arccos(1 - 1 / 10.0)
@@ -744,11 +807,12 @@ def selftest():
     bias_true = np.linalg.solve(np.eye(d) - A7, pump_true)
     steps_ = np.arange(0, 4001, 10)
     roll = X[:, steps_] + np.where(steps_[None, :, None] >= 2000, bias_true, 0.0)
-    npair = 6000
-    pr_step = rng.integers(700, 3900, npair); pr_run = np.arange(npair) % Bn
-    ex_next = rng.standard_normal((npair, d)); mo_next = ex_next + pump_true + 0.3 * rng.standard_normal((npair, d))
+    npair = 8000
+    pr_step = np.concatenate([rng.integers(700, 3900, 6000), rng.integers(0, 125, 2000)]); pr_run = np.arange(npair) % Bn
+    early = (pr_step < 650)[:, None]                   # pairs before --pump_from carry a pump ten times larger: they must be left out
+    ex_next = rng.standard_normal((npair, d)); mo_next = ex_next + np.where(early, 10.0, 1.0) * pump_true + 0.3 * rng.standard_normal((npair, d))
     K = 5
-    kp = np.arange(0, npair, 40)
+    kp = np.arange(0, 6000, 41)                        # 41 and the number of runs share no factor: every run gets kick pairs
     k_ex = rng.standard_normal((len(kp), K, d)); k_ex[:, 0] = ex_next[kp]
     later = np.stack([np.linalg.matrix_power(A7, j_) @ pump_true for j_ in range(K)])
     k_mo = k_ex + later[None]; k_mo[:, 0] = mo_next[kp]
@@ -760,23 +824,40 @@ def selftest():
     zz = np.abs(getp("value") - bias_true) / getp("standard_error")
     check("made-up data: prediction recovers the bias built in, within 4 standard errors for every property", (zz < 4).all(), f"largest {zz.max():.2f}")
     zz = np.abs(get("measured_bias", "value") - bias_true) / get("measured_bias", "standard_error")
-    check("made-up data: measured bias recovers the bias built in, within 4 standard errors", (zz < 4).all(), f"largest {zz.max():.2f}")
+    check("made-up data: measured bias recovers the bias built in, within 5 standard errors (16 runs)", (zz < 5).all(), f"largest {zz.max():.2f}")
     zz = np.abs(get("implied_pump_per_step", "value") - pump_true) / get("implied_pump_per_step", "standard_error")
     check("made-up data: the pump implied by the measured bias recovers the pump built in", (zz < 4).all(), f"largest {zz.max():.2f}")
     kc = np.array(res["kick"]["direct_cumulative"])[:, :d]
     check("made-up data: after the first step the kick response adds up exactly as built in",
           np.abs((kc[1:] - kc[0]) - np.cumsum(later[1:], 0)).max() < 1e-9)
     check("made-up data: verdict 'holds' when the bias was built from the pump", res["rule"]["verdict"].startswith("holds"), res["rule"]["verdict"])
+    zz = np.abs(get("pump_per_step_first_2ps", "value") - 10 * pump_true) / get("pump_per_step_first_2ps", "standard_error")
+    check("made-up data: the pump of the first 2 ps is the ten times larger one built in there", (zz < 4).all(), f"largest {zz.max():.2f}")
+    check("made-up data: the rule reads the prediction at the headline lag",
+          res["rule"]["predicted"] == res["predicted_bias_from_fluctuations"][300]["value"][MAIN]
+          and res["rule"]["predicted"] != res["predicted_bias_from_fluctuations"][62]["value"][MAIN])
+    kk = np.array(res["kick"]["direct_cumulative"])[-1, :d] - np.array(res["kick"]["from_fluctuations_cumulative"])[-1, :d]
+    check("made-up data: direct and fluctuation estimates over the kick lags agree as built (within 4 standard errors), from all runs",
+          abs(res["p5"]["direct_minus_from_fluctuations"]) < 4 * res["p5"]["standard_error"] and res["kick"]["runs_with_pairs"] == Bn
+          and abs(res["p5"]["direct_minus_from_fluctuations"] - kk[NAMES.index(MAIN)]) < 1e-9, f"{res['p5']}")
+    check("made-up data: P4 lists the properties with a clear error and their signs agree", len(res["p4"]["same_sign"]) >= 3 and all(res["p4"]["same_sign"].values()))
+    check("made-up data: the closure check is reported for every pair of properties", np.array(res["closure_check"]).shape == (d, d))
+    ramp = 0.01 * np.arange(T)[None, :, None]          # a drift shared by exact and rollout must cancel block by block if the blocks are aligned
+    res2 = analyse(X + ramp, rng.standard_normal(Bn), steps_, roll + ramp[:, steps_], pz, 2000, 4000, 650, [62, 300], 300, 20, 0, 64, log=lambda *a: None)
+    bt2 = np.array(res2["bias_against_time"]["value"])[:, :d]; st2 = np.array(res2["bias_against_time"]["step"])
+    check("made-up data: blocks of the rollout and of exact dynamics cover the same steps (a shared drift cancels)",
+          np.abs(bt2[st2 < 1900]).max() < 0.8 and np.abs(bt2 - np.array(res["bias_against_time"]["value"])[:, :d]).max() < 0.1, f"{np.abs(bt2[st2 < 1900]).max():.2f}")
     bt = np.array(res["bias_against_time"]["value"])[:, :d]; st = np.array(res["bias_against_time"]["step"])
     check("made-up data: bias against time is near zero before the bias was added and near it after",
           np.abs(bt[st < 1900].mean(0)).max() < 0.5 and np.abs(bt[st > 2100].mean(0) - bias_true).max() < 0.5)
     # the verdict rule by hand
-    check("rule: 10 measured, 12 predicted (9 to 15) holds", verdict_for(10.0, 12.0, 9.0, 15.0).startswith("holds"))
-    check("rule: 10 measured, 12 predicted (-1 to 25) is undecided", verdict_for(10.0, 12.0, -1.0, 25.0).startswith("undecided"))
-    check("rule: 10 measured, 2 predicted (1 to 3) fails", verdict_for(10.0, 2.0, 1.0, 3.0).startswith("fails"))
-    check("rule: 10 measured, -4 predicted (-6 to -2) fails", verdict_for(10.0, -4.0, -6.0, -2.0).startswith("fails"))
-    check("rule: 10 measured, 4 predicted (1 to 7) is undecided", verdict_for(10.0, 4.0, 1.0, 7.0).startswith("undecided"))
-    check("rule: -10 measured, -9 predicted (-12 to -6) holds", verdict_for(-10.0, -9.0, -12.0, -6.0).startswith("holds"))
+    for args_, want in (((10.0, 0.5, 12.0, 9.0, 15.0), "holds"), ((10.0, 0.5, 12.0, -1.0, 25.0), "undecided"), ((10.0, 0.5, 2.0, 1.0, 3.0), "fails"),
+                        ((10.0, 0.5, -4.0, -6.0, -2.0), "fails"), ((10.0, 0.5, 4.0, 1.0, 7.0), "undecided"), ((-10.0, 0.5, -9.0, -12.0, -6.0), "holds"),
+                        ((10.0, 0.5, 17.0, 16.0, 18.0), "undecided"), ((10.0, 0.5, 22.0, 21.0, 23.0), "fails"), ((10.0, 0.5, 14.9, 14.0, 15.5), "holds"),
+                        ((10.0, 0.5, 6.0, 5.5, 6.5), "undecided"), ((10.0, 0.5, 4.0, 3.0, 4.9), "fails"), ((-10.0, 0.5, 9.0, 6.0, 12.0), "fails"),
+                        ((10.0, 5.0, 12.0, 9.0, 15.0), "no verdict"), ((10.0, 0.5, float("nan"), 9.0, 15.0), "no verdict")):
+        got = verdict_for(*args_)
+        check(f"rule: measured {args_[0]:g} ({args_[1]:g}), predicted {args_[2]:g} ({args_[3]:g} to {args_[4]:g}) is '{want}'", got.startswith(want), got)
     print("SELFTEST", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -799,6 +880,8 @@ def main():
     ap.add_argument("--max_pairs", type=int, default=0, help="pump: stop after this many pairs (trials)")
     ap.add_argument("--kick_steps", type=int, default=0, help="pump: exact steps followed after the step, for pairs chosen by --kick_from and --kick_every")
     ap.add_argument("--kick_from", type=int, default=650)
+    ap.add_argument("--zero_control", action="store_true", help="pump: the file holds exact dynamics, so every difference must be below 1e-6")
+    ap.add_argument("--save_states", action="store_true", help="exact: also save every state (two .npy files beside --out, 1.6 GB each for 28 runs of 200 ps)")
     ap.add_argument("--kick_every", type=int, default=50)
     ap.add_argument("--lo", type=int, default=3126, help="analyse: first step of the settled window (50 ps)")
     ap.add_argument("--hi", type=int, default=6250)
