@@ -561,8 +561,8 @@ def analyse(exact_feat, energy, roll_steps, roll_feat, pump, lo, hi, pump_from, 
     row = 2 + list(n_list).index(n_head)
     v = verdict_for(est[0, j], se[0, j], est[row, j], lo95[row, j], hi95[row, j])
     clear = [n for jn, n in enumerate(allnames) if abs(est[0, jn]) > 3 * se[0, jn]]
-    out["p4"] = {"properties_with_a_clear_measured_error": clear,
-                 "same_sign": {n: bool(est[0, allnames.index(n)] * est[row, allnames.index(n)] > 0) for n in clear}}
+    same = {n: bool(est[0, allnames.index(n)] * est[row, allnames.index(n)] > 0) for n in clear}
+    out["p4"] = {"properties_with_a_clear_measured_error": clear, "same_sign": same, "holds": bool(all(same.values()))}
     out["rule"] = {"property": MAIN, "measured": float(est[0, j]), "measured_se": float(se[0, j]), "predicted": float(est[row, j]),
                    "predicted_se": float(se[row, j]), "predicted_low95": float(lo95[row, j]), "predicted_high95": float(hi95[row, j]),
                    "verdict": v}
@@ -663,7 +663,7 @@ def selftest():
     m3 = masses[:3]
     r_eq, th = REOH * BOHR_A, np.radians(THETA_DEG)
 
-    def box(dr1=0.0, dth=0.0, turn=True, dr2=0.0, r_eq=r_eq):
+    def box(dr1=0.0, dth=0.0, turn=True, dr2=0.0, r_eq=r_eq, th=th):
         """n molecules on a 3 x 3 x 3 grid (3.1 A apart), each turned at random; bonds longer by dr1 and dr2 (A), angle wider by dth (rad)."""
         q = np.empty((n, 3, 3))
         grid = np.array([[i, j, k] for i in range(3) for j in range(3) for k in range(3)]) * 3.1 + 0.4
@@ -697,7 +697,7 @@ def selftest():
     morse = lambda x: 116.09 * (2.287 ** 2 * x ** 2 - 2.287 ** 3 * x ** 3 + (7 / 12) * 2.287 ** 4 * x ** 4) * 503.22  # noqa: E731
     pub = morse(0.05) + morse(-0.03)
     check("stretch energy of two bonds (+0.05 and -0.03 A) against the published values, within 0.5%", abs(f[4] / pub - 1) < 5e-3, f"{f[4]:.2f} against {pub:.2f} K")
-    f = features(box(dth=np.radians(5.0), r_eq=0.9419), p0, masses, L)
+    f = features(box(dth=np.radians(5.0), r_eq=0.9419, th=np.radians(107.4)), p0, masses, L)
     pub = 0.5 * 87.85 * np.radians(5.0) ** 2 * 503.22
     check("bend energy (5 degrees) against the published values, within 0.5%", abs(f[5] / pub - 1) < 5e-3, f"{f[5]:.2f} against {pub:.2f} K")
     # whole-molecule movement only (zero total momentum)
