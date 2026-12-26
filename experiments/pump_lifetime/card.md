@@ -1,6 +1,6 @@
 # Pump times lifetime: can the long-run errors of the rolled-out water model be predicted from its one-step mistakes?
 
-Status: agreed in conversation on 23 Dec 2026 ("okayrun all that", in reply to the plan: first test the rule on the water rollouts; only if it holds, try a training fix on one water model; then decide). Every prediction below was written and committed before any run of this card. First version committed 23 Dec (1ecbd56); this version, after the independent review of the code and card, also before any run.
+Status: done (run and read 26 Dec 2026). Verdict by the rule below: fails. Agreed in conversation on 23 Dec 2026 ("okayrun all that", in reply to the plan: first test the rule on the water rollouts; only if it holds, try a training fix on one water model; then decide). Every prediction below was written and committed before any run of this card (first version 1ecbd56 on 23 Dec; the version that was run, after two independent reviews, c4126d0 on 24 Dec).
 
 **Why this exists.** A model that takes long steps (16 fs here) makes a small mistake at every step. Rolled out for 100 ps, some properties end up wrong by a lot and others hardly at all. In E28, with the energy correction, the hydrogens settle about 10 K hotter than they should be relative to the oxygens (+11.9 K, standard error 0.9, against +1.6 K, standard error 1.0, in exact dynamics from the same starts), and the excess builds up over several picoseconds. Nothing we have today says in advance which property will go wrong, or by how much. If a simple rule does, the rule can be turned into a training loss that places the unavoidable one-step error where it does least damage. This card tests the rule only. No model is trained.
 
@@ -100,10 +100,66 @@ Code: eval/pump_lifetime_water.py (new; self-test with `python eval/pump_lifetim
 **Review.** The code and this card were reviewed by an independent agent before any run (23 to 24 Dec): the estimator, the properties, the pairing of states and the rule were checked against independent recomputation and no error was found; 45 deliberate faults were put into a copy and the self-test caught 25. Fixes made after it: this card's wording on what a "holds" shows and on the measured value; arguments checked before the long computations start; a stated limit for P1; a rollout that stops early now stops the analysis; "no verdict" when the measured error is unclear; P4, P5 and the closure check computed by the code; the self-test extended to the faults it had missed (constants against the published force field, lags, windows, percentiles, block alignment). A second review of the changes found no fault in them (five minor points: one more self-test gap, closed; process counts brought down to the 36 cores; P4 made explicit). experiments/pump_lifetime/run_all.sh runs the five commands below in order, with 1, 2 and 3 side by side, so that the run does not depend on a connection staying open.
 
 ## Result
-(not run yet)
+
+Run on 26 Dec 2026 on torrnode7 (GPU 0 for the rollout only, up to 36 processor cores, 1 hour 38 minutes), from commit c4126d0. The numbers and the logs are in results/pump_lifetime/ (result.json, per_run.json and the logs of each step). The large files stay on the cluster, in /storage3/lauren/code/jepa_pump/results/pump_lifetime/. The figure is pump_lifetime_result.png (sent in the conversation; the repository does not keep .png files).
+
+Tested on: the 28 water test runs (the same liquid at 300 K as training; runs never seen in training). Model flashmd_water16_scratch, one seed, 16 fs per step, energy correction, no thermostat. Numbers in brackets are standard errors over the 28 runs.
+
+**Verdict by the rule written above: fails.** Over 50 to 100 ps, the hydrogen-minus-oxygen temperature of the rollout is 13.8 K (0.9) above that of exact dynamics. The rule predicts 2.2 K (0.8) below, with a 95% interval from 3.7 to 0.6 K below: the wrong sign. The measured error is above zero in 27 of the 28 runs.
+
+| | Predicted before the run | Found | |
+|---|---|---|---|
+| P1 | zero | exactly 0 for every property, over 6,944 pairs and 196 pairs followed for 0.5 ps | held |
+| P2 | longest memory between 100 and 900 steps | 114 steps (1.8 ps) | held |
+| P3 (main) | within a factor of 1.5 of the measured error | -2.2 K against +13.8 K | failed |
+| P4 | same sign for every clear error | same sign for 2 of 9 (molecules turning; energy in O-H bonds) | failed |
+| P5 | direct and fluctuation estimates agree within 2 standard errors | they differ by 0.5 K (2.8) | held, but says nothing: the direct estimate is -2.0 K with a standard error of 2.9 |
+
+All nine properties. "Measured error" is the rollout minus exact dynamics over 50 to 100 ps. "Pump" is what one model step changes compared with one exact step from the same state, averaged over 156,800 steps from 10.4 ps on. "Predicted error" is the memory table (summed over 20 ps) applied to the pumps.
+
+| Property | Exact dynamics | Measured error | Pump per 16 fs step | Predicted error |
+|---|---|---|---|---|
+| Whole molecules moving (trans_K) | 301.8 K | -7.9 (0.7) | +0.070 (0.005) | +0.8 (0.5) |
+| Molecules turning (rot_K) | 301.1 K | -4.3 (0.6) | -0.286 (0.006) | -3.5 (0.4) |
+| Bond vibration (vib_K) | 299.8 K | +22.5 (1.1) | +0.054 (0.005) | -0.0 (1.2) |
+| Hydrogens minus oxygens (H_minus_O_K) | 2.8 K | +13.8 (0.9) | -0.115 (0.004) | -2.2 (0.8) |
+| All atoms | 300.9 K | +3.5 (0.3) | -0.054 (0.004) | -0.9 (0.3) |
+| Energy in O-H bonds (stretch_K) | 597.5 K | +42.5 (2.2) | -0.102 (0.030) | +1.0 (2.3) |
+| Energy in H-O-H angles (bend_K) | 205.0 K | +3.0 (0.4) | -0.036 (0.011) | -1.6 (0.3) |
+| All energy inside molecules | 1252.2 K | +79.3 (3.9) | -0.057 (0.031) | -0.6 (4.1) |
+| Near oxygens (near_O) | 2.276 | +0.054 (0.004) | +0.0001 | -0.007 (0.003) |
+
+What these numbers show:
+
+1. **The rule works for the one property the liquid forgets quickly.** Molecules turning: predicted 3.5 K too cold, measured 4.3 K too cold. That error is there from the first 2.5 ps (5.9 K too cold) and stays.
+2. **It misses the properties that hold most of the error, which are the bond vibrations.** The energy inside the molecules of the rollout is 79 K per molecule above exact dynamics; the rule predicts 0.6 K below (4.1). The hydrogen-minus-oxygen error goes with it.
+3. **That energy is still growing at the end of the rollout.** Energy inside molecules, rollout minus exact: +31 K in the first 2.5 ps, +62 K at 10 to 30 ps, +83 K at 50 to 70 ps, +96 K at 70 to 90 ps. Over the same times whole molecules moving goes from +1 K to -9 K. So the rollout had not settled by 50 ps.
+4. **Exact dynamics does not take that energy back at a rate that can be measured.** Started from the rollout's own states, one exact step changes the energy inside molecules by +0.06 K (0.03). To drain 79 K with the longest memory in the table (1.8 ps), it would have to be -0.70 K per step. So in this liquid extra bond-vibration energy lasts far longer than the memory table says.
+5. **Where the energy sits.** Per molecule, in kelvin: kinetic energy +15.7, energy stored in bonds and angles +45.5. The energy correction holds the total fixed, so the energy between molecules is 61 K lower. In temperatures: bond vibration 22.5 K hot, whole molecules moving 7.9 K cold, turning 4.3 K cold.
+
+One reading that is not tested here: a bond vibration is mostly hydrogen motion, so hot bond vibrations would show up as hydrogens hotter than oxygens.
 
 ## Assumptions check
-(not run yet)
+
+1. *Seven properties are enough to carry the memory:* did not hold. The closure check should give 1 for each property and gives 1.3, 10.8, 38.5, 1.4, 27.3 and 4.0 for the six properties in kelvin. Finding 4 says the same from the rollout's side.
+2. *20 ps of lags is enough:* the prediction for the main property is -1.9 K with 1 ps of lags and -2.2 K with 20 ps, so more lags of this table would not change it. The table itself is what is wrong (1).
+3. *The rollout has settled by 50 ps:* did not hold for the vibration properties (finding 3). It held for molecules turning. The pump of the first 2 ps against the pump from 10.4 ps on: hydrogens minus oxygens -0.100 (0.016) against -0.115 (0.004); turning -0.333 (0.022) against -0.286 (0.006); energy inside molecules +0.15 (0.11) against -0.06 (0.03).
+4. *Long-run means from the line in the energy:* with each run's own mean the prediction is -1.8 K instead of -2.2 K. Not the cause.
+5. *Same energy as the exact run:* 0.59% of the rollout's kinetic energy is the box moving as a whole (E28: 0.7%). With that motion left in, as in E28's table, the hydrogen-minus-oxygen gap of this rollout is +12.2 K (0.9), against +11.9 K (0.9) in E28: this rollout repeats E28.
+6. *Independence for the standard errors:* handled by resampling runs; not tested further.
+7. *The exact code is the dynamics that made the data:* held. The stored frame at 16 fs is reproduced, the total energy drifts by at most 0.098 meV per molecule over 200 ps, and the first 100 ps are identical to E28's exact reference. The long-run hydrogen-minus-oxygen gap of exact dynamics is +2.8 K (expected near +3.9 K).
+
+Controls: the toy in the self-test worked and its wrong-memory version failed, on the cluster as well. P1 held. The prediction with no memory (the pump alone) is -0.1 K, far too small, as it must be.
 
 ## Next
-Written before the run. If the card holds: before any training, step the model once from many true states (the saved states of step A, runs the model has never seen), measure the pump there, and check that G applied to it predicts the same long-run error. That needs about 70 minutes of one GPU and a new card. Only if that also holds is the training fix worth one to two weeks.
+
+By the plan agreed before the run, the idea is dropped as a basis for a training loss in this form: no training fix, and no check on true states. The first version of this section, written before the run, covered only the case where the card holds.
+
+What the run leaves for the work on how these rollouts fail (one model, one seed, the energy-correction set-up only):
+- a split of the rollout's error by kind of motion: bond vibrations hot, whole-molecule motion cold, and still moving apart at 100 ps;
+- a property whose error is predicted from one-step mistakes (turning), and one that is not (bond vibration);
+- every state of a 100 ps rollout and of 200 ps of exact dynamics from the same 28 starts, saved on the cluster.
+
+Not started, each would need a new card and a go-ahead:
+- how long exact dynamics really takes to give back extra bond-vibration energy (exact dynamics started from the rollout's states at 100 ps, which are saved). This would say whether "pump times lifetime" with the true lifetime explains the +79 K;
+- whether the thermostat arms of E28 show the same build-up of bond-vibration energy.
