@@ -12,7 +12,7 @@ In the 100 picosecond water rollout of 26 December (28 runs, total energy held e
 
 The temperature of molecular turning is about 6 K too cold on average over the first 2.5 picoseconds and then stays between 4 and 6 K too cold for the remaining time. An error that stops growing is being undone as fast as it is made, so the model does pull turning back, towards a resting value that is slightly wrong.
 
-The temperature of bond vibration is 9 K too hot on average over the first 2.5 picoseconds, 18 K around 20 picoseconds, 24 K around 60 and 27 K around 80, and is still rising when the run ends. Nothing visibly undoes it. When exact physics was given the rollout's own states for one step each (175,000 states), the energy inside molecules changed by +0.06 K per step (standard error 0.03). Removing the excess within 2 picoseconds would have needed about -0.70 K per step. So exact physics does not quickly take this energy back either.
+The temperature of bond vibration is 9 K too hot on average over the first 2.5 picoseconds, 18 K around 20 picoseconds, 24 K around 60 and 27 K around 80. Over the last 10 picoseconds it is 20 K, so it rises for 60 to 80 picoseconds and may then level off (an earlier version of this note said it was still rising at the end, which the last 10 picoseconds do not support). Nothing visibly undoes it within the run. When exact physics was given the rollout's own states for one step each (175,000 states), the energy inside molecules changed by +0.06 K per step (standard error 0.03). Removing the excess within 2 picoseconds would have needed about -0.70 K per step. So exact physics does not quickly take this energy back either.
 
 ## Five families of method from other fields
 

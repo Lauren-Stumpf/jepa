@@ -69,14 +69,61 @@ STRIDE_FS = 16.0
 KINDS = ("trans", "rot", "vib")
 # arm -> (kind displaced, kelvin added to its temperature, kinds that pay)
 ARMS = {"untouched": None,
-        "vib_hot": ("vib", 20.0, ("trans", "rot")),
-        "rot_cold": ("rot", -10.0, ("trans",)),
+        "vib_hot": ("vib", 60.0, ("trans", "rot")),
+        "rot_cold": ("rot", -30.0, ("trans",)),
         "zero_copy": ("vib", 0.0, ("trans", "rot"))}
 RUN_ARMS = ["untouched", "vib_hot", "rot_cold"]          # followed for the whole run; zero_copy only for the control
 NAMES9 = NAMES + ["all_atoms_K", "intra_energy_K"]
 PRIMARY = {"vib_hot": "intra_energy_K", "rot_cold": "rot_K", "rollout_end": "intra_energy_K"}
 BLOCK = {"vib_hot": 16, "rot_cold": 1, "rollout_end": 16}   # steps averaged before reading the time to halve
 WINDOWS_PS = [(0.0, 0.25), (0.25, 0.5), (0.5, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
+LATE_PS = {"vib_hot": (1.0, 10.0), "rot_cold": (0.25, 1.0)}   # the "late gap": after the fast swaps, before the gap is gone
+MARGIN = {"vib_hot": 4.0, "rot_cold": 8.0}                    # late gaps "differ a lot" beyond (gap at step 0) / this
+K_PROPS = [i for i, nm in enumerate(NAMES) if nm != "near_O"]   # the properties measured in kelvin
+
+
+def start_gap(name):
+    """Gap of the followed property at step 0 that the displacement of an arm must give (K)."""
+    kind, kelvin, _ = ARMS[name]
+    return 1.5 * kelvin if PRIMARY[name] == "intra_energy_K" else kelvin
+
+
+def linear_response(EF, n_mol, arm_names, n_lags, n_boot=200, seed=0):
+    """What exact dynamics does to a SMALL displacement, read off its natural fluctuations (no new run).
+    Scaling velocities at fixed positions weights the states of exact dynamics by their kinetic energies, so the
+    mean gap of a property t later is a combination of the correlations between the three kinetic temperatures
+    now and that property t later. The combination h is fixed by asking that the three kinetic temperatures at
+    lag 0 change by exactly what the arm imposes.
+    EF [runs, steps, 7] (properties of exact dynamics at every step). Returns {arm: (mean [n_lags + 1, 9],
+    standard error from resampling the runs)}. The first eighth of each run is dropped; each run is centred on
+    its own mean."""
+    B, T = EF.shape[:2]
+    Y = nine(EF[:, T // 8:], n_mol)
+    D = Y - Y.mean(1, keepdims=True)
+    kin = [NAMES9.index(k) for k in ("trans_K", "rot_K", "vib_K")]
+    Cb = np.empty((B, n_lags + 1, 3, 9))
+    for n_ in range(n_lags + 1):
+        a = D[:, :D.shape[1] - n_][..., kin]
+        Cb[:, n_] = np.einsum("btk,bta->bka", a, D[:, n_:]) / a.shape[1]
+    Tm = Y[..., kin].mean((0, 1))
+    dof = np.array([3 * n_mol - 3, 3 * n_mol, 3 * n_mol], float)
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name in arm_names:
+        kind, kelvin, payers = ARMS[name]
+        j = KINDS.index(kind)
+        pay = [KINDS.index(k) for k in payers]
+        dT = np.zeros(3)
+        dT[j] = kelvin
+        dT[pay] = Tm[pay] * (-dof[j] * kelvin / (dof[pay] * Tm[pay]).sum())
+
+        def curve(sel):
+            C = Cb[sel].mean(0)                                        # [lags, 3, 9]
+            h = np.linalg.solve(C[0][:, kin].T, dT)
+            return np.einsum("k,lka->la", h, C)
+        boot = np.array([curve(rng.integers(0, B, B)) for _ in range(n_boot)]) if n_boot else np.zeros((1, n_lags + 1, 9))
+        out[name] = (curve(np.arange(B)), boot.std(0))
+    return out
 
 
 # ---------------------------------------------------------------- the displacement
@@ -162,8 +209,9 @@ def mode_make(args):
     B, T1, N, _ = sq.shape
     EF = ef["feat"]                                                   # read once: every access to a member of an .npz file reads it again
     assert B == len(runs) and EF.shape[:2] == (B, T1) and len(numbers) == N
-    assert float(r["stride_fs"]) == 16.0 and bool(r["conserve_energy"]) and float(r["langevin_fs"]) == 0.0, \
-        "the rollout file is not a 16 fs rollout with the energy correction and no thermostat"
+    assert float(r["stride_fs"]) == 16.0 and bool(r["conserve_energy"]) and float(r["langevin_fs"]) == 0.0 \
+        and not bool(r["fix_momentum"]) and not bool(r["random_rotation"]) and float(r["momentum_scale"]) == 1.0, \
+        "the rollout file is not a 16 fs rollout with the energy correction and no other option"
     n_mol = N // 3
     steps = [int(s) for s in args.start_steps.split(",")]
     assert all(0 <= s and s + args.n_steps <= T1 - 1 for s in steps), "a start step leaves no room for the untouched run to be compared with the saved exact run"
@@ -198,12 +246,13 @@ def mode_make(args):
     gap0 = f - f[:, :1]                                               # [S, arms, 9]
     i9 = {nm: i for i, nm in enumerate(NAMES9)}
     a_v, a_r, a_z = arms.index("vib_hot"), arms.index("rot_cold"), arms.index("zero_copy")
-    check("vib_hot: vibration + 20 K, energy inside molecules + 30 K, at every start",
-          np.abs(gap0[:, a_v, i9["vib_K"]] - 20.0).max() < 1e-6 and np.abs(gap0[:, a_v, i9["intra_energy_K"]] - 30.0).max() < 1e-6,
+    kv, kr = ARMS["vib_hot"][1], ARMS["rot_cold"][1]
+    check(f"vib_hot: vibration {kv:+.0f} K, energy inside molecules {start_gap('vib_hot'):+.0f} K, at every start",
+          np.abs(gap0[:, a_v, i9["vib_K"]] - kv).max() < 1e-6 and np.abs(gap0[:, a_v, i9["intra_energy_K"]] - start_gap("vib_hot")).max() < 1e-6,
           f"vibration {gap0[:, a_v, i9['vib_K']].mean():+.6f}, inside molecules {gap0[:, a_v, i9['intra_energy_K']].mean():+.6f}, "
           f"movement {gap0[:, a_v, i9['trans_K']].mean():+.3f}, turning {gap0[:, a_v, i9['rot_K']].mean():+.3f} K")
-    check("rot_cold: turning - 10 K, vibration unchanged, at every start",
-          np.abs(gap0[:, a_r, i9["rot_K"]] + 10.0).max() < 1e-6 and np.abs(gap0[:, a_r, i9["vib_K"]]).max() < 1e-6,
+    check(f"rot_cold: turning {kr:+.0f} K, vibration unchanged, at every start",
+          np.abs(gap0[:, a_r, i9["rot_K"]] - kr).max() < 1e-6 and np.abs(gap0[:, a_r, i9["vib_K"]]).max() < 1e-6,
           f"turning {gap0[:, a_r, i9['rot_K']].mean():+.6f}, movement {gap0[:, a_r, i9['trans_K']].mean():+.3f}, "
           f"vibration {gap0[:, a_r, i9['vib_K']].mean():+.2e} K")
     check("zero_copy: no property differs from the untouched state", np.abs(gap0[:, a_z]).max() < 1e-9,
@@ -212,7 +261,14 @@ def mode_make(args):
     end_step = max(steps_saved)
     end_q = np.array(r["q"][steps_saved.index(end_step)])
     end_p = np.array(r["p"][steps_saved.index(end_step)])
-    check(f"every rollout reached step {end_step}", np.isfinite(end_q).all() and np.isfinite(end_p).all())
+    check(f"every rollout reached its last step {end_step} (expected {args.expect_end_step}: 100 ps)",
+          end_step == args.expect_end_step and np.isfinite(end_q).all() and np.isfinite(end_p).all())
+    lr = linear_response(EF, n_mol, ["vib_hot", "rot_cold"], args.n_steps)
+    for name in ("vib_hot", "rot_cold"):
+        i = i9[PRIMARY[name]]
+        m_, s_ = lr[name]
+        txt = ", ".join(f"{k * STRIDE_FS / 1000:.2f} ps {m_[k, i]:+.1f} ({s_[k, i]:.1f})" for k in (0, 1, 2, 4, 16, 31, 62, 125, 312, 625) if k <= args.n_steps)
+        print(f"read off the natural fluctuations of exact dynamics (small-displacement limit), {name}, gap of {PRIMARY[name]}: {txt}")
     lo = T1 // 4                                                      # long-run mean of exact dynamics: from a quarter of the run on (50 ps of 200)
     ref_mean = EF[:, lo:].mean(1)                                     # [B, 7]
     f_end = nine(features(end_q, end_p, masses, cell), n_mol) - nine(ref_mean, n_mol)
@@ -223,7 +279,9 @@ def mode_make(args):
                         start_run=start_run, start_step=start_step, q0=q0, p0=p0, end_q=end_q, end_p=end_p, end_step=end_step,
                         ref_mean=ref_mean, ref_from_step=lo, exact_total_energy_eV=ef["total_energy_eV"], n_mol=n_mol,
                         n_steps=args.n_steps, spec=json.dumps({k: v for k, v in ARMS.items()}), states=args.states,
-                        exact_feat=args.exact_feat, rollout=args.rollout, checks_pass=ok)
+                        exact_feat=args.exact_feat, rollout=args.rollout, checks_pass=ok,
+                        lr_arms=np.array(["vib_hot", "rot_cold"]), lr_mean=np.stack([lr["vib_hot"][0], lr["rot_cold"][0]]),
+                        lr_se=np.stack([lr["vib_hot"][1], lr["rot_cold"][1]]))
     print(f"written {args.out}: {S} starts ({len(steps)} per run, steps {steps}), arms {arms}, {B} rollout end states")
     return 0 if ok else 1
 
@@ -282,21 +340,28 @@ def mode_exact(args):
           f"{B} rollout end states of {n_end} steps", flush=True)
     t0 = time.time()
     done = 0
+    failed = ""
     with Pool(min(args.workers, len(jobs)), initializer=_init) as pool:
-        for (kind, i, a), f, x0, x1, q1, p1, secs in pool.imap_unordered(_exact_job, jobs):
-            if kind == "arm":
-                feat[i, a], last_q[i, a], last_p[i, a] = f, q1, p1
-            elif kind == "zero":
-                feat_zero[i] = f
-            else:
-                feat_end[i], end_last_q[i], end_last_p[i] = f, q1, p1
-            e0[kind][i, a], e1[kind][i, a] = x0, x1
-            done += 1
-            if done % 20 == 0 or done == len(jobs):
-                print(f"{done} of {len(jobs)} runs, {time.time() - t0:.0f} s", flush=True)
-        pool.close()
-        pool.join()
-    ok = True
+        try:
+            for (kind, i, a), f, x0, x1, q1, p1, secs in pool.imap_unordered(_exact_job, jobs):
+                if kind == "arm":
+                    feat[i, a], last_q[i, a], last_p[i, a] = f, q1, p1
+                elif kind == "zero":
+                    feat_zero[i] = f
+                else:
+                    feat_end[i], end_last_q[i], end_last_p[i] = f, q1, p1
+                e0[kind][i, a], e1[kind][i, a] = x0, x1
+                done += 1
+                if done % 20 == 0 or done == len(jobs):
+                    print(f"{done} of {len(jobs)} runs, {time.time() - t0:.0f} s", flush=True)
+            pool.close()
+            pool.join()
+        except Exception as err:                       # keep what is finished: the file is written, the checks fail
+            failed = repr(err)
+            pool.terminate()
+    ok = not failed
+    if failed:
+        print(f"FAIL  a run of exact dynamics raised an error after {done} of {len(jobs)} runs: {failed}", flush=True)
 
     def check(name, cond, detail=""):
         nonlocal ok
@@ -305,6 +370,9 @@ def mode_exact(args):
 
     n_mol = N // 3
     check("every property is finite at every step", np.isfinite(feat).all() and np.isfinite(feat_zero).all() and np.isfinite(feat_end).all())
+    f_start = features(np.repeat(q0[:S, None], len(RUN_ARMS), 1), p0[:S][:, [arms.index(nm) for nm in RUN_ARMS]], masses, cell)
+    d0 = np.abs(feat[:, :, 0] - f_start).max()
+    check("step 0 of every run has the properties of the start of its own arm", d0 < 1e-9, f"largest difference {d0:.2e}")
     for kind, steps_ in (("arm", n), ("zero", n_zero), ("end", n_end)):
         drift = (e1[kind] - e0[kind]) / n_mol * 1e3                   # meV per molecule
         limit = max(1.0, steps_ * 16 / 1e5)                           # the limit of eval/pump_lifetime_water.py
@@ -354,6 +422,7 @@ def model_rollout(step_fn, pot_fn, bad_fn, q, p, masses, cell, n_steps, keep_sta
     stopped_at = np.full(B, -1)
     reason = [""] * B
     not_rescaled = 0
+    model_rollout.alpha = np.full((B, n_steps), np.nan)               # the rescaling factor of every step (kept for a later look)
     V = np.array(pot_fn(q), float)
     for k in range(n_steps + 1):
         feat[alive, k] = features(q[alive], p[alive], masses, cell)
@@ -372,6 +441,7 @@ def model_rollout(step_fn, pot_fn, bad_fn, q, p, masses, cell, n_steps, keep_sta
         not_rescaled += int((~okk).sum())
         alpha = np.where(okk, np.sqrt(np.where(okk, arg, 1.0)), 1.0)
         pn = pn * alpha[:, None, None]
+        model_rollout.alpha[idx, k] = alpha
         V[idx] = v_new
         q[idx], p[idx] = qn, pn
         why = bad_fn(qn, pn)
@@ -429,7 +499,7 @@ def mode_model(args):
     try:
         # must work: this loop, started where the saved rollout started, lands on the saved rollout's states
         r = np.load(args.check_rollout, allow_pickle=True)
-        assert str(r["model"]).split("/")[-3:] == args.model.split("/")[-3:] or args.trial, \
+        assert str(r["model"]).split("/")[-3:] == args.model.split("/")[-3:], \
             f"the saved rollout was made with {r['model']}, not with {args.model}"
         steps_saved = [int(k) for k in r["saved_steps"]]
         kc = args.check_steps
@@ -446,6 +516,19 @@ def mode_model(args):
               f"at step {kc}: {dq[kc].max():.2e}, {dp[kc].max():.2e} (reported: rounding grows through chaos); {Bc} runs, {time.time() - t0:.0f} s")
         dE = np.abs(Ec - Ec[:, :1]).max() / (len(numbers) // 3) * 1e3
         check("the energy correction keeps the total energy", dE < 1e-6, f"largest change {dE:.2e} meV per molecule")
+        # must show nothing, at full size and before the long runs: a copy displaced by 0 K stays on the untouched run.
+        # The graphics card may round differently from call to call and chaos makes that grow, so the yardstick is
+        # the same untouched batch run twice. near_O is a count that moves in steps of 2 / n_mol and is left out.
+        C = min(args.batch, S)
+        kz = 16
+        rep = [model_rollout(step, pot, bad, q0[:C], p0[:C, arms.index("untouched")], masses, cell, kz)[0][..., K_PROPS] for _ in range(2)]
+        fz = model_rollout(step, pot, bad, q0[:C], p0[:C, arms.index("zero_copy")], masses, cell, kz)[0]
+        g_rep = float(np.abs(rep[1] - rep[0]).max()); g_zero = float(np.abs(fz[..., K_PROPS] - rep[0]).max())
+        g_zero2 = float(np.abs(fz[:, :3][..., K_PROPS] - rep[0][:, :3]).max())
+        lim = max(0.05, 10 * g_rep)
+        check(f"control, a copy displaced by 0 K stays on the untouched run ({C} systems)", g_zero2 < 0.05 and g_zero <= lim,
+              f"largest gap of a property in kelvin: {g_zero2:.2e} over 2 steps (limit 0.05), {g_zero:.2e} over {kz} steps "
+              f"(limit {lim:.2e} = 10 times the gap between two runs of the same untouched batch, {g_rep:.2e}, or 0.05)")
         if args.check_only:
             print("check only: stopping here")
             return 0 if ok else 1
@@ -455,35 +538,37 @@ def mode_model(args):
         stopped = np.full((S, len(RUN_ARMS)), -1)
         reasons = np.full((S, len(RUN_ARMS)), "", dtype=object)
         last_q = np.full((S, len(RUN_ARMS)) + q0.shape[1:], np.nan); last_p = np.full_like(last_q, np.nan)
-        e_drift = np.zeros((S, len(RUN_ARMS)))
+        energy = np.full((S, len(RUN_ARMS), n + 1), np.nan)
+        alpha = np.full((S, len(RUN_ARMS), n), np.nan)
         not_rescaled = 0
         t0 = time.time()
-        for lo in range(0, S, args.batch):             # a batch is the starts of one step (one per run), as the saved rollout's batch
-            sel = np.arange(lo, min(lo + args.batch, S))
-            for a, name in enumerate(RUN_ARMS):
-                f, E, st_at, why, nr, ql, pl, _ = model_rollout(step, pot, bad, q0[sel], p0[sel, arms.index(name)], masses, cell, n)
-                feat[sel, a], stopped[sel, a], last_q[sel, a], last_p[sel, a] = f, st_at, ql, pl
-                reasons[sel, a] = why
-                e_drift[sel, a] = np.nanmax(np.abs(E - E[:, :1]), axis=1)
-                not_rescaled += nr
-                print(f"starts {lo} to {sel[-1]}, arm {name}: {int((st_at < 0).sum())} of {len(sel)} reached step {n}, {time.time() - t0:.0f} s", flush=True)
-        C = min(args.batch, S)
-        fz, _, _, _, _, _, _, _ = model_rollout(step, pot, bad, q0[:C], p0[:C, arms.index("zero_copy")], masses, cell, n_zero)
-        # must show nothing. The limit is 1,000 times below the displacements; rounding that differs between calls on the
-        # graphics card grows through chaos, so the gap is not exactly zero and is read over the first 16 steps only
-        kz = min(16, n_zero, n)
-        gapz = lambda k: float(np.nanmax(np.abs(fz[:, :k + 1] - feat[:C, 0, :k + 1])))   # noqa: E731
-        check(f"control, a copy displaced by 0 K stays on the untouched run for {kz} steps", gapz(kz) < 1e-2, f"largest gap of any property {gapz(kz):.2e} K (limit 1e-2)")
-        print(f"reported: the same gap over 4 steps {gapz(min(4, kz)):.2e}, over {min(n_zero, n)} steps {gapz(min(n_zero, n)):.2e}")
+        try:
+            for lo in range(0, S, args.batch):         # a batch is the starts of one step (one per run), as the saved rollout's batch
+                sel = np.arange(lo, min(lo + args.batch, S))
+                for a, name in enumerate(RUN_ARMS):
+                    f, E, st_at, why, nr, ql, pl, _ = model_rollout(step, pot, bad, q0[sel], p0[sel, arms.index(name)], masses, cell, n)
+                    feat[sel, a], stopped[sel, a], last_q[sel, a], last_p[sel, a] = f, st_at, ql, pl
+                    reasons[sel, a] = why
+                    energy[sel, a], alpha[sel, a] = E, model_rollout.alpha
+                    not_rescaled += nr
+                    print(f"starts {lo} to {sel[-1]}, arm {name}: {int((st_at < 0).sum())} of {len(sel)} reached step {n}, {time.time() - t0:.0f} s", flush=True)
+        except Exception as err:                       # keep what is finished: the file is written, the checks fail
+            check("the model runs ended without an error", False, repr(err))
+        f_start = features(np.repeat(q0[:S, None], len(RUN_ARMS), 1), p0[:S][:, [arms.index(nm) for nm in RUN_ARMS]], masses, cell)
+        d0 = np.abs(feat[:, :, 0] - f_start).max()
+        check("step 0 of every run has the properties of the start of its own arm", d0 < 1e-9, f"largest difference {d0:.2e}")
         check("no run stopped at an unphysical step", (stopped < 0).all(), f"{int((stopped >= 0).sum())} of {stopped.size} stopped")
-        check("every property is finite at every step of the runs that did not stop", np.isfinite(feat[stopped < 0]).all())
-        check("the energy correction keeps the total energy in every run", e_drift.max() / (len(numbers) // 3) * 1e3 < 1e-6,
-              f"largest change {e_drift.max() / (len(numbers) // 3) * 1e3:.2e} meV per molecule; {not_rescaled} steps could not be rescaled")
+        check("every property is finite at every step", np.isfinite(feat).all())
+        e_ok = np.isfinite(energy).all()
+        e_drift = float(np.abs(energy - energy[:, :, :1]).max()) / (len(numbers) // 3) * 1e3 if e_ok else np.nan
+        check("the total energy is finite and kept at every step of every run, and every step was rescaled",
+              e_ok and e_drift < 1e-6 and not_rescaled == 0, f"largest change {e_drift:.2e} meV per molecule; {not_rescaled} steps could not be rescaled")
     finally:
         calc.close()
     np.savez_compressed(args.out, feat=feat, feat_zero=fz, names=np.array(NAMES), run_arms=np.array(RUN_ARMS), stopped_at=stopped,
                         reasons=reasons.astype(str), last_q=last_q, last_p=last_p, not_rescaled=not_rescaled, n_steps=n,
-                        control_steps=n_zero, starts=args.starts, model=args.model, config=args.config, trial=bool(args.trial), checks_pass=ok)
+                        total_energy_eV=energy, alpha=alpha.astype(np.float32), control_gap_K=g_zero, repeat_gap_K=g_rep,
+                        starts=args.starts, model=args.model, config=args.config, trial=bool(args.trial), checks_pass=ok)
     print(f"written {args.out}, {time.time() - t0:.0f} s")
     return 0 if ok else 1
 
@@ -502,60 +587,81 @@ def by_run(x, start_run, B):
 
 def half_time(curve, w):
     """curve [T]: the mean gap at steps 0, 1, ... Time (ps) at the centre of the first block of w steps whose
-    mean is at or below half of the gap at step 0 (a block that has changed sign counts), or None if no block is."""
+    mean is at or below half of the gap at step 0 (a block that has changed sign counts), or None if no block is.
+    Descriptive only: the readings of the card use window means with their standard errors."""
     nb = len(curve) // w
     bm = curve[:nb * w].reshape(nb, w).mean(1) / curve[0]
     hit = np.where(bm <= 0.5)[0]
     return None if len(hit) == 0 else float((hit[0] * w + (w - 1) / 2) * STRIDE_FS / 1000)
 
 
+def window_per_run(per_run, a_ps, b_ps):
+    """per_run [B, T, ...] -> [B, ...]: mean over the steps with a_ps <= time < b_ps, or None if the run does not
+    reach the end of the window."""
+    t = np.arange(per_run.shape[1]) * STRIDE_FS / 1000
+    m = (t >= a_ps) & (t < b_ps)
+    if not m.any() or t[-1] < b_ps - STRIDE_FS / 1000 - 1e-9:
+        return None
+    return per_run[:, m].mean(1)
+
+
+def mean_se(v):
+    """Mean and standard error over the runs (axis 0)."""
+    return v.mean(0), v.std(0, ddof=1) / np.sqrt(v.shape[0])
+
+
+def against(mean, se, line):
+    """'below', 'above' or 'unclear': where a mean with its standard error lies against a line, with a margin of
+    two standard errors."""
+    if not (np.isfinite(mean) and np.isfinite(se)):
+        return "unclear"
+    return "below" if mean + 2 * se < line else ("above" if mean - 2 * se > line else "unclear")
+
+
 def summarise(per_run, prop, w, n_boot, rng):
-    """per_run [B, T, 9]: gap of every property, run by run. The curve, the time to halve of `prop`, windows."""
+    """per_run [B, T, 9]: gap of every property, run by run. The curve, the windows, and (descriptive) the time to halve of `prop`."""
     B, T, _ = per_run.shape
     i = NAMES9.index(prop)
-    mean = per_run.mean(0)
-    se = per_run.std(0, ddof=1) / np.sqrt(B)
+    mean, se = mean_se(per_run)
     ht = half_time(mean[:, i], w)
-    boot = []
-    for _ in range(n_boot):
-        pick = rng.integers(0, B, B)
-        h = half_time(per_run[pick, :, i].mean(0), w)
-        boot.append(np.inf if h is None else h)
-    boot = np.array(boot)
+    boot = np.array([np.inf if h is None else h for h in (half_time(per_run[rng.integers(0, B, B), :, i].mean(0), w) for _ in range(n_boot))])
     # no interpolation between resamples: "not reached" is kept as infinity
     lo, hi = (np.percentile(boot, 2.5, method="lower"), np.percentile(boot, 97.5, method="higher")) if n_boot else (np.nan, np.nan)
-    t_ps = np.arange(T) * STRIDE_FS / 1000
     windows = []
     for a, b in WINDOWS_PS:
-        m = (t_ps >= a) & (t_ps < b)
-        if m.sum() and t_ps[-1] >= b - STRIDE_FS / 1000 - 1e-9:
-            v = per_run[:, m].mean(1)                                 # [B, 9]
-            windows.append({"from_ps": a, "to_ps": b, "mean": v.mean(0).tolist(), "standard_error": (v.std(0, ddof=1) / np.sqrt(B)).tolist()})
+        v = window_per_run(per_run, a, b)
+        if v is not None:
+            m_, s_ = mean_se(v)
+            windows.append({"from_ps": a, "to_ps": b, "mean": m_.tolist(), "standard_error": s_.tolist()})
     nb = T // w
     blocks = per_run[:, :nb * w, i].reshape(B, nb, w).mean(2)          # [B, nb]: the followed property, block means, run by run
     fin = lambda x: None if not np.isfinite(x) else float(x)          # noqa: E731
     return {"property": prop, "block_steps": w, "start": float(mean[0, i]), "start_standard_error": float(se[0, i]),
             "half_time_ps": ht, "half_time_95_low_ps": fin(lo), "half_time_95_high_ps": fin(hi),
-            "share_of_resamples_reaching_half": float(np.isfinite(boot).mean()) if n_boot else None,
-            "run_length_ps": float(t_ps[-1]), "windows": windows, "mean": mean.tolist(), "standard_error": se.tolist(),
+            "run_length_ps": float((T - 1) * STRIDE_FS / 1000), "windows": windows, "mean": mean.tolist(), "standard_error": se.tolist(),
             "block_time_ps": ((np.arange(nb) * w + (w - 1) / 2) * STRIDE_FS / 1000).tolist(),
             "block_mean": blocks.mean(0).tolist(), "block_standard_error": (blocks.std(0, ddof=1) / np.sqrt(B)).tolist(),
             "block_per_run": blocks.tolist()}
 
 
-def window_mean(summary, a, b, prop):
+def window_of(summary, a, b):
+    """Mean and standard error of the followed property in a window of a summary, or (nan, nan)."""
+    i = NAMES9.index(summary["property"])
     for w in summary["windows"]:
         if w["from_ps"] == a and w["to_ps"] == b:
-            i = NAMES9.index(prop)
             return w["mean"][i], w["standard_error"][i]
-    return None, None
+    return float("nan"), float("nan")
 
 
-def analyse(start_run, B, n_mol, exact_feat, model_feat, end_feat, ref_mean, n_boot=1000, seed=0, log=print):
-    """exact_feat, model_feat [S, 3, T, 7] (arms in the order of RUN_ARMS); end_feat [B, T_end, 7]; ref_mean [B, 7]."""
+def analyse(start_run, B, n_mol, exact_feat, model_feat, end_feat, ref_mean, n_boot=1000, seed=0, log=print, strict=True):
+    """exact_feat, model_feat [S, 3, T, 7] (arms in the order of RUN_ARMS); end_feat [B, T_end, 7]; ref_mean [B, 7].
+    strict: stop if a gap at step 0 is not the displacement of its arm (off only for the made-up runs of the self-test)."""
     rng = np.random.default_rng(seed)
     res = {"names": NAMES9, "arms": {k: ARMS[k] for k in RUN_ARMS[1:]}, "followed_property": PRIMARY, "stride_fs": STRIDE_FS,
-           "starts": int(len(start_run)), "runs": int(B), "exact": {}, "model": {}}
+           "starts": int(len(start_run)), "runs": int(B), "late_window_ps": LATE_PS, "exact": {}, "model": {}}
+    d0 = float(np.abs(exact_feat[:, :, 0] - model_feat[:, :, 0]).max())
+    assert d0 < 1e-6 or not strict, f"exact and model runs do not start from the same states (largest difference of a property at step 0: {d0:.2e})"
+    gaps = {}
     for runner, feat in (("exact", exact_feat), ("model", model_feat)):
         f9 = nine(feat, n_mol)
         for a, name in enumerate(RUN_ARMS):
@@ -563,78 +669,98 @@ def analyse(start_run, B, n_mol, exact_feat, model_feat, end_feat, ref_mean, n_b
                 continue
             gap = by_run(f9[:, a] - f9[:, 0], start_run, B)           # [B, T, 9]
             assert np.isfinite(gap).all(), f"{runner} {name}: a gap is not finite (a run stopped, or a run has no start)"
+            g0 = gap[:, 0, NAMES9.index(PRIMARY[name])]
+            assert np.abs(g0 - start_gap(name)).max() < 1e-6 or not strict, \
+                f"{runner} {name}: the gap at step 0 is {g0.mean():+.6f} K, not the {start_gap(name):+.1f} K of this arm"
+            gaps[runner, name] = gap
             res[runner][name] = summarise(gap, PRIMARY[name], BLOCK[name], n_boot, rng)
     excess = nine(end_feat, n_mol) - nine(ref_mean, n_mol)[:, None]
     res["exact"]["rollout_end"] = summarise(excess, PRIMARY["rollout_end"], BLOCK["rollout_end"], n_boot, rng)
     # reported: the untouched exact runs against the long-run mean of their run (should be near zero: checks ref_mean)
     floor = by_run(nine(exact_feat[:, 0], n_mol) - nine(ref_mean, n_mol)[start_run][:, None], start_run, B)
-    res["exact"]["untouched_minus_long_run_mean"] = summarise(floor, "intra_energy_K", 16, 0, rng)
+    res["exact"]["untouched_minus_long_run_mean"] = {"windows": [
+        {"from_ps": a, "to_ps": b, "mean": mean_se(v)[0].tolist(), "standard_error": mean_se(v)[1].tolist()}
+        for a, b in WINDOWS_PS for v in [window_per_run(floor, a, b)] if v is not None]}
 
-    # the card's predictions
+    # the late gap of each displaced arm: model against exact, run by run
     ex, mo = res["exact"], res["model"]
+    late = {}
+    for name in RUN_ARMS[1:]:
+        i = NAMES9.index(PRIMARY[name])
+        a, b = LATE_PS[name]
+        ve, vm = window_per_run(gaps["exact", name][..., i], a, b), window_per_run(gaps["model", name][..., i], a, b)
+        s = np.sign(start_gap(name)); G = abs(start_gap(name))
+        if ve is None:
+            late[name] = {"model_against_exact": "unclear (the run is shorter than the window)"}
+            continue
+        (me, se_e), (mm, se_m), (md, se_d) = mean_se(ve), mean_se(vm), mean_se(vm - ve)
+        if against(s * md, se_d, G / MARGIN[name]) == "above":
+            verdict = "the model keeps much more of the gap than exact dynamics"
+        elif against(s * md, se_d, G / MARGIN[name]) == "below":
+            verdict = "the model keeps about as much of the gap as exact dynamics, or less"
+        else:
+            verdict = "unclear"
+        late[name] = {"window_ps": [a, b], "exact": float(me), "exact_standard_error": float(se_e), "model": float(mm),
+                      "model_standard_error": float(se_m), "model_minus_exact": float(md), "model_minus_exact_standard_error": float(se_d),
+                      "line_K": float(G / MARGIN[name]), "model_against_exact": verdict,
+                      "model_clearly_keeps_less": bool(s * md + 2 * se_d < 0), "model_not_much_less": bool(s * md + 2 * se_d > -G / MARGIN[name])}
+    res["late_gap"] = late
+
+    # the card's predictions and reading. Each uses a window mean with a margin of two standard errors.
+    Gv = abs(start_gap("vib_hot"))
+    w25, w510 = window_of(ex["vib_hot"], 2.0, 5.0), window_of(ex["vib_hot"], 5.0, 10.0)
+    st25, st510 = against(*w25, Gv / 2), against(*w510, Gv / 2)       # the start gap of vib_hot is positive
+    exact_speed = "fast" if st25 == "below" else ("slow" if st510 == "above" else "unclear")
+    p3a = {"above": "true", "below": "false", "unclear": "unclear"}[st510]
+    lv = late["vib_hot"]
+    p3b = "unclear" if "model_clearly_keeps_less" not in lv else ("false" if lv["model_clearly_keeps_less"] else "true (the model is not shown to be faster)")
     r_ex, r_mo = ex["rot_cold"]["half_time_ps"], mo["rot_cold"]["half_time_ps"]
-    v_ex, v_mo = ex["vib_hot"]["half_time_ps"], mo["vib_hot"]["half_time_ps"]
     p2 = r_ex is not None and r_ex <= 0.5 and r_mo is not None and r_mo <= 0.5
-    p3a = v_ex is None and ex["vib_hot"]["run_length_ps"] >= 9.9
-    model_faster = v_mo is not None and (v_ex is None or v_mo < v_ex / 2)
-    p3b = not model_faster
-    e = ex["rollout_end"]
-    at10, at10_se = window_mean_at(e, 9.5, 10.5)
-    p4 = at10 is not None and at10 > 0.5 * e["start"]
-    exact_speed = "fast" if (v_ex is not None and v_ex <= 2.0) else ("slow" if v_ex is None else "intermediate")
-    if v_ex is None and v_mo is None:
-        model_against_exact = "neither halves the gap within the run"
-    elif model_faster:
-        model_against_exact = "the model is faster than exact dynamics"
-    elif v_mo is None or v_mo > 2 * v_ex:
-        model_against_exact = "the model is slower than exact dynamics"
+    e = excess[..., NAMES9.index("intra_energy_K")]
+    first, at10 = window_per_run(e, 0.0, 0.25), window_per_run(e, 9.5, 10.5)
+    if at10 is None or first is None:
+        p4, p4_mean, p4_se = "unclear", float("nan"), float("nan")
     else:
-        model_against_exact = "the model is as fast as exact dynamics (within a factor of 2)"
-    if exact_speed == "slow" and not model_faster:
+        p4_mean, p4_se = (float(x) for x in mean_se(at10 - 0.5 * first))
+        p4 = {"above": "true", "below": "false", "unclear": "unclear"}[against(p4_mean, p4_se, 0.0)]
+    mv = lv.get("model_against_exact", "unclear")
+    if exact_speed == "slow" and lv.get("model_not_much_less", False):
         reading = "A: exact dynamics is slow to take the energy back and the model is no faster: a slow leak piles up"
-    elif exact_speed == "fast" and (v_mo is None or v_mo > 2 * v_ex):
-        reading = "B: exact dynamics takes the energy back quickly and the model does not: the model lacks the return path"
-    elif exact_speed == "fast":
-        reading = "C: exact dynamics and the model both take the energy back quickly: slow return does not explain the pile-up"
+    elif exact_speed == "fast" and mv.startswith("the model keeps much more"):
+        reading = "B: exact dynamics takes the energy back within a few ps and the model does not: the model lacks the return path"
+    elif exact_speed == "fast" and mv.startswith("the model keeps about as much"):
+        reading = "C: exact dynamics and the model both take the energy back within a few ps: slow return does not explain the pile-up"
     else:
-        reading = "D: none of the three readings written in advance (see the curves)"
+        reading = "D: none of the three readings written in advance is established (see the curves)"
     res["predictions"] = {
-        "P2_turning_gap_halves_within_0.5_ps_for_both": bool(p2),
-        "P3a_exact_has_not_halved_vibration_gap_within_10_ps": bool(p3a),
-        "P3b_model_is_no_faster_than_exact_for_vibration": bool(p3b),
-        "P4_rollout_end_excess_still_above_half_at_10_ps": bool(p4),
-        "rollout_end_excess_at_10_ps": at10, "rollout_end_excess_at_10_ps_standard_error": at10_se,
-        "vibration_exact_speed": exact_speed, "vibration_model_against_exact": model_against_exact, "reading": reading}
+        "P2_turning_gap_at_or_below_half_within_0.5_ps_for_both": bool(p2),
+        "turning_late_gap_model_against_exact": late["rot_cold"].get("model_against_exact", "unclear"),
+        "P3a_exact_has_not_halved_vibration_gap_within_10_ps": p3a,
+        "P3b_model_is_no_faster_than_exact_for_vibration": p3b,
+        "P4_rollout_end_excess_still_above_half_at_10_ps": p4,
+        "rollout_end_excess_at_10_ps_minus_half_of_start": p4_mean, "rollout_end_excess_at_10_ps_minus_half_of_start_standard_error": p4_se,
+        "rollout_end_start_first_0.25_ps": float("nan") if first is None else float(first.mean()),
+        "rollout_end_start_standard_error": float("nan") if first is None else float(first.std(ddof=1) / np.sqrt(B)),
+        "vibration_exact_speed": exact_speed, "vibration_late_gap_model_against_exact": mv, "reading": reading}
     fmt = lambda h: "not within the run" if h is None else f"{h:.3f} ps"   # noqa: E731
     for runner in ("exact", "model"):
         for name in RUN_ARMS[1:]:
             d = res[runner][name]
-            log(f"{runner:6s} {name:9s} {d['property']:15s} start {d['start']:+8.3f} K   time to halve {fmt(d['half_time_ps'])} "
+            log(f"{runner:6s} {name:9s} {d['property']:15s} start {d['start']:+8.3f} K   first block at or below half: {fmt(d['half_time_ps'])} "
                 f"(95% {fmt(d['half_time_95_low_ps'])} to {fmt(d['half_time_95_high_ps'])})")
             for w in d["windows"]:
                 i = NAMES9.index(d["property"])
                 log(f"          {w['from_ps']:5.2f} to {w['to_ps']:5.2f} ps: {w['mean'][i]:+8.3f} (standard error {w['standard_error'][i]:.3f})")
-    log(f"exact  rollout_end intra_energy_K start {e['start']:+8.3f} K (standard error {e['start_standard_error']:.3f})   time to halve {fmt(e['half_time_ps'])} "
-        f"(95% {fmt(e['half_time_95_low_ps'])} to {fmt(e['half_time_95_high_ps'])})")
-    for w in e["windows"]:
+    d = ex["rollout_end"]
+    log(f"exact  rollout_end intra_energy_K start {d['start']:+8.3f} K (standard error {d['start_standard_error']:.3f})   first block at or below half: {fmt(d['half_time_ps'])}")
+    for w in d["windows"]:
         i = NAMES9.index("intra_energy_K")
         log(f"          {w['from_ps']:5.2f} to {w['to_ps']:5.2f} ps: {w['mean'][i]:+8.3f} (standard error {w['standard_error'][i]:.3f})")
+    for name, lg in late.items():
+        log(f"late gap {name}: {lg}")
     for k, v in res["predictions"].items():
         log(f"{k}: {v}")
     return res
-
-
-def window_mean_at(summary, a_ps, b_ps):
-    """Mean and standard error over runs of the followed property between a_ps and b_ps, from the per-step curve
-    of means (standard error from the block means run by run is not available here, so the per-step standard
-    errors are combined as if the steps of a run moved together: an upper bound)."""
-    i = NAMES9.index(summary["property"])
-    mean = np.array(summary["mean"])[:, i]; se = np.array(summary["standard_error"])[:, i]
-    t = np.arange(len(mean)) * STRIDE_FS / 1000
-    m = (t >= a_ps) & (t < b_ps)
-    if not m.any() or t[-1] < b_ps - STRIDE_FS / 1000 - 1e-9:
-        return None, None
-    return float(mean[m].mean()), float(se[m].mean())
 
 
 def mode_analyse(args):
@@ -644,15 +770,19 @@ def mode_analyse(args):
     m = np.load(args.model_file, allow_pickle=True)
     for name, f in (("starts", s), ("exact", e), ("model", m)):
         assert bool(f["checks_pass"]), f"the {name} file was written with a failed check"
-    assert not bool(e["trial"]) and not bool(m["trial"]), "a trial file is not analysed"
+    assert args.allow_trial or (not bool(e["trial"]) and not bool(m["trial"])), "a trial file is analysed only with --allow_trial"
     assert [str(a) for a in e["run_arms"]] == RUN_ARMS and [str(a) for a in m["run_arms"]] == RUN_ARMS
     assert e["feat"].shape == m["feat"].shape, "exact and model runs do not have the same starts and length"
     assert (m["stopped_at"] < 0).all(), "a model run stopped at an unphysical step"
-    B = len(s["runs"])
-    res = analyse(s["start_run"], B, int(s["n_mol"]), e["feat"], m["feat"], e["feat_end"], s["ref_mean"], args.n_boot, args.seed)
+    S = e["feat"].shape[0]
+    start_run = s["start_run"][:S]
+    B = len(s["runs"]) if not args.allow_trial else int(start_run.max()) + 1
+    res = analyse(start_run, B, int(s["n_mol"]), e["feat"], m["feat"], e["feat_end"][:B], s["ref_mean"][:B], args.n_boot, args.seed)
     res["tested_on"] = args.tested_on
     res["files"] = {"starts": args.starts, "exact": args.exact, "model": args.model_file}
     res["start_steps"] = sorted(set(int(x) for x in s["start_step"]))
+    res["exact_read_off_natural_fluctuations"] = {str(nm): {"mean": s["lr_mean"][k].tolist(), "standard_error": s["lr_se"][k].tolist()}
+                                                  for k, nm in enumerate(s["lr_arms"])}
     with open(args.out, "w") as fh:
         json.dump(res, fh)
     print(f"written {args.out}")
@@ -774,65 +904,115 @@ def selftest():
     _, _, _, _, nr3, _, _, _ = model_rollout(step, big, never, Q3[:1], P3[:1], masses, L, 2)
     check("rollout loop: a step that cannot be rescaled is counted", nr3 >= 1, f"{nr3}")
 
-    # 8. the comparison, on made-up runs with known times to halve
+    check("rollout loop: the rescaling factor of step 1 is kept", abs(model_rollout.alpha[0, 0] - 1.0) < 1.0 and np.isfinite(model_rollout.alpha).all())
+    # a starting potential energy that is not zero: the first correction must use it
+    pot2 = lambda qq: 3.0 + 0.5 * k_spring * ((qq - q[None]) ** 2).sum((1, 2))   # noqa: E731
+    _, E4, _, _, _, _, _, st4 = model_rollout(step, pot2, never, Q3[:1], P3[:1], masses, L, 3, keep_states=True)
+    check("rollout loop: a constant added to the potential energy changes the energy by that constant and nothing else",
+          np.abs(E4 - E[:1, :4] - 3.0).max() < 1e-12 and np.abs(st4[1] - states[1][:4, :1]).max() < 1e-13)
+
+    # 8. the comparison, on made-up runs with known return times
     B, per, T = 28, 3, 626
     S = B * per
     start_run = np.tile(np.arange(B), per)
     t = np.arange(T) * STRIDE_FS / 1000
     base = 300.0 + rng.standard_normal((S, 1, T, 7))                   # the untouched run, shared by its displaced copies
+    kv, kr = ARMS["vib_hot"][1], ARMS["rot_cold"][1]
+    Gv = start_gap("vib_hot")
 
     def made_up(tau_vib, tau_rot, noise):
         feat = np.repeat(base, 3, 1).copy()
         iv, ir, it_ = NAMES.index("vib_K"), NAMES.index("rot_K"), NAMES.index("trans_K")
-        feat[:, 1, :, iv] += 20.0 * np.exp(-t / tau_vib)                # intra_energy_K = 1.5 vib + stretch + bend: + 30 at step 0
-        feat[:, 2, :, ir] += -10.0 * np.exp(-t / tau_rot)
-        feat[:, 2, :, it_] += 10.0 * np.exp(-t / tau_rot)
+        feat[:, 1, :, iv] += kv * np.exp(-t / tau_vib)                  # intra_energy_K = 1.5 vib + stretch + bend
+        feat[:, 2, :, ir] += kr * np.exp(-t / tau_rot)
+        feat[:, 2, :, it_] += -kr * np.exp(-t / tau_rot)
         feat[:, 1:] += noise * rng.standard_normal((S, 2, T, 7)) * (t > 0)[None, None, :, None]   # no noise at step 0: the twins start together
         return feat
-    ref = np.full((B, 7), 300.0)
-    endf = np.full((B, 1876, 7), 300.0); te = np.arange(1876) * STRIDE_FS / 1000
+    ref = 300.0 + 5.0 * rng.standard_normal((B, 7))                    # long-run means that differ from run to run
+    te = np.arange(1876) * STRIDE_FS / 1000
+    endf = np.repeat(ref[:, None], 1876, 1)
     endf[:, :, NAMES.index("vib_K")] += 60.0 * np.exp(-te / 40.0)[None]
-    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(40.0, 0.10, 0.5), endf, ref, n_boot=200, seed=1, log=lambda *a: None)
-    ex, mo, pr_ = res["exact"], res["model"], res["predictions"]
-    check("made-up slow vibration (40 ps): not halved within 10 ps, start + 30 K",
-          ex["vib_hot"]["half_time_ps"] is None and abs(ex["vib_hot"]["start"] - 30.0) < 1e-9, f"{ex['vib_hot']['half_time_ps']} {ex['vib_hot']['start']:.6f}")
-    true_rot = 0.10 * np.log(2)
-    check("made-up fast turning (0.10 ps): time to halve within one step of the true 0.069 ps",
-          ex["rot_cold"]["half_time_ps"] is not None and abs(ex["rot_cold"]["half_time_ps"] - true_rot) <= 0.016 + 1e-9, f"{ex['rot_cold']['half_time_ps']}")
-    check("made-up case A: P2, P3a, P3b, P4 true and reading A",
-          pr_["P2_turning_gap_halves_within_0.5_ps_for_both"] and pr_["P3a_exact_has_not_halved_vibration_gap_within_10_ps"]
-          and pr_["P3b_model_is_no_faster_than_exact_for_vibration"] and pr_["P4_rollout_end_excess_still_above_half_at_10_ps"]
+    quiet = lambda *a: None                                            # noqa: E731
+    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(40.0, 0.10, 0.5), endf, ref, n_boot=100, seed=1, log=quiet)
+    ex, pr_ = res["exact"], res["predictions"]
+    check("made-up slow vibration (40 ps): start gap as the arm asks, no block at or below half within 10 ps",
+          ex["vib_hot"]["half_time_ps"] is None and abs(ex["vib_hot"]["start"] - Gv) < 1e-9, f"{ex['vib_hot']['half_time_ps']} {ex['vib_hot']['start']:.6f}")
+    check("made-up fast turning (0.10 ps): first step at or below half within one step of the true 0.069 ps",
+          ex["rot_cold"]["half_time_ps"] is not None and abs(ex["rot_cold"]["half_time_ps"] - 0.10 * np.log(2)) <= 0.016 + 1e-9, f"{ex['rot_cold']['half_time_ps']}")
+    check("made-up case A (both slow): P2 true, P3a true, P3b true, P4 true, reading A",
+          pr_["P2_turning_gap_at_or_below_half_within_0.5_ps_for_both"] and pr_["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "true"
+          and pr_["P3b_model_is_no_faster_than_exact_for_vibration"].startswith("true") and pr_["P4_rollout_end_excess_still_above_half_at_10_ps"] == "true"
           and pr_["reading"].startswith("A"), pr_["reading"])
-    w, wse = window_mean(ex["vib_hot"], 5.0, 10.0, "intra_energy_K")
-    by_hand = 30.0 * np.exp(-t[(t >= 5) & (t < 10)] / 40.0).mean()
+    w, wse = window_of(ex["vib_hot"], 5.0, 10.0)
+    by_hand = Gv * np.exp(-t[(t >= 5) & (t < 10)] / 40.0).mean()
     check("window mean of the gap, 5 to 10 ps, against the formula", abs(w - by_hand) < 4 * wse + 1e-9, f"{w:.3f} against {by_hand:.3f} (standard error {wse:.3f})")
-    e10 = 90.0 * np.exp(-te[(te >= 9.5) & (te < 10.5)] / 40.0).mean()
-    check("rollout end: excess at 10 ps against the formula", abs(pr_["rollout_end_excess_at_10_ps"] - e10) < 1e-9, f"{pr_['rollout_end_excess_at_10_ps']:.4f} against {e10:.4f}")
-    # case B: exact fast (1 ps), model slow (40 ps)
-    res = analyse(start_run, B, 64, made_up(1.0, 0.10, 0.5), made_up(40.0, 0.10, 0.5), endf, ref, n_boot=200, seed=1, log=lambda *a: None)
-    hv = res["exact"]["vib_hot"]
-    check("made-up vibration of 1 ps: time to halve within one block of the true 0.693 ps, inside its own 95% interval",
-          hv["half_time_ps"] is not None and abs(hv["half_time_ps"] - np.log(2)) <= 0.256 and hv["half_time_95_low_ps"] <= hv["half_time_ps"] <= hv["half_time_95_high_ps"],
-          f"{hv['half_time_ps']} ({hv['half_time_95_low_ps']} to {hv['half_time_95_high_ps']})")
-    check("made-up case B: reading B, P3a false, P3b true", res["predictions"]["reading"].startswith("B") and not res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"]
-          and res["predictions"]["P3b_model_is_no_faster_than_exact_for_vibration"], res["predictions"]["reading"])
+    # the standard error of a window: per run, the mean of `per` starts x 312 steps of independent noise in the gap
+    # (the twins share the untouched run's noise, which cancels; the displaced copy adds 0.5 in each of vib, stretch, bend: weights 1.5, 1, 1)
+    sd_gap = 0.5 * np.sqrt(1.5 ** 2 + 1 + 1)
+    expect = sd_gap / np.sqrt(per * ((t >= 5) & (t < 10)).sum()) / np.sqrt(B)
+    check("standard error of a window mean against the known spread (within a factor 1.5)", expect / 1.5 < wse < expect * 1.5, f"{wse:.4f} against {expect:.4f}")
+    p4m = pr_["rollout_end_excess_at_10_ps_minus_half_of_start"]
+    e10 = 90.0 * (np.exp(-te[(te >= 9.5) & (te < 10.5)] / 40.0).mean() - 0.5 * np.exp(-te[te < 0.25] / 40.0).mean())
+    check("rollout end: excess at 10 ps minus half of the start, against the formula (long-run means differ between runs)", abs(p4m - e10) < 1e-9, f"{p4m:.4f} against {e10:.4f}")
+    # case B: exact fast (1.5 ps), model slow (40 ps)
+    res = analyse(start_run, B, 64, made_up(1.5, 0.10, 0.5), made_up(40.0, 0.10, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
+    check("made-up case B (exact 1.5 ps, model 40 ps): reading B, P3a false, P3b true",
+          res["predictions"]["reading"].startswith("B") and res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "false"
+          and res["predictions"]["P3b_model_is_no_faster_than_exact_for_vibration"].startswith("true"), res["predictions"]["reading"])
+    lg = res["late_gap"]["vib_hot"]
+    lat = (t >= 1) & (t < 10)
+    check("late gap, model minus exact, against the formula",
+          abs(lg["model_minus_exact"] - Gv * (np.exp(-t[lat] / 40.0).mean() - np.exp(-t[lat] / 1.5).mean())) < 4 * lg["model_minus_exact_standard_error"] + 1e-9)
     # case C: both fast
-    res = analyse(start_run, B, 64, made_up(1.0, 0.10, 0.5), made_up(1.2, 0.10, 0.5), endf, ref, n_boot=50, seed=1, log=lambda *a: None)
-    check("made-up case C: reading C", res["predictions"]["reading"].startswith("C"), res["predictions"]["reading"])
-    # model faster than exact: P3b false; slow turning in the model: P2 false
-    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(1.0, 3.0, 0.5), endf, ref, n_boot=50, seed=1, log=lambda *a: None)
-    check("made-up model faster for vibration and slow for turning: P3b false, P2 false",
-          not res["predictions"]["P3b_model_is_no_faster_than_exact_for_vibration"] and not res["predictions"]["P2_turning_gap_halves_within_0.5_ps_for_both"])
+    res = analyse(start_run, B, 64, made_up(1.5, 0.10, 0.5), made_up(1.8, 0.10, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
+    check("made-up case C (1.5 and 1.8 ps): reading C", res["predictions"]["reading"].startswith("C"), res["predictions"]["reading"])
+    # in between (return time 6 ps): above half from 2 to 5 ps, below half from 5 to 10 ps: neither fast nor slow -> D, P3a false
+    res = analyse(start_run, B, 64, made_up(6.0, 0.10, 0.5), made_up(6.0, 0.10, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
+    check("made-up in-between case (6 ps): reading D, P3a false", res["predictions"]["reading"].startswith("D")
+          and res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "false", res["predictions"]["reading"])
+    # noise so large that nothing can be decided: unclear, reading D (never A, B or C by chance)
+    res = analyse(start_run, B, 64, made_up(1.5, 0.10, 3000.0), made_up(40.0, 0.10, 3000.0), endf, ref, n_boot=20, seed=1, log=quiet)
+    check("made-up case with overwhelming noise: P3a unclear, reading D",
+          res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "unclear" and res["predictions"]["reading"].startswith("D"))
+    # model clearly faster than exact for vibration: P3b false; model slow for turning: P2 false and the late turning gap says so
+    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(1.5, 3.0, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
+    check("made-up model faster for vibration and slow for turning: P3b false, P2 false, turning 'keeps much more', not reading A",
+          res["predictions"]["P3b_model_is_no_faster_than_exact_for_vibration"] == "false" and not res["predictions"]["P2_turning_gap_at_or_below_half_within_0.5_ps_for_both"]
+          and res["predictions"]["turning_late_gap_model_against_exact"].startswith("the model keeps much more") and not res["predictions"]["reading"].startswith("A"))
+    # must stop: arms mixed up (the gap at step 0 is not the displacement of the arm), or exact and model from different states
+    mixed = made_up(40.0, 0.10, 0.5)[:, [0, 2, 1]]
+    for label, a_, b_ in (("arms swapped in one runner", mixed, made_up(40.0, 0.10, 0.5)), ("all arms untouched in one runner", np.repeat(base, 3, 1), made_up(40.0, 0.10, 0.5))):
+        try:
+            analyse(start_run, B, 64, a_, b_, endf, ref, n_boot=0, seed=1, log=quiet)
+            check(f"analyse stops: {label}", False)
+        except AssertionError:
+            check(f"analyse stops: {label}", True)
     # must show nothing: identical twins give a gap of exactly zero in every property
     same = np.repeat(base, 3, 1)
     g = by_run(nine(same[:, 1], 64) - nine(same[:, 0], 64), start_run, B)
     check("identical twins: the gap of every property is exactly zero", np.abs(g).max() == 0)
-    # by_run with unequal numbers of starts
     x = np.arange(5.0)[:, None]; sr = np.array([0, 0, 1, 1, 1])
     check("mean over the starts of each run", np.allclose(by_run(x, sr, 2)[:, 0], [0.5, 3.0]))
     check("half_time: first block at or below half; a sign change counts; none gives None",
           half_time(np.array([4.0, 3.0, 2.0, 1.0]), 1) == 2 * STRIDE_FS / 1000 and half_time(np.array([4.0, -1.0]), 1) == STRIDE_FS / 1000
           and half_time(np.array([4.0, 3.9, 3.8, 3.7]), 2) is None and half_time(np.array([-4.0, -4.0, -1.0, -1.0]), 2) == (2 + 0.5) * STRIDE_FS / 1000)
+    check("against: two standard errors of margin", against(1.0, 0.4, 2.0) == "below" and against(1.0, 0.6, 2.0) == "unclear" and against(3.0, 0.4, 2.0) == "above"
+          and against(float("nan"), 0.1, 2.0) == "unclear")
+    # 9. the small-displacement prediction from natural fluctuations: three properties that each forget at a known rate
+    Bn, Tn = 20, 6000
+    rate = np.array([0.9, 0.6, 0.3])
+    Z = np.zeros((Bn, Tn, 7))
+    z = rng.standard_normal((Bn, 3))
+    for k in range(Tn):
+        z = z * rate + rng.standard_normal((Bn, 3)) * np.sqrt(1 - rate ** 2)
+        Z[:, k, :3] = 300.0 + 30.0 * z
+    Z[..., 3:] = 300.0 + rng.standard_normal((Bn, Tn, 4))
+    lr = linear_response(Z, 64, ["vib_hot", "rot_cold"], 12, n_boot=20)
+    mv_, _ = lr["vib_hot"]
+    truth = kv * rate[2] ** np.arange(13)
+    check("small-displacement prediction: a kinetic temperature that forgets at a known rate returns at that rate",
+          np.abs(mv_[:, NAMES9.index("vib_K")] - truth).max() < 0.05 * kv and abs(mv_[0, NAMES9.index("vib_K")] - kv) < 1e-9
+          and abs(lr["rot_cold"][0][0, NAMES9.index("rot_K")] - kr) < 1e-9, f"{np.round(mv_[:4, NAMES9.index('vib_K')], 2)} against {np.round(truth[:4], 2)}")
     print("SELF-TEST", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
 
@@ -845,6 +1025,7 @@ def main():
     ap.add_argument("--exact_feat", help="make, exact: the properties file of the saved exact runs (exact_features.npz)")
     ap.add_argument("--rollout", help="make: the saved model rollout with every step (its last states are the rollout_end set)")
     ap.add_argument("--start_steps", default="2500,6250,10000", help="make: steps of the saved exact runs used as starts (40, 100 and 160 ps)")
+    ap.add_argument("--expect_end_step", type=int, default=6250, help="make: the last step the saved rollout must have reached (100 ps)")
     ap.add_argument("--starts", help="exact, model, analyse: the file written by make")
     ap.add_argument("--n_steps", type=int, default=0, help="16 fs steps followed from every start; 0 = 625 for make (10 ps), the starts file's value otherwise")
     ap.add_argument("--end_steps", type=int, default=1875, help="exact: steps followed from the rollout end states (30 ps)")
@@ -859,6 +1040,7 @@ def main():
     ap.add_argument("--batch", type=int, default=28, help="model: systems stepped together (the saved rollout stepped 28)")
     ap.add_argument("--allow_cpu", action="store_true")
     ap.add_argument("--trial", action="store_true", help="exact, model: two starts and a few steps, to see that every part works")
+    ap.add_argument("--allow_trial", action="store_true", help="analyse: accept trial files (to see that the analysis runs; its numbers mean nothing)")
     ap.add_argument("--exact", help="analyse: the file written by exact")
     ap.add_argument("--model_file", help="analyse: the file written by model")
     ap.add_argument("--out")

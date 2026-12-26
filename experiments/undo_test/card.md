@@ -2,7 +2,7 @@
 
 Status: agreed (26 Dec 2026, "okay run that", in reply to the question "Shall I write the card and the code for this undo test, have the code independently reviewed, and then run it on torrnode7 (about an hour on its processors, one GPU for about half of that)?"). Every prediction below was written and committed before any run of this card.
 
-**Why this exists.** The 16 fs water model, rolled out for 100 ps with the energy correction, makes two errors that behave differently (card `experiments/pump_lifetime`, run of 26 Dec). The temperature of molecular turning goes about 5 K too cold in the first 2.5 ps and then stays 4 to 6 K too cold. The energy inside molecules (bond vibration) is 31 K too high after 2.5 ps, 62 K around 20 ps, 83 K around 60 ps and 96 K around 80 ps, and is still rising when the run ends. An error that stops growing is being undone as fast as it is made. An error that keeps growing is not. Nobody has measured the undoing itself. This card does, for exact dynamics and for the model. It decides where a fix should aim: at errors nothing undoes, or at a model that fails to undo what physics undoes. No model is trained.
+**Why this exists.** The 16 fs water model, rolled out for 100 ps with the energy correction, makes two errors that behave differently (card `experiments/pump_lifetime`, run of 26 Dec). The temperature of molecular turning goes about 5 K too cold in the first 2.5 ps and then stays 4 to 6 K too cold. The energy inside molecules (bond vibration) is 31 K too high over the first 2.5 ps, 62 K around 20 ps, 83 K around 60 ps and 96 K around 80 ps; over the last 10 ps it is 70 K (single 2.5 ps blocks there: 62 to 80 K, standard error about 13 K each). The first version of this card said it was "still rising when the run ends"; that was wrong, it rises for 60 to 80 ps and the last 10 ps are lower again. An error that stops growing is being undone as fast as it is made. An error that keeps growing is not. Nobody has measured the undoing itself. This card does, for exact dynamics and for the model. It decides where a fix should aim: at errors nothing undoes, or at a model that fails to undo what physics undoes. No model is trained.
 
 **Question:** when a true water state is displaced in a known way, how fast does the displacement go away under exact dynamics, and does the model make it go away as fast?
 
@@ -10,14 +10,14 @@ Status: agreed (26 Dec 2026, "okay run that", in reply to the question "Shall I 
 
 | Set | What is done to the true state | Property followed | Gap at the start |
 |---|---|---|---|
-| vib_hot | bond vibration 20 K hotter; whole-molecule movement and turning pay (about 10 K colder each) | energy inside molecules (`intra_energy_K`) | +30 K per molecule |
-| rot_cold | turning 10 K colder; whole-molecule movement pays (about 10 K hotter); vibration untouched | temperature of turning (`rot_K`) | -10 K |
+| vib_hot | bond vibration 60 K hotter; whole-molecule movement and turning pay (about 30 K colder each) | energy inside molecules (`intra_energy_K`) | +90 K per molecule |
+| rot_cold | turning 30 K colder; whole-molecule movement pays (about 30 K hotter); vibration untouched | temperature of turning (`rot_K`) | -30 K |
 | zero_copy (control) | the same code with 0 K | all | 0 |
-| rollout_end | nothing: the state of the saved model rollout after 100 ps, continued with exact dynamics only | energy inside molecules minus its long-run mean in exact dynamics of the same run | about +96 K |
+| rollout_end | nothing: the state of the saved model rollout after 100 ps, continued with exact dynamics only | energy inside molecules minus its long-run mean in exact dynamics of the same run | about +60 to +80 K |
 
 Two points differ from the one-line description agreed in conversation, both decided before any run:
 
-- For vib_hot the property followed is the energy inside molecules, not the temperature of vibration. Inside a molecule, kinetic energy and bond energy swap within one vibration (about 10 fs). The temperature of vibration alone would therefore halve within a single 16 fs step without any energy leaving the molecule. The energy inside the molecule (kinetic energy of vibration plus bond and angle energy, per molecule, in kelvin) only falls when energy leaves the molecule. Making vibration 20 K hotter adds 30 K of it per molecule (1.5 x 20, because vibration has three degrees of freedom per molecule).
+- For vib_hot the property followed is the energy inside molecules, not the temperature of vibration. Inside a molecule, kinetic energy and bond energy swap within one vibration (about 10 fs). The temperature of vibration alone would therefore halve within a single 16 fs step without any energy leaving the molecule. The energy inside the molecule (kinetic energy of vibration plus bond and angle energy, per molecule, in kelvin) only falls when energy leaves the molecule. Making vibration 60 K hotter adds 90 K of it per molecule (1.5 x 60, because vibration has three degrees of freedom per molecule).
 - For rot_cold only whole-molecule movement pays, so that the slow vibration is not disturbed and the set tests turning alone.
 
 **Starts.** 84 true states: for each of the 28 water test runs, the states 40, 100 and 160 ps into the exact run of 26 Dec (steps 2,500, 6,250 and 10,000 of `results/pump_lifetime/exact_features_states_*.npy`). Each is followed for 625 steps (10 ps) in each set, by exact dynamics and by the model. The 28 rollout end states are followed for 1,875 steps (30 ps) by exact dynamics.
@@ -32,7 +32,8 @@ Varied: who steps the state forward (exact dynamics or the model). Matched: the 
 - Works, displacement: at step 0 the gap of the followed property is the size asked for (to 1e-6 K), and kinetic energy, total energy and total momentum are those of the untouched state.
 - Works, exact runs: each untouched exact run retraces the saved exact run it was cut from (every property within 1e-6 over the first 62 steps).
 - Works, model runs: the model loop of this card, started where the saved rollout started, lands on the saved rollout's state after one step (positions and momenta within 1e-5, the limit of the repository's own one-step check), and keeps the total energy.
-- Must show nothing: a copy displaced by 0 K through the same code stays on the untouched run. Exact dynamics: every property within 1e-6 K for 62 steps. Model: within 0.01 K for the first 16 steps (the graphics card rounds differently from call to call and chaos makes that grow, so the model's gap is not exactly zero; the limit is 1,000 times below the displacements).
+- Must show nothing: a copy displaced by 0 K through the same code stays on the untouched run. Exact dynamics: every property within 1e-6 K for 62 steps. Model (28 systems, before the long runs): every property measured in kelvin within 0.05 K over the first 2 steps, and over 16 steps within 10 times the gap between two runs of the same untouched batch (the graphics card may round differently from call to call and chaos makes that grow; the count of near neighbours moves in steps and is left out).
+- Works, arms: step 0 of every run has the properties of the start of its own arm, in both runners, and the analysis stops if a gap at step 0 is not the displacement of its arm.
 - If any control fails, the set-up is broken and nothing else is read.
 
 **Predictions (confidence):**
@@ -42,31 +43,45 @@ Varied: who steps the state forward (exact dynamics or the model). Matched: the 
 - P3, bond vibration: (a) exact dynamics has not brought the gap of the energy inside molecules down to half within 10 ps (60%); (b) the model is no faster than exact dynamics (70%). "Faster" means the model reaches half and exact dynamics either does not, or takes more than twice as long.
 - P4, rollout end states: under exact dynamics, the excess energy inside molecules of the rollout's 100 ps states is still above half of its starting value 10 ps later (60%).
 
-**Measure and rule (decided in advance).**
+**Measure and rule (decided before the run; rewritten after the first review, see "Changes after the first review").**
 
 - Unit: the run. Gaps are averaged over the three starts of a run, then mean and standard error over the 28 runs.
-- Time to halve: the time at the centre of the first block whose mean gap is at or below half of the gap at step 0. Blocks are single steps (16 fs) for turning and 16 steps (0.26 ps) for the energy inside molecules, which is noisier. A 95% interval comes from resampling the 28 runs 1,000 times. "Not within the run" if no block reaches half.
-- Also reported, in kelvin with standard errors: the mean gap from 0 to 0.25, 0.25 to 0.5, 0.5 to 1, 1 to 2, 2 to 5 and 5 to 10 ps (and 10 to 20, 20 to 30 ps for the rollout end states), for every property.
-- "As fast": the model's time to halve is within a factor of 2 of exact dynamics'. "Slower": more than twice as long, or the model does not reach half when exact dynamics does.
+- Every statement below is made from a window mean with a margin of two standard errors: "below a line" means mean + 2 standard errors is below it, "above" means mean - 2 standard errors is above it, anything else is "unclear".
+- Windows: 0 to 0.25, 0.25 to 0.5, 0.5 to 1, 1 to 2, 2 to 5 and 5 to 10 ps (and 10 to 20, 20 to 30 ps for the rollout end states), reported in kelvin for every property.
+- Late gap: the mean gap from 1 to 10 ps for bond vibration, and from 0.25 to 1 ps for turning (after the fast swaps, before the gap is gone). Model minus exact is taken run by run.
+- How each prediction is read:
+  - P2 as written: the first single step at which the mean turning gap is at or below half. See the note on P2 below; the reading of the turning set is the late gap.
+  - P3a: true if the exact gap from 5 to 10 ps is above half of the start (45 K), false if it is below, otherwise unclear.
+  - P3b: false if the model's late gap is clearly smaller than exact dynamics' (by more than two standard errors of the difference); otherwise true.
+  - P4: the excess from 9.5 to 10.5 ps minus half of the excess over the first 0.25 ps, run by run: true if above zero, false if below, otherwise unclear.
+- Exact dynamics is "fast" for bond vibration if its gap from 2 to 5 ps is below half of the start, and "slow" if its gap from 5 to 10 ps is above half.
+- The model "keeps much more of the gap" than exact dynamics if its late gap is above exact's by more than a quarter of the start (22.5 K) for bond vibration, or an eighth (3.75 K) for turning. It "keeps about as much, or less" if it is below that line. Otherwise unclear.
 
-How the bond-vibration result will be read (written before the run):
+How the bond-vibration result will be read:
 
 | Reading | Exact dynamics | Model | What it means | What follows |
 |---|---|---|---|---|
-| A | has not halved the gap within 10 ps | no faster | physics itself is slow to take this energy back, so even a small steady leak piles up | the slow-feedback idea stays alive; next is one rollout with it |
-| B | halves the gap within 2 ps | slower, or never | physics has a return path that the model lacks | slow feedback is dropped; the fix is training on displaced states |
-| C | halves the gap within 2 ps | as fast | slow return does not explain the pile-up; the model must be feeding it at a high rate | neither idea is supported as stated; look at the energy correction next |
-| D | anything else (for example between 2 and 10 ps) | | not one of the three pictures | say so, show the curves, no claim |
+| A | slow (not halved from 5 to 10 ps) | not clearly much faster | physics itself is slow to take this energy back, so even a small steady leak piles up | the slow-feedback idea stays alive; next is one rollout with it |
+| B | fast (halved from 2 to 5 ps) | keeps much more of the gap | physics has a return path that the model lacks | slow feedback is dropped; the fix is training on displaced states |
+| C | fast | keeps about as much, or less | slow return does not explain the pile-up; the model must be feeding it at a high rate | neither idea is supported as stated; look at how the model's own resting state is set (the energy correction first) |
+| D | anything else, or unclear | | not established | say so, show the curves, no claim |
+
+**Changes after the first review (26 Dec, before any run).** The independent review found no error in the code that would give a wrong number, and one blocker in this card:
+
+- *Noise.* The energy inside the molecules of one box fluctuates by 87 K in exact dynamics. Two twins that have drifted apart differ by about 124 K, so over 84 starts the gap has a standard error of about 13 K at each time. A gap of 30 K (vibration 20 K hotter) could not be read: in the reviewer's simulation of the first rule, a gap that never returns was read correctly in fewer than 3 of 10 experiments. Changes: vibration 60 K hotter (gap 90 K, about the size of the rollout's own excess), turning 30 K colder, and every reading from window means with their standard errors and an explicit "unclear". The first rule's "within 2 ps" cannot be resolved at this noise and became "from 2 to 5 ps".
+- *P2 is expected to be met for a trivial reason.* Turning in liquid water is hindered: it swings back and forth every 40 to 80 fs. Kinetic energy taken out at fixed positions is shared with the potential energy of that swing within one step, so the turning gap falls below half at the first step whatever happens next. P2 is kept as written, but the turning set is read from the late gap (0.25 to 1 ps), which the swap cannot satisfy.
+- *An advance check from data already on disk* (made after the predictions above were committed in 5c8d217, before any run). For small displacements, what exact dynamics does can be read off its own natural fluctuations (200 ps of 28 runs). That gives, for vibration 60 K hotter: gap of the energy inside molecules 90 K at the start, 52 K after 1 ps, 36 K after 2 ps, 17 K after 4 ps, 3 K after 7.5 ps, 0 after 10 ps (standard errors about 2 K). So exact dynamics is expected to halve the gap in about 1.4 ps, and **P3a is expected to fail**. For turning 30 K colder: -5 K after one step, about -10 K from 50 to 100 fs, -4 K after 0.5 ps, -1.4 K after 1 ps. The predictions are left as they were written. The run still decides two things this check cannot: whether exact dynamics does the same for a displacement of this size and for the rollout's own states, and what the model does.
+- The new code also saves these small-displacement curves so they can be drawn next to the measured ones.
 
 **Assumptions** (and how we would notice each is wrong):
 
-- 20 K and 10 K are small enough that the return looks like that of small natural disturbances. Not tested here (one size per set); a second size is the first extension if the reading depends on it.
+- 60 K and 30 K are small enough that the return looks like that of small natural disturbances. Checked here against the small-displacement curves read off natural fluctuations (drawn next to the measured exact curves).
 - The gap between twins isolates the displacement even though the model's untouched run drifts. Noticed if properties that were not displaced show a gap at late times that is far outside their standard error.
 - A displacement of kinetic energy only is a fair stand-in for the rollout's own error, which also holds bond energy. The rollout_end set checks this with the real thing: if exact dynamics treats the rollout's states very differently from the vib_hot states, the stand-in is poor.
-- The rollout end states have the total energy of the exact run they are compared with (checked: within 0.01 meV per molecule).
+- The rollout end states have the total energy of the exact run they are compared with (checked: within 0.01 meV per molecule). About 0.6% of the rollout's kinetic energy is the box moving as a whole, which the properties leave out; this lowers the long-run target of the excess by about 2 K, small against 60 to 80 K.
 - Three starts of a run, 60 ps apart, are averaged and the run is the unit, so the standard errors do not assume the starts are independent.
 
-**Runs and cost.** About 3,400 ps of exact dynamics on 22 processes (about 40 minutes) and about 160,000 model steps on one GPU (about 35 to 40 minutes), side by side. About 30 MB of files in `results/undo_test/`. Run from `/storage3/lauren/code/jepa_pump` (the separate clone); Lauren's working tree is read (model, config) and not written.
+**Runs and cost.** About 3,400 ps of exact dynamics on 18 processes (about 45 minutes; fewer processes than planned because another job of Lauren's is running on the node) and about 160,000 model steps on one GPU (about 42 minutes), side by side. About 30 MB of files in `results/undo_test/`. Run from `/storage3/lauren/code/jepa_pump` (the separate clone); Lauren's working tree is read (model, config) and not written.
 
 ```
 bash experiments/undo_test/run_all.sh <idle GPU>
@@ -79,7 +94,8 @@ python eval/undo_test_water.py --selftest
 python eval/undo_test_water.py make --states OLD/exact_features --exact_feat OLD/exact_features.npz --rollout OLD/rollout_energy_every_step.npz --out OUT/starts.npz
 python eval/undo_test_water.py exact --starts OUT/starts.npz --exact_feat OLD/exact_features.npz --trial --workers 6 --out OUT/trial_exact.npz
 python eval/undo_test_water.py model --starts OUT/starts.npz --model MODEL --config CONFIG --check_rollout OLD/rollout_energy_every_step.npz --trial --out OUT/trial_model.npz
-python eval/undo_test_water.py exact --starts OUT/starts.npz --exact_feat OLD/exact_features.npz --workers 22 --out OUT/exact.npz
+python eval/undo_test_water.py analyse --starts OUT/starts.npz --exact OUT/trial_exact.npz --model_file OUT/trial_model.npz --allow_trial --out OUT/trial_result.json
+python eval/undo_test_water.py exact --starts OUT/starts.npz --exact_feat OLD/exact_features.npz --workers 18 --out OUT/exact.npz
 python eval/undo_test_water.py model --starts OUT/starts.npz --model MODEL --config CONFIG --check_rollout OLD/rollout_energy_every_step.npz --out OUT/model.npz
 python eval/undo_test_water.py analyse --starts OUT/starts.npz --exact OUT/exact.npz --model_file OUT/model.npz --out OUT/result.json
 ```

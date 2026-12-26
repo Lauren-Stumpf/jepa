@@ -9,7 +9,7 @@
 # sockets of the force-field driver).
 set -euo pipefail
 GPU=${1:?give the index of an idle GPU (nvidia-smi)}
-WORKERS=${2:-22}
+WORKERS=${2:-18}
 PUMP=/storage3/lauren/code/jepa_pump
 MAIN=/storage3/lauren/code/jepa
 OLD=$PUMP/results/pump_lifetime
@@ -21,7 +21,8 @@ mkdir -p "$OUT"
 set +u; source $MAIN/env_train.sh; set -u      # the environment script may read variables that are not set
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd $PUMP
-echo "start $(date)  commit $(git rev-parse --short HEAD)  GPU $GPU  workers $WORKERS"
+echo "start $(date)  commit $(git rev-parse --short HEAD)  GPU $GPU  workers $WORKERS  tracked files changed: $(git status --porcelain --untracked-files=no | wc -l)"
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT   # if this script stops, the side-by-side jobs stop with it
 # the model code this test imports must be the code the saved rollout was made with
 for f in eval/rollout_water.py eval/eval_onestep.py eval/qtip4pf_ase.py eval/breakdown_water.py; do
     cmp -s $PUMP/$f $MAIN/$f || { echo "STOPPED: $f is not the same file in the two clones"; exit 1; }
@@ -39,6 +40,8 @@ echo "1 starting states made $(date)"
 nice python eval/undo_test_water.py exact --starts $OUT/starts.npz --exact_feat $OLD/exact_features.npz --trial --workers 6 \
     --out $OUT/trial_exact.npz > $OUT/trial_exact.log 2>&1
 $MODEL_RUN --trial --out $OUT/trial_model.npz > $OUT/trial_model.log 2>&1
+python eval/undo_test_water.py analyse --starts $OUT/starts.npz --exact $OUT/trial_exact.npz --model_file $OUT/trial_model.npz \
+    --allow_trial --n_boot 20 --out $OUT/trial_result.json > $OUT/trial_analyse.log 2>&1
 echo "2 trials passed $(date)"
 
 # 3 (processes) and 4 (one GPU) side by side
@@ -47,6 +50,8 @@ nice python eval/undo_test_water.py exact --starts $OUT/starts.npz --exact_feat 
 A=$!
 $MODEL_RUN --out $OUT/model.npz > $OUT/model.log 2>&1 &
 B=$!
+S1=0; wait -n $A $B || S1=$?; echo "the first of the two side-by-side jobs ended with status $S1 $(date)"
+if [ $S1 -ne 0 ]; then echo "STOPPED: a side-by-side job failed (see exact.log and model.log); the other is stopped"; exit 1; fi
 SA=0; wait $A || SA=$?; echo "3 exact dynamics ended with status $SA $(date)"
 SB=0; wait $B || SB=$?; echo "4 model runs ended with status $SB $(date)"
 if [ $SA -ne 0 ] || [ $SB -ne 0 ]; then echo "STOPPED before step 5: a step above did not end cleanly (see its log)"; exit 1; fi
