@@ -515,6 +515,10 @@ def mode_model(args):
         rel_p = lambda a, b: float(np.abs(a - b).max() / np.sqrt((rp ** 2).mean()))      # noqa: E731
         rq1, rp1 = rel_q(st2[0][1], st[0][1]), rel_p(st2[1][1], st[1][1])
         lq, lp = max(1e-5, 10 * rq1), max(1e-5, 10 * rp1)
+        # a ceiling on the yardstick itself: a model or force driver that answers differently from call to call by more
+        # than rounding would otherwise raise its own limit
+        check("two runs of the same first step agree to rounding", rq1 <= 1e-4 and rp1 <= 1e-4,
+              f"position {rq1:.1e}, momentum {rp1:.1e} of the momentum spread (ceiling 1e-4 each)")
         check("this loop repeats step 1 of the saved rollout", rel_q(st[0][1], rq[1]) <= lq and rel_p(st[1][1], rp[1]) <= lp,
               f"largest difference: position {rel_q(st[0][1], rq[1]):.2e} (limit {lq:.1e}), momentum {rel_p(st[1][1], rp[1]):.2e} of the momentum spread (limit {lp:.1e}); "
               f"the limits are 1e-5 or 10 times the difference between two runs of the same step here ({rq1:.1e}, {rp1:.1e}); "
@@ -531,6 +535,8 @@ def mode_model(args):
         g_rep = float(np.abs(rep[1] - rep[0]).max()); g_zero = float(np.abs(fz[..., K_PROPS] - rep[0]).max())
         g_zero2 = float(np.abs(fz[:, :3][..., K_PROPS] - rep[0][:, :3]).max()); g_rep2 = float(np.abs(rep[1][:, :3] - rep[0][:, :3]).max())
         lim, lim2 = max(0.05, 10 * g_rep), max(0.05, 10 * g_rep2)
+        check("two runs of the same untouched batch agree to rounding", g_rep2 <= 0.5 and g_rep <= 5.0,
+              f"largest gap of a property in kelvin: {g_rep2:.2e} over 2 steps (ceiling 0.5), {g_rep:.2e} over {kz} steps (ceiling 5)")
         check(f"control, a copy displaced by 0 K stays on the untouched run ({C} systems)", g_zero2 <= lim2 and g_zero <= lim,
               f"largest gap of a property in kelvin: {g_zero2:.2e} over 2 steps (limit {lim2:.2e}), {g_zero:.2e} over {kz} steps (limit {lim:.2e}); "
               f"each limit is 0.05 K or 10 times the gap between two runs of the same untouched batch ({g_rep2:.2e} over 2 steps, {g_rep:.2e} over {kz})")
@@ -573,6 +579,7 @@ def mode_model(args):
     np.savez_compressed(args.out, feat=feat, feat_zero=fz, names=np.array(NAMES), run_arms=np.array(RUN_ARMS), stopped_at=stopped,
                         reasons=reasons.astype(str), last_q=last_q, last_p=last_p, not_rescaled=not_rescaled, n_steps=n,
                         total_energy_eV=energy, alpha=alpha.astype(np.float32), control_gap_K=g_zero, repeat_gap_K=g_rep,
+                        control_gap_2_steps_K=g_zero2, repeat_gap_2_steps_K=g_rep2, repeat_step1_position=rq1, repeat_step1_momentum=rp1,
                         starts=args.starts, model=args.model, config=args.config, trial=bool(args.trial), checks_pass=ok)
     print(f"written {args.out}, {time.time() - t0:.0f} s")
     return 0 if ok else 1
@@ -977,8 +984,8 @@ def selftest():
     res = analyse(start_run, B, 64, made_up(6.0, 0.10, 0.5), made_up(6.0, 0.10, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
     check("made-up in-between case (6 ps): reading D, P3a false", res["predictions"]["reading"].startswith("D")
           and res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "false", res["predictions"]["reading"])
-    # exact slow and the model clearly faster (6 ps): P3b false, and the reading is D, not A
-    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(6.0, 0.10, 0.5), endf, ref, n_boot=20, seed=1, log=quiet)
+    # exact slow and the model clearly faster, but by less than the line (20 ps): P3b false, and the reading is D, not A
+    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(20.0, 0.10, 0.5), endf, ref, n_boot=20, seed=1, log=quiet)
     check("made-up exact slow, model clearly faster: P3b false and reading D (not A)",
           res["predictions"]["P3b_model_is_no_faster_than_exact_for_vibration"] == "false" and res["predictions"]["reading"].startswith("D"), res["predictions"]["reading"])
     # exact fast, model a little slower (2.5 ps): the late gaps differ by less than the line (a quarter of the start): reading C
