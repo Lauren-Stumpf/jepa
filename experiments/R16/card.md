@@ -1,6 +1,6 @@
 # R16: do the step models keep the energy, and which bonds do they get wrong?
 
-Status: approved by Lauren on 26 Dec 2026 ("yep run it and then we can close this finally", in answer to "Want me to write the energy and temperature measurement for the eleven models, have it reviewed, and run it on torrnode7 from the saved rollouts?"). Added by her the same day: "could we plot error again distance bond length" and "can we look at error by bond". Card, code and tests written on 26 Dec before any number of R16 existed; changed the same day after the first review, and this card once more after the second (see Review), still before any number. **Second review: fit to run as it is. Not yet run.**
+Status: approved by Lauren on 26 Dec 2026 ("yep run it and then we can close this finally", in answer to "Want me to write the energy and temperature measurement for the eleven models, have it reviewed, and run it on torrnode7 from the saved rollouts?"). Added by her the same day: "could we plot error again distance bond length" and "can we look at error by bond". Card, code and tests written on 26 Dec before any number of R16 existed; changed the same day after the first review, and this card once more after the second (see Review), still before any number. **Second review: fit to run as it is. Run on 26 Dec on torrnode7: see Result.**
 
 **Why this exists.** R15 asked one narrow question (does the error add up when a model's step is as long as one swing of a bond?) and measured it on bond lengths only. The answer was "not seen". Before the thread is closed, the same eleven models are read once more for the quantities that matter in use: the energy and the temperature. Two things R15 turned up on the way are looked at as well, because they may be worth more than the question that was asked: the kind of bond matters a great deal (O-H worst, then N-H, then C-H), and the error at equal time is nearly the same for every step from 1 to 16 fs.
 
@@ -143,4 +143,105 @@ Where each prediction is read. `E` = `steps_energy.json`, `B` = `steps_bonds.jso
 
 ## Result
 
-(to be filled in)
+**Run on 26 Dec 2026 on torrnode7, code version 045bd7b** (the version the second review passed, plus card and comment lines). All numbers below are read from the fields of the two result files named under "Where each prediction is read", not from printed lines.
+- Tests on the node: 81, 84 and 72 checks pass (`run_steps_energy.sh selftest`).
+- Bonds stage: processors only, 1.5 minutes, exit code 0. `results/eval/r16/steps_bonds.json` (sha256 34a511d478307075…). Training frames: 83,996 frames, 2,004,844 bonds; 388 frames hold an atom without any bond (421 atoms).
+- Energy stage: cards 0 to 3, twelve PET-MAD workers, 15.5 minutes, exit code 0. `results/eval/r16/steps_energy.json` (sha256 2baf1b94c08bffe6…). 38,304 different true states and about 200,000 states of the models; no state without an energy in any model. PET-MAD loaded offline with the cache folder of its own.
+- Nothing else on the node was changed; `results/eval/r15` and `r14` were only read. Copies of the two result files, the logs, four graphs and their plain scripts are on the laptop in `claude-cluster\r16_results\`.
+
+**Tested on:** R04's 126 organic starts (63 states of 21 molecules the models were trained on, 63 states of 21 molecules they never saw); true paths from exact PET-MAD dynamics; the single steps and 300 fs rollouts R15 stored. True temperature at the start: 777 K.
+
+### Check on the true path: passed
+
+Pooled over the 126 starts the true total energy moves by at most 0.025 K at any time read (limit 0.5 K). A single start changes by up to 5.72 K (typical start 0.63 K; 73 of 126 starts by 0.5 K or more, 42 by 1 K or more); none reached 10 K, none was left out. So a pooled change of a model's energy is known to a few hundredths of a kelvin from the side of the truth; for a single start, a change of about 1 K could not be told from none.
+
+### Energy 180 fs into a rollout
+
+All 42 molecules, rollouts intact at that step, energy per atom divided by 1.5 kB (K), model minus truth, value ± uncertainty. Graphs: `r16_energy_at_180fs_by_step_length.png`, `r16_energy_against_time.png`.
+
+| Step | Total | Energy of motion (temperature) | Energy of the arrangement | Median over rollouts (state nearest 180 fs) | Total, never-seen molecules | Rollouts intact |
+|---|---|---|---|---|---|---|
+| 1 fs | +25.4 ± 6.1 | +10.7 ± 3.2 | +14.7 ± 6.0 | +15.5 | +34.3 ± 11.3 | 488 of 504 |
+| 4 fs | +0.2 ± 6.5 | −3.5 ± 3.0 | +3.7 ± 5.0 | −0.7 | +13.6 ± 10.7 | 497 |
+| 8 fs | −27.5 ± 5.1 | −17.1 ± 3.0 | −10.4 ± 3.5 | −14.6 | −19.7 ± 8.2 | 499 |
+| 9 fs | −40.9 ± 5.2 | −24.7 ± 4.0 | −16.2 ± 3.5 | −28.9 | −33.8 ± 8.7 | 501 |
+| 11 fs | −41.6 ± 5.5 | −21.1 ± 3.4 | −20.6 ± 3.7 | −23.6 | −32.8 ± 7.7 | 497 |
+| 12 fs | −25.8 ± 5.6 | −19.2 ± 4.2 | −6.6 ± 3.8 | −10.8 | −21.1 ± 9.7 | 501 |
+| 15 fs | −41.5 ± 7.0 | −22.4 ± 5.7 | −19.0 ± 4.8 | −24.7 | −31.8 ± 9.0 | 500 |
+| 16 fs | −41.8 ± 7.6 | −19.7 ± 4.3 | −22.1 ± 5.1 | −22.9 | −32.3 ± 10.9 | 502 |
+| 32 fs | −73.9 ± 10.5 | −49.2 ± 6.5 | −24.7 ± 6.2 | −48.1 | −52.2 ± 12.6 | 499 |
+| 64 fs | −137.1 ± 25.3 | −123.1 ± 12.4 | −14.0 ± 17.8 | −124.0 | −96.3 ± 30.2 | 496 |
+| 1 fs, predicts the change of momentum | +41.6 ± 11.7 | +24.7 ± 8.8 | +16.9 ± 4.9 | +21.1 | +64.2 ± 20.9 | 500 |
+
+Every model has at least 96.8% of its rollouts intact at 180 fs (limit 90%). Over all rollouts that are numbers the totals differ from the table by less than 1 K, except 32 fs (−81.6 K at 192 fs against −78.6 K) and 64 fs (−114.1 K against −147.2 K at 192 fs).
+
+- **The energy does not behave like the bond error.** R15 found the bond-length error at about 180 fs nearly the same for every step from 1 to 16 fs. The energy is not: the 1 fs model has gained 25 K, the 4 fs model has neither gained nor lost (+0.2 ± 6.5 K), the models from 8 to 16 fs have lost 26 to 42 K, the 32 fs model 74 K and the 64 fs model 137 K.
+- **The change is steady in time** (straight line through each model's total over the whole rollout): +12 K per 100 fs at 1 fs, 0 at 4 fs, −13 to −23 K per 100 fs from 8 to 16 fs, −38 at 32 fs, −73 at 64 fs. Per step of the model: +0.12 K (1 fs), 0.00 (4 fs), −1.3 (8 fs), −2.0 (9 fs), −2.3 (11 fs), −1.5 (12 fs), −3.3 (15 fs), −3.6 (16 fs), −12 (32 fs), −47 (64 fs).
+- **Where the energy goes.** From 8 to 16 fs both parts are below the truth (motion −17 to −25 K, arrangement −7 to −22 K), so energy is lost and not moved from one form to the other, as in R08. At 64 fs nearly all of the loss is energy of motion (−123 of −137 K). The 1 fs model gains in both parts.
+- **Mean and median** (rule written beforehand). The rule flags the 4 fs model (mean +0.2, median −0.7: both at zero, nothing to read into it) and the 12 fs model (mean −25.8 K, median −10.8 K). In every model that loses energy the median is smaller in size than the mean (8 fs −14.6 against −26.4 at 176 fs; 9 fs −28.9 against −40.9; 32 fs −48.1 against −78.6): a minority of rollouts lose much more than the typical one, and the typical rollout loses about a half to three quarters of the mean. A single rollout's own total differs from the truth by 64 K (1 fs) to 121 K (15 and 16 fs) in size at 180 fs, so no model keeps the energy of a single rollout, also not the 4 fs model (82 K); it only keeps it on average.
+
+Predictions:
+1. **Held.** 8 fs: −27.5 ± 5.1 K (below −10 K).
+2. **Failed.** Six of the seven models from 4 to 16 fs are below zero beyond; the 4 fs model is at +0.2 ± 6.5 K.
+3. **Held.** 32 minus 8: −46.4 ± 9.3 K; 64 minus 8: −109.6 ± 23.5 K.
+4. **Failed.** The 4 fs model has not lost energy (+0.2 K); among the six from 8 to 16 fs the largest loss (41.8 K) is 1.6 times the smallest (25.8 K).
+5. **Held.** 8 fs: energy of motion −17.1 of −27.5 K.
+6. **Failed, by the rule written beforehand: the 12 fs model differs from its neighbours, and in the direction opposite to R15's hypothesis.** 12 fs minus the mean of 9 and 15 fs: +15.4 ± 6.2 K (never-seen molecules: +11.8 ± 10.7 K, not beyond). The model whose step is in line with C-H has lost 15 K less than the two beside it. See "Looked at after the result" for why this cannot be put down to the step being in line.
+7. No expectation was stated. 1 minus 8: +52.9 ± 6.6 K: the 1 fs model has not lost energy at all, it has gained.
+
+The step and the energy (rule written beforehand): the slope of the totals at 180 fs against the step from 4 to 16 fs is −2.90 ± 0.69 K per fs of step (never-seen molecules −3.1 ± 1.1), beyond zero. **By the rule: the loss grows with the step in this range**, by 34.8 ± 8.2 K along the line from 4 to 16 fs. So "a longer step costs nothing up to 16 fs", which the bond error suggested, does not hold for the energy on these seven models. As written beforehand: one trained model per step length; this weakens the claim, it does not settle anything.
+
+The two 1 fs models: the one that predicts the change of momentum has gained more than the one that predicts the momentum (+16.2 ± 7.6 K, beyond; never-seen +29.9 ± 13.0 K).
+
+### Looked at after the result (not on the card beforehand; description only)
+
+From the per-molecule sums in the result file, with the molecules drawn together (the program's own differences are reproduced exactly this way):
+- The step lengths fall into two groups that the card did not foresee. 8 and 12 fs: −27.5 and −25.8 K. 9, 11, 15 and 16 fs: −40.9, −41.6, −41.5, −41.8 K. Within each group the differences are within their uncertainty (12 minus 8: +1.7 ± 6.7 K; 11 minus 9: −0.7 ± 7.0; 15 minus 9: −0.6 ± 6.9; 16 minus 15: −0.3 ± 5.9). Between the groups: +14.8 ± 3.9 K, of which +11.0 ± 2.4 K is energy of the arrangement and +3.8 ± 2.5 K energy of motion.
+- 9 minus 8: −13.4 ± 5.5 K. Two models whose steps differ by 1 fs, neither in line with any bond, differ by as much as the 12 fs model differs from its neighbours. So prediction 6's failure is not evidence that being in line with C-H matters: the 8 fs model shows the same smaller loss. With one trained model per step length the plain candidate is a difference between training runs, which the uncertainty (molecules only) does not cover. Nothing here can tell that apart from a real effect of the step.
+- Without the 4 fs model the trend is not beyond zero: slope over the six models from 8 to 16 fs −1.06 ± 0.81 K per fs. The trend from 4 to 16 fs rests on the 4 fs model. In plain words: about zero at 4 fs, a loss of 26 to 42 K from 8 to 16 fs without a clear order inside that range.
+- A reading that fits, not shown here: two things act on the energy in opposite directions. Mistakes without a repeatable part add energy (R08's controls showed that), and a model that predicts the average of what could happen takes energy out. Many short steps would let the first win (1 fs gains), few long steps the second (8 fs and longer lose), and near 4 fs they cancel for this recipe. Testing it needs models between 1 and 8 fs and more than one training run each.
+
+### Error against how far a bond is stretched (12 fs model, all 42 molecules)
+
+Graph: `r16_error_against_bond_stretch.png`.
+
+| Kind of bond | After one step: slope | After 10 steps: slope | After 10 steps: swing | After 10 steps: in step |
+|---|---|---|---|---|
+| C-H | −0.0037 ± 0.0008 | −0.066 ± 0.010 | 1.003 ± 0.006 | 0.931 ± 0.008 |
+| N-H | −0.012 ± 0.006 | −0.139 ± 0.031 | 0.994 ± 0.015 | 0.866 ± 0.027 |
+| O-H | +0.005 ± 0.035 | −0.282 ± 0.054 | 1.38 ± 0.28 | 0.519 ± 0.134 |
+| between heavier atoms | −0.0028 ± 0.0007 | −0.072 ± 0.011 | 0.995 ± 0.007 | 0.934 ± 0.009 |
+
+- After one step the error does not depend on where the bond is in its swing (slopes of a few thousandths), which agrees with R15.
+- After 10 steps the mean error leans against the stretch: when the true bond is stretched the model's bond is on average too short, when it is squeezed too long, and the size of the error is about twice as large at the ends of the swing as in the middle (C-H: 0.015 Å near the usual length, 0.028 Å at ±0.11 Å).
+- The bonds do not swing less (swing 1.00 for C-H, N-H and the heavier bonds). What has dropped is how far the model's swing is in step with the true one (C-H 0.93, N-H 0.87, O-H 0.52). The simplest reading is that the model's bonds keep the size of their swing and drift out of time with the true bonds; the lean and the larger error at the ends follow from that by themselves. A mix of a slightly smaller swing and unrelated error of exactly the size that makes up for it would give the same three numbers, so this is the simplest reading and not a proof.
+- Across the models, after 10 steps the C-H slope grows from −0.001 (1 fs) and −0.006 (4 fs) to −0.030 (8 fs), −0.066 (12 fs) and −0.111 (16 fs), with the swing between 0.99 and 1.01 in every model. Ten steps are a different length of time in each model, so this is the same drift seen at 10, 40, 80, 120 and 160 fs.
+
+Predictions: 8 **held** (−0.0037, inside ±0.02; a check, nearly known). 9 **failed**: the C-H swing is 1.003 ± 0.006, not below 1; as written, this says nothing on whether the bonds swing less, though here the value itself is at 1. 10 **failed**: O-H slope minus C-H slope after one step +0.009 ± 0.035.
+
+### Error by type of bond (12 fs model, all 42 molecules)
+
+Graph: `r16_error_by_type_of_bond.png`. The 14 types with values from at least 8 molecules, after 10 steps (Å): O2-H1 0.0561 ± 0.0171; N3-H1 0.0285; O2-C4 0.0235; N3-C4 0.0230; C3-H1 0.0217; N3-N2 0.0209; C4-C4 0.0207; O2-C3 0.0205; C4-H1 0.0196; C4-C3 0.0193; C3-C3 0.0192; N3-C3 0.0178; N2-C3 0.0167; O1-C3 0.0167.
+
+- The hydrogen on an oxygen (O2-H1) is the hardest type by a factor of two after 10 steps and of two to four after one step (0.0175 Å against 0.004 to 0.009 Å for the others). Next come the bonds at an oxygen with two neighbours and at a nitrogen with three (O2-C4, N3-C4, N3-H1); the easiest are C=O (O1-C3) and C-H on a carbon with four neighbours.
+- Predictions: 11 **held** (O2-H1). 12 **held**: rank correlation between how common a type is in training and its one-step error −0.75 over 14 types (after 10 steps −0.48; at 180 fs −0.26). For the models from 8 to 32 fs it is −0.57 to −0.75; for the two 1 fs models it is 0.0 and for 4 fs −0.14, so it is not a property of the data alone. As written beforehand it does not show that rarity is the cause, and the counts of rare types are rough. 13 **failed**: C3-H1 minus C4-H1 after 10 steps +0.0021 ± 0.0035 Å; no difference seen between the two kinds of C-H.
+
+### The first bond to break (all eleven models together)
+
+95 of 5,544 rollouts were not intact at their end; none stopped being a number. The first bond to go: O-H 83, bonds between heavier atoms 8 (each to an oxygen with two neighbours: O2-C3 4, O2-C4 4), N-H 3, C-H 1. O-H bonds are 63 of the 2,916 bonds.
+- Predictions: 14 **held** (bonds to hydrogen: 87 of 95, against 39.7% of all bonds). 15 **held** (O-H and N-H: 86 of 95, against 6.1% of all bonds).
+- **What limits this:** 78 of the 95 rollouts belong to two molecules, both never seen in training: molecule 4643 (42 rollouts, in all eleven models, from all three of its starts, typically within 35 fs) and molecule 8824 (36 rollouts, in ten models, from one of its starts). 88 of the 95 are in never-seen molecules. 13 molecules hold an O-H bond; in 11 of them it almost never comes apart. So the finding is "when a rollout comes apart it is the O-H bond of one of two unseen molecules", in every model, and not yet "O-H bonds in general break first".
+
+### Score
+
+Held: 1, 3, 5, 8, 11, 12, 14, 15. Failed: 2, 4, 6, 9, 10, 13. No expectation: 7. The failures of 2 and 4 are one fact (the 4 fs model keeps its energy on average); the failure of 6 is the two groups of step lengths; 9 is the finding that the bonds do not swing less.
+
+### What this means for the thread
+
+- R15's hypothesis (errors add up when the step is as long as one swing) finds no support in the energy either: the model in line with C-H is not worse than its neighbours, it has lost less, and so has the 8 fs model that is in line with nothing.
+- Three things came out that were not asked for and are leads, not results: the energy change at equal time passes through zero near a step of 4 fs while the bond error does not care about the step up to 16 fs; the bond error after many steps is a drift out of time and not a loss of swing; the O-H bond is by far the hardest bond and the one that breaks, with the evidence for breaking resting on two unseen molecules.
+- Limits that apply to all of it: one trained model per step length, 42 molecules, 300 fs.
+
+## Next
+
+Lauren asked for this thread to be closed with this run. Not started and waiting for her word: models between 1 and 8 fs with more than one training run each (where does gain turn into loss, and is the difference between the two groups of step lengths a difference between training runs?); more molecules with O-H bonds (does the O-H bond break in general, or in these two molecules?).
