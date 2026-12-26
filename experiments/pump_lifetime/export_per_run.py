@@ -36,6 +36,7 @@ def main(exact_path, pump_path, result_path, out_path):
     ext = lambda v: np.concatenate([v, np.stack([v @ w for w in W.values()], -1)], -1)  # noqa: E731
     names = P.NAMES + list(W.keys())
     assert names == res["names"]
+    assert [str(x) for x in z["runs"]] == [str(x) for x in e["runs"]], "the pump file and the exact file do not hold the same runs in the same order"
     diff = z["model_next"] - z["exact_next"]
     measured = np.empty((B, d)); pump = np.empty((B, d))
     for b in range(B):
@@ -46,14 +47,16 @@ def main(exact_path, pump_path, result_path, out_path):
     G = P.gain(P.corr_runs(P.centre_runs(X, energy), res["headline_lag"]).mean(0), res["headline_lag"])
     predicted = pump @ G.T
     measured, pump, predicted = ext(measured), ext(pump), ext(predicted)
-    # the means over runs must be the numbers of result.json
+    # the means over runs must be the numbers of result.json, property by property, and so must the spread
+    # of the measured error between runs (a rollout paired with another run's exact mean would change it)
     head = res["predicted_bias_from_fluctuations"][str(res["headline_lag"])]["value"]
-    for label, arr, ref in (("measured", measured, res["measured_bias"]["value"]), ("pump", pump, res["pump_per_step"]["value"]),
-                            ("predicted", predicted, head)):
-        worst = max(abs(arr[:, j].mean() - ref[n]) for j, n in enumerate(names))
-        scale = max(abs(ref[n]) for n in names)
-        print(f"{label}: largest difference between the mean over runs and result.json {worst:.2e} (largest value {scale:.3g})")
-        assert worst <= 1e-8 * max(scale, 1.0), f"{label} does not reproduce result.json"
+    se = measured.std(0, ddof=1) / np.sqrt(B)
+    for label, got, ref in (("measured", measured.mean(0), res["measured_bias"]["value"]), ("pump", pump.mean(0), res["pump_per_step"]["value"]),
+                            ("predicted", predicted.mean(0), head), ("spread of measured between runs", se, res["measured_bias_se_over_runs"])):
+        ref = np.array([ref[n] for n in names])
+        worst = float(np.max(np.abs(got - ref) / np.maximum(np.abs(ref), 1e-12)))     # NaN anywhere makes this NaN
+        print(f"{label}: largest difference from result.json, as a share of the value: {worst:.2e}")
+        assert worst <= 1e-6, f"{label} does not reproduce result.json"
     json.dump({"names": names, "runs": [str(r) for r in e["runs"]], "total_energy_eV": energy.tolist(), "measured": measured.tolist(),
                "pump": pump.tolist(), "predicted": predicted.tolist(), "headline_lag": res["headline_lag"]}, open(out_path, "w"))
     print(f"written {out_path}")
