@@ -1,6 +1,6 @@
 # R16: do the step models keep the energy, and which bonds do they get wrong?
 
-Status: approved by Lauren on 26 Dec 2026 ("yep run it and then we can close this finally", in answer to "Want me to write the energy and temperature measurement for the eleven models, have it reviewed, and run it on torrnode7 from the saved rollouts?"). Added by her the same day: "could we plot error again distance bond length" and "can we look at error by bond". Card, code and tests written on 26 Dec before any number of R16 existed. **Not yet reviewed, not yet run.**
+Status: approved by Lauren on 26 Dec 2026 ("yep run it and then we can close this finally", in answer to "Want me to write the energy and temperature measurement for the eleven models, have it reviewed, and run it on torrnode7 from the saved rollouts?"). Added by her the same day: "could we plot error again distance bond length" and "can we look at error by bond". Card, code and tests written on 26 Dec before any number of R16 existed; changed the same day after the first review (see Review), still before any number. **Not yet run.**
 
 **Why this exists.** R15 asked one narrow question (does the error add up when a model's step is as long as one swing of a bond?) and measured it on bond lengths only. The answer was "not seen". Before the thread is closed, the same eleven models are read once more for the quantities that matter in use: the energy and the temperature. Two things R15 turned up on the way are looked at as well, because they may be worth more than the question that was asked: the kind of bond matters a great deal (O-H worst, then N-H, then C-H), and the error at equal time is nearly the same for every step from 1 to 16 fs.
 
@@ -16,68 +16,77 @@ No model is run and nothing is trained. Everything is read from what is stored:
 - R15's runs of the eleven models of `experiments/R12/card.md` (steps 1, 4, 8, 9, 11, 12, 15, 16, 32, 64 fs predicting the momentum, and a 1 fs model predicting the change of momentum): single steps from true states, and rollouts of 300 fs started from the true states 0, 3, 6 and 9 fs after each start (504 rollouts per model).
 - R14's true paths: exact dynamics with PET-MAD 1.0.0 (the potential the training data was made with), stored every 1 fs.
 
-**Tested on:** R04's 126 organic starts: 63 states of 21 molecules the models were trained on and 63 states of 21 molecules they never saw (42 molecules). Every number is given over all 42 molecules (the reading) and over the 21 never seen (beside it).
+**Tested on:** R04's 126 organic starts: 63 states of 21 molecules the models were trained on and 63 states of 21 molecules they never saw (42 molecules). The energy, the stretch and the error by type are given over all 42 molecules (the reading) and over the 21 never seen (beside it). The first bond to break and the rank correlation of prediction 12 are given over all 42 only.
 
-**Energy** (needs graphics cards: the potential energy of every state read is computed with PET-MAD). For every model and every state read (every step; for the two 1 fs models every 4th step): energy of motion, energy of the arrangement, and their sum, each minus the same for the true state at the same time. Unit as in R08: energy per atom divided by 1.5 kB, which reads in kelvin; "energy of motion minus truth" is then the error of the temperature. Exact dynamics keeps the sum, so "total minus truth" is what the model has gained (above zero) or lost (below zero). The reading is over the rollouts that are still intact at that step by R15's rule (every bond within 0.5 Å of its true length so far); all rollouts whose state is a number are given beside it. About 65,000 true states and 200,000 states of the models.
+**Energy** (needs graphics cards: the potential energy of every state read is computed with PET-MAD). For every model and every state read (every step; for the two 1 fs models every 4th step): energy of motion, energy of the arrangement, and their sum, each minus the same for the true state at the same time. Unit as in R08: energy per atom divided by 1.5 kB, which reads in kelvin; "energy of motion minus truth" is then the error of the temperature. Exact dynamics keeps the sum, so "total minus truth" is what the model has gained (above zero) or lost (below zero). The reading is the mean pooled over the atoms of the rollouts that are still intact at that step by R15's rule (every bond within 0.5 Å of its true length so far); all rollouts whose state is a number are given beside it. "Intact" looks at bond lengths only, so a rollout with sound bonds and wild momenta counts as intact; for that reason the median over the rollouts and the largest single rollout are given beside every pooled mean. About 65,000 true states and 200,000 states of the models.
 
-**Stretch** (processors only). Stretch of a bond at a moment = its true length at that moment minus its usual length (the mean of its true length over the whole true path). Against it, the model's error at that same moment (model length minus true length): after one step from a true state, and after 10 steps of a rollout. Per kind of bond, in bins of the stretch: the mean error with its sign and its typical size. Three numbers per kind sum it up:
+To compare models with each other they are read at one time, 180 fs. A model with a state at 180 fs (1, 4, 9, 12, 15 fs) is read there. A model without one is read on the straight line between its two states on either side: 8 fs between 176 and 184 fs, 11 fs between 176 and 187 fs, 16 fs between 176 and 192 fs, 32 fs between 160 and 192 fs, 64 fs between 128 and 192 fs. Differences between models are given with the molecules drawn together for both models, so that the uncertainty of the difference is right. The sums per molecule behind every pooled value are written into the result file, so that any other difference can be given its uncertainty later without a graphics card.
+
+**Stretch** (processors only). Stretch of a bond at a moment = its true length at that moment minus its usual length (the mean of its true length over the whole true path). Against it, the model's error at that same moment (model length minus true length): after one step from a true state, and after 10 steps of a rollout (rollouts intact at step 10). Per kind of bond, in bins of the stretch: the mean error with its sign and its typical size, for all moments and separately for the moments at which the true bond is getting longer and getting shorter. Three numbers per kind sum it up:
 - slope of error against stretch. 0: the error does not lean with the stretch. −0.1: for every 0.01 Å the true bond is stretched the model's bond is 0.001 Å too short. −1: the model's bond has nothing left to do with the true swing.
-- swing: the spread of the model's stretch over the spread of the true stretch. Below 1: the model's bond swings less than the true one.
-- in step: how closely the model's stretch follows the true one from moment to moment (1: exactly, 0: no relation). slope + 1 = swing × in step, so the two say which of "swings less" and "swings out of step" the slope comes from.
+- swing: the spread of the model's stretch over the spread of the true stretch. Below 1: the model's bond swings less than the true one. This reads one way only: errors that do not follow the stretch add to the model's spread, so a swing of 1 or above does not show that the bond swings as much as the true one.
+- in step: how closely the model's stretch follows the true one from moment to moment (1: exactly, 0: no relation). slope + 1 = swing × in step.
 
-**Type of bond** (processors only). Types as in R14: the two elements, each with its number of bonded neighbours (C4-H1: a hydrogen on a carbon with four neighbours; C3-H1: on a carbon with three). Per type: typical error after one step, after 10 steps and about 180 fs into a rollout, with the number of bonds and molecules; and how often the type occurs among the bonds of the 83,996 training frames (`data/organic_steps/organic8/train.xyz`; every step length was trained on the same molecules, so one file stands for all).
+**Type of bond** (processors only). Types as in R14: the two elements, each with its number of bonded neighbours (C4-H1: a hydrogen on a carbon with four neighbours; C3-H1: on a carbon with three). Per type: typical error after one step, after 10 steps and about 180 fs into a rollout (the whole number of steps closest to 180 fs, the earlier one if two are as close), with the number of bonds and molecules; the error of C3-H1 minus that of C4-H1 with the molecules drawn together; and how often the type occurs among the bonds of the 83,996 training frames (`data/organic_steps/organic8/train.xyz`; every step length was trained on the same molecules, so one file stands for all).
 
-**Breaking** (processors only). For every rollout that is not intact at its end: the first step at which a bond is more than 0.5 Å from its true length, and which bond is furthest off there.
+**Breaking** (processors only). For every rollout that is not intact at its end: the first step at which a bond is more than 0.5 Å from its true length, and which bond is furthest off there. Rollouts whose state stopped being a number are counted apart and name no bond.
 
 **How it is kept fair.** Same true states, start times and total time for every model. The ten models that predict the momentum are compared with each other; the 1 fs model that predicts the change of momentum only with the 1 fs model that predicts the momentum (Lauren, 8 Dec: models that do not predict the same thing are not compared).
 
 ## What is already known (so that it is not passed off as a prediction)
 
-- R15: by kind, the error is O-H > N-H > C-H at every step length; the 23 fastest C-H bonds (17 of them on a carbon with three neighbours) are harder in every model; the bond error at about 180 fs is nearly the same from 1 to 16 fs and larger at 32 and 64 fs; in the C-H bonds the part of the one-step error that depends on the place in the swing is 0.0002 Å of 0.004 Å.
+- R15: by kind, the error is O-H > N-H > C-H at every step length; the 23 fastest C-H bonds (17 of them on a carbon with three neighbours) are harder in every model; the bond error at about 180 fs is nearly the same from 1 to 16 fs and larger at 32 and 64 fs; in the C-H bonds the part of the one-step error that depends on the place in the swing is 0.0002 Å of 0.004 Å. With a C-H swing of about 0.05 Å that already bounds the one-step slope of C-H to a few thousandths.
 - R08 (our earlier 8 fs model, same recipe, other training files): at 192 fs the total energy was 47 K per atom below the truth on trained-on molecules and 29 K below on never-seen ones; 36 of the 47 K were energy of motion.
 - R08 also measured the true paths themselves: with their 0.25 fs steps the total energy of a single start wanders (typical start 0.43 K, worst 3.7 K, 61 of 126 starts above 0.5 K) but the pooled total does not drift (constant to 0.1 K).
 
 ## Predictions (Claude's, written 26 Dec before any number of R16)
 
-"Beyond" means by more than twice the uncertainty. All on all 42 molecules, rollouts intact at that step, at the state closest to 180 fs, unless said otherwise.
+"Beyond" means by more than twice the uncertainty. Energy: all 42 molecules, rollouts intact at that step, each model at 180 fs as described above.
 
 Energy
 1. The 8 fs model has lost energy: total minus truth below −10 K per atom. 80%. (Close to a repeat of R08.)
 2. All seven models from 4 to 16 fs are below zero, each beyond. 65%.
-3. The 32 fs and the 64 fs model have each lost more than the 8 fs model. 60%.
-4. Among the seven models from 4 to 16 fs the largest loss is less than twice the smallest. 45%.
-5. In the 8 fs model more than half of the change of the total is energy of motion. 65%.
-6. The model in line with C-H is no different in energy: the 12 fs model's total minus truth at 180 fs, minus the mean of the 9 fs and 15 fs models', is not beyond zero. 80%. (R15's question, asked of the energy. The three models all have a state at exactly 180 fs.)
-7. The 1 fs model against the 8 fs model: no expectation (50% that its loss at 180 fs is the smaller one). Its 180 small steps could add up to more or to less.
+3. The 32 fs and the 64 fs model have each lost more than the 8 fs model: the differences "32 minus 8" and "64 minus 8" are each below zero, beyond. 60%.
+4. The seven models from 4 to 16 fs have all lost energy, and the largest loss is less than twice the smallest. 45%. Read on the values as they are; failed if any of the seven has gained.
+5. In the 8 fs model more than half of the change of the total is energy of motion. 65%. Read on the values as they are; failed unless the total and the energy of motion are both below zero.
+6. The model in line with C-H is no different in energy: the 12 fs model's total minus truth, minus the mean of the 9 fs and 15 fs models', is not beyond zero. 80%. (R15's question, asked of the energy. The three models all have a state at exactly 180 fs.)
+7. The 1 fs model against the 8 fs model ("1 minus 8"): no expectation (50% that it is above zero, which means the 1 fs model has lost less). Its 180 small steps could add up to more or to less.
 
 Stretch (12 fs model)
-8. C-H, one step: the slope is between −0.02 and +0.02. 70%. (R15 found almost no dependence on the place in the swing for C-H.)
-9. C-H, after 10 steps: the swing is below 1, beyond. 65%. (If the models lose energy, the bonds should swing less.)
-10. O-H, one step: the slope is more negative than the C-H slope, beyond (uncertainties combined as if independent). 60%.
+8. C-H, one step: the slope is between −0.02 and +0.02. 85%. Nearly known from R15 (above); kept as a check of the new code against the old result.
+9. C-H, after 10 steps: the swing is below 1, beyond. 55%. (If the models lose energy, the bonds should swing less.) If the swing is not below 1 beyond, there is no reading either way.
+10. O-H, one step: the slope is more negative than the C-H slope, beyond (the two uncertainties combined as if independent). 60%.
 
-Type of bond (12 fs model, types held by at least 8 molecules)
+Type of bond (12 fs model, types with values from at least 8 molecules)
 11. After 10 steps, the type with the largest error has its hydrogen on an oxygen or a nitrogen. 80%. (Nearly known from R15's kinds.)
-12. Rare types are harder: across the types, the rank correlation between "how many of 1,000 training bonds" and the one-step error is below zero. 60%. It would not show that rarity is the cause: the common types are also the C-H types.
-13. Hydrogens on a carbon with three neighbours (C3-H1) have a larger error after 10 steps than hydrogens on a carbon with four (C4-H1), beyond. 50%.
+12. Rare types are harder: across the types, the rank correlation between "how many of 1,000 training bonds" (a type that the training frames do not hold: 0) and the one-step error is below zero. 60%. Read on the value as it is; no reading with fewer than 4 types. It would not show that rarity is the cause: the common types are also the C-H types.
+13. Hydrogens on a carbon with three neighbours (C3-H1) have a larger error after 10 steps than hydrogens on a carbon with four (C4-H1): the difference is above zero, beyond (molecules drawn together). 50%.
 
-Breaking (all eleven models together)
-14. Bonds to hydrogen are 40% of the bonds; they are more than 40% of the first bonds to break. 70%.
-15. O-H and N-H are 6% of the bonds; they are more than 20% of the first bonds to break. 55%.
+Breaking (all eleven models together; only rollouts that came apart with a bond named)
+14. Bonds to hydrogen (C-H, N-H, O-H) are about 40% of all bonds (the program gives the exact share); they are a larger share than that of the first bonds to break. 70%.
+15. O-H and N-H together are about 6% of all bonds; they are more than 20% of the first bonds to break. 55%.
 
 ## How the results are read (written before any result)
 
-- A difference counts only beyond twice its uncertainty. Uncertainty: the 42 molecules are drawn again with replacement (1,000 drawings, seed 0, as R15); the spread of the number over the drawings.
+- A difference counts only beyond twice its uncertainty. Uncertainty: the 42 molecules are drawn again with replacement (1,000 drawings, seed 0, as R15); the spread of the number over the drawings. For a difference between two models or two types of bond, the molecules are drawn together for both.
 - A stretch bin or a type of bond is read only if at least 8 molecules hold values in it (R15's limit). Below that it is listed and not interpreted.
-- Energy, check on the true path first, before any model is read. Limits set from what R08 measured (above), not from R16's numbers: a start whose true total energy changes by 10 K or more at any time read is left out for every model and listed; if more than 5 starts are left out, or if the pooled true total moves by 0.5 K or more at any time read, the energy result is not to be read (the program ends with exit code 1 and writes "FAIL"). The wandering of single starts is reported: a change of a model's energy of that size cannot be told from none.
+- A model's energy at a time is read only if at least 90% of its rollouts are intact there (R15's limit); below that it is given and marked.
+- Mean and median: the pooled mean is the reading. If at the state nearest to 180 fs the mean and the median over the rollouts differ in sign, or the mean is more than twice the median in size, a few rollouts carry the mean; that is said, and the median is quoted beside it.
+- Energy, check on the true path first, before any state of a model is sent to PET-MAD. Limits set from what R08 measured (above), not from R16's numbers: a start whose true total energy changes by 10 K or more at any time read is left out for every model and listed; if more than 5 starts are left out, or if the pooled true total moves by 0.5 K or more (up or down) at any time read, the check has failed: the program stops there with exit code 3, and there is no energy result. The wandering of single starts is reported: a change of a model's energy of that size cannot be told from none.
 - A state of a model with an atom further than 50 Å from where it started is not sent to PET-MAD (the molecule has flown apart); such states are counted per model.
-- Prediction 6: "held" if the statistic is within twice its uncertainty of zero; it is then also said how large a difference would have shown (twice the uncertainty), because "not seen" only means "smaller than that".
-- Breaking: R15 had 5 to 16 rollouts per model that were not intact at the end, so the counts per model are small. They are added over the eleven models and read as a description; the same start can come apart in several models and is then counted several times.
-- Bond types of the training frames come from single frames (a bond stretched beyond the rule's distance in a frame is missed in that frame). Atoms left without any bond are counted as a check on this.
-- What would change the plan for a paper: if the energy lost at equal time is as flat from 4 to 16 fs as the bond error was, "a longer step costs nothing up to 16 fs" holds for a quantity that matters, and the step-length study stands on two legs. If the loss grows with the step inside that range, the flat bond error was hiding it and the claim has to be dropped. If the first bonds to break are mostly hydrogens on oxygen and nitrogen, a method aimed at those bonds has a clear target.
+- Prediction 6: "held" if the statistic is within twice its uncertainty of zero. Written beforehand: this means something only if twice the uncertainty is at most 5 K (about a tenth of R08's loss). If it is larger the result is "held, but loose": a difference of that size could be there unseen.
+- The step and the energy, which is what a paper would rest on. Statistic: the trend with the step, the slope of the straight line through the seven models' totals at 180 fs against the step length (4 to 16 fs), and the change along that line from 4 to 16 fs (slope × 12 fs), with the molecules drawn together for all seven.
+  - "No trend seen": the slope is within twice its uncertainty of zero. I then say how large a change from 4 to 16 fs would have shown (twice its uncertainty) and call the result tight only if that is less than half of the mean loss of the seven models.
+  - "The loss grows with the step": the slope is below zero, beyond. "The loss shrinks with the step": above zero, beyond.
+  - In every case: there is one trained model per step length. The uncertainty covers the choice of molecules, not the luck of a training run, and seven models can line up by that luck. So this can support or weaken "a longer step costs nothing up to 16 fs"; it cannot settle it. Settling it would take several training runs per step length.
+- Breaking: R15 had 5 to 16 rollouts per model that were not intact at the end, so the counts per model are small. They are added over the eleven models and read as a description without an uncertainty; the same start can come apart in several models and is then counted once for each. If most of the first bonds to break are hydrogens on oxygen and nitrogen, a method aimed at those bonds has a clear target; that would be a lead to follow, not a result.
+- Bond types of the training frames come from single frames (a bond stretched beyond the rule's distance in a frame is missed in that frame), each pair of atoms at the distance of its nearest periodic copy. Atoms left without any bond are counted as a check on this.
 
 ## Checks
 
-- The tests of the code (`checks/test_steps_energy.py`, 66 checks on made-up molecules and models with known answers; no model, no PET-MAD): energies by hand under a potential that the made-up true path obeys; the 1 fs model read at the right steps; rollouts that came apart, stopped being numbers or flew off; the check on the true path (a start that is left out, a start that wanders and stays, a drift that fails); stretch bins, slope, swing and in step by hand; types, the first bond to break, the bond types of frames (also a molecule written across the edge of its box); the real worker processes in their made-up-potential mode; the program itself on files in the real layout, and its refusals.
+- The tests of the code (no model, no PET-MAD):
+  - `checks/test_steps_energy.py`, 78 checks on made-up molecules and models with known answers: energies by hand under a potential that the made-up true path obeys; the limits pinned to the values on this card; the check on the true path (five starts left out pass, six fail and nothing more is sent; a start that wanders and stays; a drift up or down fails); the median; the value at a time between two states; stretch bins, slope, swing and in step by hand; types, the first bond to break, the bond types of frames (a molecule across the edge of its box, and one longer than half its box); the real worker processes in their made-up-potential mode; the program's refusals.
+  - `checks/test_steps_energy_world.py`, 82 checks on a second made-up world built like the real files (molecules of 3 to 8 atoms stored with empty places, moving heavy atoms, O-H, N-H, C-H and heavier bonds, all eleven models, rollouts that stop being numbers, come apart, fly off, or keep sound bonds with wild momenta): every energy number, every comparison at 180 fs, the trend, every stretch table, every type and every rollout that came apart, against plain loops written from this card's words; and the program from start to end with the real worker processes on a true path that keeps its energy.
 - Every R15 run used must have passed its own checks; the true-path file must have passed its check against R04.
 - Energy: the check on the true path above.
 
@@ -88,11 +97,12 @@ Breaking (all eleven models together)
 - 42 molecules; O-H and N-H bonds are few (63 and 114 bond-states in 13 and 19 molecules), so their numbers are loose.
 - One trained model per step length (one seed). A difference between two step lengths can be the step or the luck of one training run; the uncertainty covers the choice of molecules only.
 - The stretch is measured from the bond's own mean length on the true path, not from a rest length.
+- The 32 and 64 fs models are read at 180 fs on a straight line across one of their steps (32 and 64 fs long); their value there is coarser than that of the short-step models.
 
 ## Code and commands
 
 - `eval/steps_energy_organic.py` (new): `--what bonds` and `--what energy`. Uses R15's analysis code for the bonds, the errors and the drawings (`eval/steps_analyse_organic.py`), and R04's pool of PET-MAD workers (`eval/rollout_error_organic.Exact`, `eval/petmad_worker.py`).
-- `checks/test_steps_energy.py` (new), `scripts/run_steps_energy.sh` (new).
+- `checks/test_steps_energy.py`, `checks/test_steps_energy_world.py` (new), `scripts/run_steps_energy.sh` (new).
 
 On torrnode7, from `/storage3/lauren/code/jepa`:
 ```
@@ -100,10 +110,28 @@ bash scripts/run_steps_energy.sh selftest
 bash scripts/run_steps_energy.sh bonds                 # processors; results/eval/r16/steps_bonds.json
 bash scripts/run_steps_energy.sh energy <free cards>   # in a tmux session; results/eval/r16/steps_energy.json
 ```
+The energy stage reads PET-MAD from the node's Hugging Face cache without downloading, and gives its workers a cache folder of their own (`results/eval/r16/pet_mad_cache/<node>`) so that the file pet_mad rewrites at every start is not the one shared by the user's other PET-MAD jobs.
+
+Where each prediction is read. `E` = `steps_energy.json`, `B` = `steps_bonds.json`.
+- 1, 2, 5: `E: compared_at_one_time.models[<model>].by_molecules["all molecules"]` (`total_minus_truth_K`, `kinetic_minus_truth_K`, each with value and uncertainty); the share of rollouts intact beside it.
+- 3, 7: `E: compared_at_one_time.differences` (first minus second, `value_K`, `uncertainty_K`).
+- 4 and the trend: `E: compared_at_one_time.trend_with_the_step.by_molecules["all molecules"]` (`largest_loss_K`, `smallest_loss_K`, `slope_K_per_fs`, `change_over_the_range_K`, `mean_of_the_models_K`, with uncertainties).
+- 6: `E: step_in_line_against_its_neighbours.by_molecules["all molecules"]`.
+- 8, 9, 10: `B: models["12 fs"].error_against_stretch["all molecules"][<set of moments>][<kind>]["all moments"]` (`slope_A_per_A`, `swing_of_model_over_true`, with uncertainties).
+- 11: `B: models["12 fs"].error_by_type_of_bond.by_molecules["all molecules"][<type>].after_10_steps` (`error_A`, `molecules`).
+- 12: `B: rare_types_against_hard_types["12 fs"].one_step`.
+- 13: `B: models["12 fs"].error_by_type_of_bond.difference_of_two_types.by_molecules["all molecules"].after_10_steps`.
+- 14, 15: `B: first_bond_to_break_all_models` (`first_bond_by_kind` over their sum; `share_of_all_bonds_by_kind`).
 
 ## Review
 
-(to be filled in)
+**First review (independent agent, 26 Dec, on commit 3b7f3df; before any run): not fit to run, 2 blocking points.** The energy code, the stretch, type and breaking code and the run script showed no fault that gives a wrong number (energy and bonds agreed with the reviewer's own plain loops on a world with padded molecules of different sizes, 26 of 26 and 17 of 17 comparisons).
+- Blocking 1: the count of bond types of the training frames made a molecule whole by moving every atom to the copy nearest the first atom, which cuts a molecule longer than half its box (shown with octane in a 12 Å box) without any sign. Fixed: every pair of atoms is taken at the distance of its nearest copy; tested with octane written whole, folded and across the edge.
+- Blocking 2: four places on this card could not be scored without a choice made after seeing the numbers: "the state closest to 180 fs" is a tie for the 8 fs model; prediction 3 compared models at unequal times; differences between models had no uncertainty; the rule for the paper claim named no statistic. Fixed: all comparisons at 180 fs with the straight line between two states; differences and a trend statistic computed by the program with the molecules drawn together; the rule rewritten around that statistic and without claims that one training run per step length cannot carry.
+- Also changed after the review: the result file is written before anything is printed from it; the median over the rollouts and the largest single rollout beside every pooled mean ("intact" looks at bonds only); the energy stage reads PET-MAD from the node's Hugging Face cache offline and uses a cache folder of its own; after a failed check on the true path no state of a model is evaluated (exit code 3); a true state without an energy stops the run at once with a message; a type of bond that the training frames do not hold counts as the rarest; "far away" is a distance, not a coordinate; the per-molecule sums are written into the result; the training frames are counted first; the script refuses cards given as several words and marks a bonds run with a lock; smaller points of the card (share of intact rollouts, predictions 4, 5, 6, 8, 9, 14, 15).
+- Tests: the reviewer planted 62 faults; 43 were caught and 18 were not, because the first test world was too simple. A second test file on a world like the real files was added, and the first was extended.
+
+Second review: (to be filled in)
 
 ## Result
 

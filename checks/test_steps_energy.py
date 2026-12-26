@@ -97,6 +97,12 @@ def main():
     unit = 1.5 * se.KB * 4
     ok &= check("the masses of the energy code are those of the made-up path, and its Boltzmann constant is in eV per K",
                 se.MASS == ct.MASS and abs(se.KB - 8.617333262e-5) < 1e-15)
+    ok &= check("the limits in the code are the ones written on the card: a start is left out from 10 K, at most 5 starts, pooled change below 0.5 K, not sent beyond 50 A, read every 4 fs, compared at 180 fs, "
+                "after 10 steps, the bins of the stretch, at least 8 molecules, intact within 0.5 A, the pairs compared, the steps of the trend, the two C-H types, the step in line and its neighbours",
+                se.TRUTH_START_LIMIT_K == 10.0 and se.TRUTH_MAY_FAIL == 5 and se.TRUTH_POOLED_LIMIT_K == 0.5 and se.FAR_A == 50.0 and se.READ_EVERY_FS == 4.0 and se.AT_FS == 180.0 and se.STRETCH_AFTER_STEPS == 10
+                and se.STRETCH_EDGES_A == (-0.08, -0.05, -0.03, -0.015, -0.005, 0.005, 0.015, 0.03, 0.05, 0.08) and sa.MIN_MOLECULES == 8 and sa.BROKEN_A == 0.5 and se.LATE_FS == 180.0
+                and se.COMPARE == (("32 fs", "8 fs"), ("64 fs", "8 fs"), ("1 fs", "8 fs"), ("1 fs, predicts the change of momentum", "1 fs")) and se.TREND_STEPS == (4.0, 16.0)
+                and se.TYPE_PAIR == ("C3-H1", "C4-H1") and se.IN_LINE_ENERGY == (12.0, 9.0, 15.0, 180.0))
 
     # ================================================================ small pieces
     D5 = {"mols": np.arange(5), "draws": np.random.default_rng(0).integers(0, 5, size=(400, 5))}
@@ -116,6 +122,24 @@ def main():
                 and list(se.read_steps(12.0, 4)[1]) == [0, 1, 2, 3] and se.read_steps(64.0, 5)[0] == 1)
     ok &= check("the step closest to 180 fs: 180 of a 1 fs model, 15 of a 12 fs model, 11 of a 16 fs model (176 fs), 3 of a 64 fs model (192 fs); none if the rollout is shorter",
                 se.late_step(1.0, 301) == 180 and se.late_step(12.0, 26) == 15 and se.late_step(16.0, 19) == 11 and se.late_step(64.0, 5) == 3 and se.late_step(64.0, 3) is None)
+
+    wm_v = np.array([5.0, -1.0, 3.0, 100.0, 2.0])
+    reps = np.array([[1, 1, 1, 1, 1], [2, 0, 1, 0, 1], [0, 0, 0, 3, 0], [0, 0, 0, 0, 0], [1, 3, 0, 0, 2]])
+    hand_m = [np.median(np.repeat(wm_v, r)) if r.sum() else np.nan for r in reps]
+    got_m = se.weighted_median(wm_v, reps)
+    ok &= check(f"the median of values that count a whole number of times each is numpy's median of the values written out that often: {got_m.tolist()} (by hand {hand_m}); nothing counted: no number; "
+                f"one row alone: {float(se.weighted_median(wm_v, reps[4])):g}",
+                np.allclose(got_m[[0, 1, 2, 4]], np.array(hand_m)[[0, 1, 2, 4]]) and np.isnan(got_m[3]) and float(se.weighted_median(wm_v, reps[4])) == hand_m[4] and hand_m[0] == 3.0 and hand_m[1] == 4.0)
+    rng_m = np.random.default_rng(8)
+    vv = rng_m.normal(size=37); ww = rng_m.integers(0, 4, size=(200, 37))
+    ok &= check("the same on 200 random rows of counts over 37 values", np.allclose(se.weighted_median(vv, ww), [np.median(np.repeat(vv, w)) for w in ww]))
+    sm = {"time_fs": np.array([0.0, 8.0, 16.0]), "den": np.array([[2.0, 2.0], [2.0, 4.0], [1.0, 1.0]]), "total": np.array([[0.0, 0.0], [2.0, 8.0], [4.0, -1.0]])}
+    both = np.array([0, 1])
+    v8, u8 = se.at_time(sm, "total", 8.0, both); v10, u10 = se.at_time(sm, "total", 10.0, both); v10b, _ = se.at_time(sm, "total", 10.0, np.array([[0, 0], [1, 1], [0, 1]]))
+    ok &= check(f"a model's pooled value at a time: at a state it has (8 fs: {v8:g}, by hand (2 + 8) / (2 + 4)), and between two states on the straight line between their pooled values "
+                f"(10 fs: {v10:g}, by hand 0.75 x 10/6 + 0.25 x 3/2 from the states at {u10}); for three sets of molecules at once {np.round(v10b, 4).tolist()}; outside the rollout: none",
+                abs(v8 - 10 / 6) < 1e-12 and u8 == [8.0] and abs(v10 - (0.75 * 10 / 6 + 0.25 * 1.5)) < 1e-12 and u10 == [8.0, 16.0]
+                and np.allclose(v10b, [0.75 * 1.0 + 0.25 * 4.0, 0.75 * 2.0 + 0.25 * (-1.0), v10]) and se.at_time(sm, "total", 16.5, both) == (None, []) and se.at_time(sm, "total", 16.0, both)[1] == [16.0])
 
     # ================================================================ error against stretch: the table
     mol6 = np.array([0, 0, 1, 1, 2, 2])
@@ -300,17 +324,20 @@ def main():
                 abs(se.rank_correlation([1, 2, 3, 4, 5], [2, 1, 4, 3, 5]) - 0.8) < 1e-12 and abs(se.rank_correlation([10, 20, 30, 40], [4, 3, 2, 1]) + 1) < 1e-12
                 and abs(se.rank_correlation([1, 2, 2, 4], [1, 3, 2, 4]) - np.corrcoef([1, 2.5, 2.5, 4], [1, 3, 2, 4])[0, 1]) < 1e-12 and se.rank_correlation([1, 2, 3], [1, 2, 3]) is None
                 and se.rank_correlation([1, 1, 1, 1], [1, 2, 3, 4]) is None)
+    row = lambda mols, e1, e10: {"molecules": mols, "one_step": {"error_A": e1, "molecules": mols}, "after_10_steps": {"error_A": e10, "molecules": mols - 1}, "at_about_180_fs": None}      # noqa: E731
     made = {"m": {"error_by_type_of_bond": {"by_molecules": {"all molecules": {
-        "A": {"molecules": 30, "one_step": {"error_A": 0.004}, "after_10_steps": {"error_A": 0.02}, "at_about_180_fs": None},
-        "B": {"molecules": 20, "one_step": {"error_A": 0.006}, "after_10_steps": {"error_A": 0.03}, "at_about_180_fs": None},
-        "C": {"molecules": 12, "one_step": {"error_A": 0.007}, "after_10_steps": {"error_A": 0.025}, "at_about_180_fs": None},
-        "D": {"molecules": 9, "one_step": {"error_A": 0.017}, "after_10_steps": {"error_A": 0.05}, "at_about_180_fs": None},
-        "E": {"molecules": 7, "one_step": {"error_A": 0.001}, "after_10_steps": {"error_A": 0.001}, "at_about_180_fs": None},     # too few molecules: not used
-        "F": {"molecules": 15, "one_step": {"error_A": 0.001}, "after_10_steps": {"error_A": 0.001}, "at_about_180_fs": None}}}}}}   # not in the training count: not used
-    rh = se.rare_against_hard(made, {"A": 500.0, "B": 300.0, "C": 150.0, "D": 40.0, "E": 10.0}, 8)["m"]
-    ok &= check(f"rare types against hard types on a made-up table: four types count (one has too few molecules, one is not in the training count); one step {rh['one_step']['rank_correlation']:+.2f} (the rarer, the harder: -1), "
-                f"after 10 steps {rh['after_10_steps']['rank_correlation']:+.2f} (by hand -0.8), at 180 fs none",
-                rh["one_step"] == {"rank_correlation": -1.0, "types": 4} and abs(rh["after_10_steps"]["rank_correlation"] + 0.8) < 1e-12 and rh["at_about_180_fs"] == {"rank_correlation": None, "types": 0})
+        "A": row(30, 0.004, 0.02), "B": row(20, 0.006, 0.03), "C": row(12, 0.007, 0.025), "D": row(9, 0.017, 0.05),
+        "E": row(7, 0.001, 0.001),                                           # values from 7 molecules: not used
+        "F": row(15, 0.020, 0.06),                                           # not in the training count: counts as 0 of 1000, the rarest
+        "G": row(8, 0.005, 0.001)}}}}}                                       # exactly 8 molecules after one step: used there; 7 after 10 steps: not used there
+    rh = se.rare_against_hard(made, {"A": 500.0, "B": 300.0, "C": 150.0, "D": 40.0, "E": 10.0, "G": 400.0}, 8)["m"]
+    hand_one = np.corrcoef([6, 4, 3, 2, 1, 5], [1, 3, 4, 5, 6, 2])[0, 1]     # ranks of commonness (A, B, C, D, F, G) and of error
+    hand_ten = np.corrcoef([5, 4, 3, 2, 1], [1, 3, 2, 4, 5])[0, 1]           # A, B, C, D, F
+    ok &= check(f"rare types against hard types on a made-up table: a type counts from exactly 8 molecules with values at that moment, a type that the training frames do not hold counts as the rarest; "
+                f"one step {rh['one_step']['rank_correlation']:+.4f} over {rh['one_step']['types']} types (by hand with the ranks written out {hand_one:+.4f}), after 10 steps {rh['after_10_steps']['rank_correlation']:+.4f} "
+                f"over {rh['after_10_steps']['types']} (by hand {hand_ten:+.4f}), at 180 fs none",
+                rh["one_step"]["types"] == 6 and abs(rh["one_step"]["rank_correlation"] - hand_one) < 1e-12 and rh["after_10_steps"]["types"] == 5 and abs(rh["after_10_steps"]["rank_correlation"] - hand_ten) < 1e-12
+                and rh["at_about_180_fs"] == {"rank_correlation": None, "types": 0} and hand_one < -0.9)
 
     # ---- bond types of training frames
     import ase
@@ -328,6 +355,20 @@ def main():
         apart = ase.Atoms("OH2", positions=[[0, 0, 0], [0.96, 0, 0], [8.0, 8.0, 0]], cell=[30, 30, 30], pbc=True)           # one hydrogen far from everything
         ase.io.write(xyz2, [cut, apart], format="extxyz")
         cb3 = se.count_bond_types(xyz2, quiet)
+        carbons = [(1.26 * i, 0.42 if i % 2 == 0 else -0.42, 0.0) for i in range(8)]                    # octane, stretched out along x: 11 A from end to end
+        hydrogens = [(x, y + (0.63 if y > 0 else -0.63), dz) for x, y, _ in carbons for dz in (0.89, -0.89)] + [(-1.09, 0.42, 0.0), (1.26 * 7 + 1.09, -0.42, 0.0)]
+        octane = ase.Atoms("C8H18", positions=carbons + hydrogens, cell=[12.5, 30, 30], pbc=True)       # in a box only 12.5 A long: the molecule is longer than half its box
+        folded = octane.copy(); folded.wrap()
+        moved = octane.copy(); moved.positions[:, 0] += 9.0; moved.wrap()                               # written across the edge of the box
+        xyz3 = os.path.join(tmp, "long.xyz")
+        ase.io.write(xyz3, [octane, folded, moved], format="extxyz")
+        cb4 = se.count_bond_types(xyz3, quiet)
+        with open(os.path.join(tmp, "odd.xyz"), "w") as f:
+            f.write("2\nLattice=\"30 0 0 0 30 0 0 0 30\" Properties=species:S:1:pos:R:3 pbc=\"T T T\"\nC 0 0 0\nS 1.8 0 0\n")
+        try:
+            se.count_bond_types(os.path.join(tmp, "odd.xyz"), quiet); odd = "counted"
+        except ValueError as err:
+            odd = str(err)
     ok &= check(f"bond types of the frames of a file: two methanes, a water and a hydrogen cyanide give {cb['count']} in {cb['frames']} frames; of 1000 bonds {dict((k, round(v, 1)) for k, v in cb['of_1000_bonds'].items())}; "
                 f"only the first two frames: {cb2['count']}",
                 cb["count"] == {"C4-H1": 8, "O2-H1": 2, "C2-H1": 1, "N1-C2": 1} and cb["frames"] == 4 and cb["bonds"] == 12 and abs(cb["of_1000_bonds"]["C4-H1"] - 8000 / 12) < 1e-9
@@ -335,6 +376,9 @@ def main():
     ok &= check(f"a water written across the edge of its box is made whole and keeps both bonds; a water with one hydrogen far away has one bond, and the atom without a bond is counted: {cb3['count']}, "
                 f"{cb3['frames_with_an_atom_without_a_bond']} frame with {cb3['atoms_without_a_bond']} such atom",
                 cb3["count"] == {"O2-H1": 2, "O1-H1": 1} and cb3["frames_with_an_atom_without_a_bond"] == 1 and cb3["atoms_without_a_bond"] == 1)
+    ok &= check(f"a molecule longer than half its box (octane, 11 A, in a box 12.5 A long), written whole, folded into the box and across its edge, keeps its 7 C-C and 18 C-H bonds in every frame: {cb4['count']}; "
+                f"a frame with an element that has no radius stops the count with a message ('{odd[:60]}...')",
+                cb4["count"] == {"C4-H1": 54, "C4-C4": 21} and cb4["atoms_without_a_bond"] == 0 and "elements without a radius" in odd)
 
     # ================================================================ energy
     pot = WorldPotential(cyc)
@@ -376,6 +420,22 @@ def main():
     ok &= check(f"states sent for it: {pot.states} (by hand {n_truth} true states at different times + {n_model} states of the model after its start; the model's start states are true states and are not sent again)",
                 pot.states == n_truth + n_model and len(known) == n_truth + n_model and not np.array_equal(positions(r0)[0, 1], z["q"][i0 + 12]) and np.array_equal(positions(r0)[0, 0], z["q"][i0]))
 
+    class Echo:                                                              # a stand-in whose energy names the atoms, the box and the positions it was sent
+        def __init__(self):
+            self.states, self.last_energies = 0, None
+
+        def __call__(self, states, n_raw):
+            self.states += len(states)
+            self.last_energies = [1000.0 * int(st["numbers"][0]) + float(st["cell"][0, 0]) + float(q.sum()) for st, q, _ in states]
+            return [q for _, q, _ in states], [p for _, _, p in states]
+    echo, kn = Echo(), {}
+    qq = np.arange(12.0).reshape(4, 3)
+    three_starts = [{"numbers": np.array([6, 1, 1, 1]), "cell": np.eye(3) * 40.0}, {"numbers": np.array([7, 1, 1, 1]), "cell": np.eye(3) * 40.0}, {"numbers": np.array([6, 1, 1, 1]), "cell": np.eye(3) * 41.0}]
+    got_e = se.potential_energies(echo, three_starts, [0, 1, 2, 0, 2], [qq, qq.copy(), qq.copy(), qq.copy(), qq + 1.0], kn, quiet, "test")
+    ok &= check(f"the same positions in three starts that differ in their atoms or their box are three states with three energies ({got_e[:3].tolist()}); the same state again is not sent again "
+                f"({echo.states} states sent for five asked), and other positions are another state",
+                got_e.tolist() == [6000.0 + 40 + 66, 7000.0 + 40 + 66, 6000.0 + 41 + 66, 6000.0 + 40 + 66, 6000.0 + 41 + 78] and echo.states == 4 and len(kn) == 4)
+
     # ---- positions off by a known amount: the potential energy by hand
     r1 = plain(z, cyc, ph, 12, rng)
     RQ = positions(r1); K1 = RQ.shape[1]
@@ -402,9 +462,15 @@ def main():
     ok &= check(f"the same over the molecules never seen: {bu['potential_minus_truth_K']['value'][10]:+.4f} K (by hand over their starts {hu[10]:+.4f}; over all molecules it is {hv[10]:+.4f}), {bu['rollouts'][10]} rollouts",
                 np.allclose(bu["potential_minus_truth_K"]["value"], hu, atol=2e-4) and bu["rollouts"][10] == 4 * int(unseen_start.sum()) and abs(hu[10] - hv[10]) > 1e-3)
     per_roll = (dV / unit)[:, 10]                                            # [A, S] each rollout's own change in K
-    ok &= check(f"the size of a rollout's own total change after 10 steps: {b1['size_of_a_rollouts_total_change_K']['value'][10]:.4f} K (by hand, root mean square over the rollouts {np.sqrt((per_roll ** 2).mean()):.4f})",
-                abs(b1["size_of_a_rollouts_total_change_K"]["value"][10] - np.sqrt((per_roll ** 2).mean())) < 2e-4)
     draws = Ds[ALL]["draws"]
+    ok &= check(f"the size of a rollout's total minus truth after 10 steps: {b1['size_of_a_rollouts_total_minus_truth_K']['value'][10]:.4f} K (by hand, root mean square over the rollouts {np.sqrt((per_roll ** 2).mean()):.4f}); "
+                f"the median over the rollouts {b1['median_over_rollouts_total_minus_truth_K']['value'][10]:.4f} K (numpy's median {np.median(per_roll):.4f}); the largest single rollout "
+                f"{b1['largest_single_rollout_K'][10]:.4f} K ({np.abs(per_roll).max():.4f})",
+                abs(b1["size_of_a_rollouts_total_minus_truth_K"]["value"][10] - np.sqrt((per_roll ** 2).mean())) < 2e-4 and abs(b1["median_over_rollouts_total_minus_truth_K"]["value"][10] - np.median(per_roll)) < 2e-4
+                and abs(b1["largest_single_rollout_K"][10] - np.abs(per_roll).max()) < 2e-4 and abs(np.median(per_roll) - per_roll.mean()) > 1.0)
+    med_draws = [np.median(np.concatenate([per_roll[:, mol_of_start == mm].ravel() for mm in d_])) for d_ in draws]
+    ok &= check(f"the uncertainty of that median over the same drawings, every drawing's rollouts written out: {b1['median_over_rollouts_total_minus_truth_K']['uncertainty'][10]:.4f} K (by hand {np.std(med_draws, ddof=1):.4f})",
+                abs(b1["median_over_rollouts_total_minus_truth_K"]["uncertainty"][10] - np.std(med_draws, ddof=1)) < 2e-4)
     by_mol = np.array([dV[:, 10, mol_of_start == mm].sum() for mm in range(48)]); den_mol = np.array([unit * 4 * 3] * 48)
     hand_u = np.std([by_mol[d].sum() / den_mol[d].sum() for d in draws], ddof=1)
     ok &= check(f"its uncertainty with plain loops over the same drawings of molecules: {b1['potential_minus_truth_K']['uncertainty'][10]:.5f} K (by hand {hand_u:.5f})",
@@ -463,6 +529,7 @@ def main():
     RQb2[3, 8:, 50, 2, 0] += 1.0e6                                           # start 50, fourth start time: an atom flies off from step 8 on
     RQb2[0, 9:, 51, 1, 1] -= 50.5                                            # start 51, first start time: an atom just over 50 A from where it started, from step 9 on
     RQb2[0, 9:, 52, 1, 1] -= 49.5                                            # start 52: just under 50 A; this one is sent
+    RQb2[1, 9:, 53, 3, 0] += 40.0; RQb2[1, 9:, 53, 3, 1] += 40.0             # start 53, second start time: 40 A along x and 40 A along y is 56.6 A away
     put(rb, RQ=RQb2)
     _, resb, _ = se.energy_of_run(rb, z, T2, pot, known, Ds, np.ones(S, bool), quiet)
     dVb = dV.copy()
@@ -474,7 +541,7 @@ def main():
     x52 = z["q"][i0 + 0 + 12 * np.arange(K1)][:, 52]                         # start 52, first start time: its hydrogen 0 is 49.5 A off sideways
     for k in range(9, K1):
         dVb[0, k, 52] = sum(0.5 * pot.k[52, b] * ((x52[k, 1 + b, b] + off[52] - tm.D0) ** 2 - (x52[k, 1 + b, b] - tm.D0) ** 2) for b in range(3))      # the made-up potential only feels each hydrogen along its own axis
-    numbers_mask = np.ones((4, K1, S), bool); numbers_mask[2, 5:, 7] = False; numbers_mask[3, 8:, 50] = False; numbers_mask[0, 9:, 51] = False
+    numbers_mask = np.ones((4, K1, S), bool); numbers_mask[2, 5:, 7] = False; numbers_mask[3, 8:, 50] = False; numbers_mask[0, 9:, 51] = False; numbers_mask[1, 9:, 53] = False
     intact_mask = numbers_mask.copy(); intact_mask[:, 3:, 4] = False; intact_mask[:, 3:, 30] = False; intact_mask[0, 9:, 52] = False
     bi, be = resb["by_molecules"][ALL][INTACT], resb["by_molecules"][ALL][EVERY]
     hi, he = hand(dVb, intact_mask), hand(dVb, numbers_mask)
@@ -484,11 +551,11 @@ def main():
                 bi["rollouts"][2] == 4 * S and bi["rollouts"][3] == 4 * S - 8 and bi["rollouts"][5] == 4 * S - 9 and be["rollouts"][4] == 4 * S and be["rollouts"][5] == 4 * S - 1
                 and np.allclose(bi["total_minus_truth_K"]["value"], hi, atol=2e-4) and np.allclose(be["total_minus_truth_K"]["value"], he, atol=2e-3) and he[10] - hi[10] > 10.0)
     sw = resb["states_without_an_energy"]
-    ok &= check(f"a rollout with an atom a million A away from step 8 on and one with an atom 50.5 A from where it started from step 9 on are not sent to the potential (the stand-in potential refuses anything "
-                f"beyond 60 A) and are in neither set from then on; one with an atom 49.5 A away is sent and counts among all rollouts but not among the intact: at step 10 intact {bi['rollouts'][10]} "
-                f"(by hand {4 * S - 12}), all {be['rollouts'][10]} ({4 * S - 3}); states without an energy {sw}",
-                bi["rollouts"][7] == 4 * S - 9 and bi["rollouts"][8] == 4 * S - 10 and bi["rollouts"][10] == 4 * S - 12 and be["rollouts"][8] == 4 * S - 2 and be["rollouts"][10] == 4 * S - 3
-                and sw == {"not a number": K1 - 5, "an atom further than 50 A from where it started": (K1 - 8) + (K1 - 9), "the potential gave no number": 0})
+    ok &= check(f"a rollout with an atom a million A away from step 8 on, one with an atom 50.5 A from where it started from step 9 on and one with an atom 40 A along x and 40 A along y (56.6 A) away are not sent to the "
+                f"potential (the stand-in potential refuses anything beyond 60 A in a coordinate) and are in neither set from then on; one with an atom 49.5 A away is sent and counts among all rollouts but not among the "
+                f"intact: at step 10 intact {bi['rollouts'][10]} (by hand {4 * S - 13}), all {be['rollouts'][10]} ({4 * S - 4}); states without an energy {sw}",
+                bi["rollouts"][7] == 4 * S - 9 and bi["rollouts"][8] == 4 * S - 10 and bi["rollouts"][10] == 4 * S - 13 and be["rollouts"][8] == 4 * S - 2 and be["rollouts"][10] == 4 * S - 4
+                and sw == {"not a number": K1 - 5, "an atom further than 50 A from where it started": (K1 - 8) + 2 * (K1 - 9), "the potential gave no number": 0})
     z_bad = dict(z); z_bad["p"] = z["p"].copy()
     z_bad["p"][i0 + 100:, 9] *= 1.5                                          # start 9: its true path gains kinetic energy from 100 fs on
     out_bad = se.energy_analysis(z_bad, [r1], pot, workers=1, n_draws=300, log=quiet)
@@ -502,9 +569,25 @@ def main():
                 and out_bad["checks"]["truth_pooled_largest_change_K"] < 1e-6 and out_bad["checks"]["starts_changing_by_one_kelvin_or_more"] == 1)
     z_worse = dict(z); z_worse["p"] = z["p"].copy()
     z_worse["p"][i0 + 100:, 9:15] *= 1.5
-    out_worse = se.energy_analysis(z_worse, [r0], pot, workers=1, n_draws=50, log=quiet)
-    ok &= check(f"with six such starts the check fails ({len(out_worse['checks']['starts_left_out_because_their_true_path_changes_its_energy'])} left out, at most {se.TRUTH_MAY_FAIL} may)",
-                out_worse["checks"]["truth_keeps_its_total_energy"] is False and out_worse["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == [9, 10, 11, 12, 13, 14])
+    r_new = plain(z, cyc, ph, 12, rng)
+    RQn = positions(r_new); RQn[:, 1:, :, 1, 0] += 0.0123; put(r_new, RQ=RQn)  # a model whose states the potential has not seen yet
+    sent_before = pot.states
+    out_worse = se.energy_analysis(z_worse, [r_new], pot, workers=1, n_draws=50, log=quiet)
+    ok &= check(f"with six such starts the check fails ({len(out_worse['checks']['starts_left_out_because_their_true_path_changes_its_energy'])} left out, at most 5 may); then no state of the model is sent to the potential "
+                f"({pot.states - sent_before} states sent: the {n_truth} true states of the check and none of the model's {n_model}), the result holds the check and no model, and says that it stopped",
+                out_worse["checks"]["truth_keeps_its_total_energy"] is False and out_worse["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == [9, 10, 11, 12, 13, 14]
+                and pot.states - sent_before == n_truth and out_worse["models"] == {} and "no state of any model was sent" in out_worse["stopped"] and "compared_at_one_time" not in out_worse
+                and any("no state of any model was sent" in ln for ln in se.summary_energy(out_worse)))
+    z_five = dict(z); z_five["p"] = z["p"].copy()
+    z_five["p"][i0 + 100:, 9:14] *= 1.5
+    r_nan = plain(z, cyc, ph, 12, rng)
+    RQx = positions(r_nan); RQx[0, 20:, 10] = np.nan; RQx[1, 22:, 40] = np.nan; put(r_nan, RQ=RQx)     # a rollout of a start that is left out, and one of a start that stays, stop being numbers
+    out_five = se.energy_analysis(z_five, [r_nan], pot, workers=1, n_draws=50, log=quiet)
+    ok &= check(f"with five such starts the check passes and the five are left out of every number ({out_five['models']['12 fs']['rollouts']} rollouts, by hand {4 * (S - 5)}), also of the count of states without an energy "
+                f"({out_five['models']['12 fs']['states_without_an_energy']['not a number']} not a number: the 4 of the start that stays, not the 6 of the start that is left out)",
+                out_five["checks"]["truth_keeps_its_total_energy"] is True and out_five["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == [9, 10, 11, 12, 13]
+                and out_five["models"]["12 fs"]["rollouts"] == 4 * (S - 5) and out_five["models"]["12 fs"]["by_molecules"][ALL][EVERY]["rollouts"][3] == 4 * (S - 5)
+                and out_five["models"]["12 fs"]["states_without_an_energy"]["not a number"] == 4 and out_five["models"]["12 fs"]["by_molecules"][ALL][EVERY]["rollouts"][25] == 4 * (S - 5) - 1)
     kin = (z["p"][:, :, 1:, :] ** 2).sum((-1, -2)) / (2 * ct.MASS[1])          # [times, S] the true kinetic energy (eV)
     z_wander = dict(z); z_wander["p"] = z["p"].copy()
     z_wander["p"][i0 + 100:, 20] *= 1.005                                    # start 20: 1 % more kinetic energy from 100 fs on
@@ -514,17 +597,35 @@ def main():
                 f"stays in: none left out, {out_w['models']['12 fs']['rollouts']} rollouts, it is counted among the starts that change by 0.5 K or more ({out_w['checks']['starts_changing_by_half_a_kelvin_or_more']}), the check passes",
                 abs(out_w["checks"]["truth_largest_change_of_a_start_K"] - hand_w) < 1e-6 and 0.5 < hand_w < se.TRUTH_START_LIMIT_K and out_w["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == []
                 and out_w["models"]["12 fs"]["rollouts"] == 4 * S and out_w["checks"]["starts_changing_by_half_a_kelvin_or_more"] == 1 and out_w["checks"]["truth_keeps_its_total_energy"] is True)
+    hand_line = [sum((1.005 ** 2 - 1) * kin[i0 + int(ts) + 12 * k, 20] for ts in tm.START_TIMES if int(ts) + 12 * k >= 100) / (4 * S * unit) for k in range(26)]
+    ok &= check(f"the model's result carries the pooled true total minus its start at the model's own times: largest {max(out_w['models']['12 fs']['by_molecules'][ALL]['truth_total_minus_its_start_K']['value']):.4f} K "
+                f"(by hand, that one start's gain spread over all starts, {max(hand_line):.4f} K)",
+                np.allclose(out_w["models"]["12 fs"]["by_molecules"][ALL]["truth_total_minus_its_start_K"]["value"], hand_line, atol=1e-6) and max(hand_line) > 0.005)
     z_drift = dict(z); z_drift["p"] = z["p"].copy()
     z_drift["p"][i0 + 100:] *= 1.01                                          # every start: 2 % more kinetic energy from 100 fs on
     out_d = se.energy_analysis(z_drift, [r0], pot, workers=1, n_draws=50, log=quiet)
     hand_d = [sum((1.01 ** 2 - 1) * kin[i0 + int(ts) + 12 * k, s] for ts in tm.START_TIMES for s in range(S) if int(ts) + 12 * k >= 100) / (4 * S * unit) for k in range(26)]
-    tb = out_d["models"]["12 fs"]["by_molecules"][ALL]["truth_total_minus_its_start_K"]["value"]
     ok &= check(f"a true path whose every start gains a little (no start by 10 K: largest {out_d['checks']['truth_largest_change_of_a_start_K']:.2f} K, none left out) fails the pooled check: pooled change "
-                f"{out_d['checks']['truth_pooled_largest_change_K']:.3f} K (by hand, summed over starts and start times at each time read, the largest {max(hand_d):.3f} K; limit {se.TRUTH_POOLED_LIMIT_K} K); "
-                "the model's result carries the same pooled true change at its own times",
+                f"{out_d['checks']['truth_pooled_largest_change_K']:.3f} K (by hand, summed over starts and start times at each time read, the largest {max(hand_d):.3f} K; limit 0.5 K)",
                 out_d["checks"]["truth_keeps_its_total_energy"] is False and out_d["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == []
                 and abs(out_d["checks"]["truth_pooled_largest_change_K"] - max(hand_d)) < 1e-6 and np.allclose(out_d["checks"]["truth_pooled_change_K"]["value"], hand_d, atol=1e-6)
-                and np.allclose(tb, hand_d, atol=1e-6) and max(hand_d) > se.TRUTH_POOLED_LIMIT_K and out_d["checks"]["truth_largest_change_of_a_start_K"] < se.TRUTH_START_LIMIT_K)
+                and max(hand_d) > 0.5 and out_d["checks"]["truth_largest_change_of_a_start_K"] < 10.0 and out_d["models"] == {})
+    z_loss = dict(z); z_loss["p"] = z["p"].copy()
+    z_loss["p"][i0 + 100:] *= 0.99                                           # every start: 2 % less kinetic energy from 100 fs on
+    out_l2 = se.energy_analysis(z_loss, [r0], pot, workers=1, n_draws=50, log=quiet)
+    ok &= check(f"a true path whose every start loses a little fails the pooled check as well (pooled change of size {out_l2['checks']['truth_pooled_largest_change_K']:.3f} K, "
+                f"most negative value {min(out_l2['checks']['truth_pooled_change_K']['value']):+.3f} K)",
+                out_l2["checks"]["truth_keeps_its_total_energy"] is False and min(out_l2["checks"]["truth_pooled_change_K"]["value"]) < -0.5 and out_l2["checks"]["truth_pooled_largest_change_K"] > 0.5
+                and out_l2["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == [])
+    z_late = dict(z); z_late["p"] = z["p"].copy()
+    z_late["p"][i0 + 100:200 + i0, 9] *= 1.5                                 # start 9 is off between 100 and 200 fs only: at the last time read it looks sound
+    st_late, ch_late = se.truth_energy(z_late, T2, [r0], pot, known, quiet)
+    ok &= check("a start whose true total energy is off in the middle of the path and back at the end is left out: the largest change over all times read counts",
+                ch_late["starts_left_out_because_their_true_path_changes_its_energy"] == [9] and not st_late[9] and st_late.sum() == S - 1)
+    r64 = plain(z, cyc, ph, 64, rng)
+    st_u, ch_u = se.truth_energy(z_late, T2, [r4, r64], pot, known, quiet)   # the 64 fs model alone is read at 0, 64, 128, 192, 256 fs; the 4 fs model, named first, at every 4 fs
+    ok &= check(f"the check takes the times of every model, whichever comes last: with a 4 fs model named before a 64 fs model, {len(ch_u['truth_pooled_change_K']['time_fs'])} times per start time (by hand 76)",
+                len(ch_u["truth_pooled_change_K"]["time_fs"]) == 76 and ch_u["true_states_read"] == 4 * 76 * S)
     r4b = plain(z, cyc, ph, 4, rng)
     seen_before = pot.states
     st4, ch4 = se.truth_energy(z, T2, [r1, r4b, r1fs], pot, known, quiet)
@@ -574,7 +675,7 @@ def main():
     line12 = [ln for ln in lines if ln.startswith("12 fs: ")][0]
     ok &= check("what is printed: one line per model and set of molecules; the 12 fs line gives the total at 60, 120, 180 and 300 fs with the output's own numbers; without the 9 and 15 fs models "
                 "the comparison of the step in line says 'no reading'",
-                len([ln for ln in lines if ln.startswith(("1 fs", "4 fs", "12 fs"))]) == 8 and f"at 180 fs total {v180:+.2f} +- " in line12 and "at 60 fs total" in line12 and "at 300 fs total" in line12
+                len([ln for ln in lines if ln.startswith(("1 fs", "4 fs", "12 fs")) and "at 60 fs total" in ln]) == 8 and f"at 180 fs total {v180:+.2f} +- " in line12 and "at 60 fs total" in line12 and "at 300 fs total" in line12
                 and "PASS" in lines[1] and out_e["step_in_line_against_its_neighbours"]["reading"] == "no reading" and any(ln.startswith("no reading: ") for ln in lines))
     out_l = se.energy_analysis(z, [line_runs[9][0], line_runs[12][0], line_runs[15][0]], pot, workers=1, n_draws=300, log=quiet)
     lines_l = se.summary_energy(out_l)
@@ -638,9 +739,11 @@ def main():
         e = subprocess.run([sys.executable, prog, "--what", "energy", "--truth", truth, "--runs"] + paths + ["--out", out_energy, "--n_draws", "50", "--stub", "--worker_python", sys.executable, "--workers_per_gpu", "2"],
                            capture_output=True, text=True)
         je = json.load(open(out_energy)) if os.path.exists(out_energy) else {}
-        ok &= check(f"the program, --what energy, with the workers' made-up potential (under which the made-up true path does NOT keep its energy): the result is written, the check fails and the exit code is 1 "
-                    f"(exit code {e.returncode}; {len(je.get('checks', {}).get('starts_left_out_because_their_true_path_changes_its_energy', []))} of {Ss} starts left out)",
-                    e.returncode == 1 and je.get("checks", {}).get("truth_keeps_its_total_energy") is False and list(je.get("models", {})) == ["12 fs", "64 fs"] and "FAIL" in e.stdout)
+        ok &= check(f"the program, --what energy, with the workers' made-up potential (under which the made-up true path does NOT keep its energy): the check fails, the result is written with the check and no model, "
+                    f"and the exit code is 3 (exit code {e.returncode}; {len(je.get('checks', {}).get('starts_left_out_because_their_true_path_changes_its_energy', []))} of {Ss} starts left out); "
+                    "a passing run of the program is in checks/test_steps_energy_world.py",
+                    e.returncode == 3 and je.get("checks", {}).get("truth_keeps_its_total_energy") is False and je.get("models") == {} and "FAIL" in e.stdout and "no state of any model was sent" in e.stdout
+                    and os.path.isdir(os.path.dirname(out_energy)) and any(n.startswith("energy_workers_") for n in os.listdir(os.path.dirname(out_energy))))
         bad_truth = os.path.join(tmp, "truth_unchecked.npz")
         np.savez_compressed(bad_truth, checks=json.dumps({"agrees_with_r04": False}), **zs)
         a3 = subprocess.run([sys.executable, prog, "--what", "bonds", "--truth", bad_truth, "--runs"] + paths + ["--out", os.path.join(tmp, "out", "b2.json")], capture_output=True, text=True)

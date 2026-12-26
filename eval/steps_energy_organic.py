@@ -31,9 +31,11 @@ of experiments/R12/card.md its single steps from true states and its 300 fs roll
       The types are the names of eval/vib_cycle_times.py: the two elements, each with its number of bonded
       neighbours (C4-H1: a hydrogen on a carbon with four neighbours; C3-C3: two carbons with three neighbours
       each). Per type: the typical error (root mean square) after one step from a true state, after 10 steps of
-      a rollout and about 180 fs into a rollout (intact rollouts), with how many bonds and molecules; and, when
-      --train_xyz is given, how often the type occurs among the bonds of the training frames (the same rule for
-      what a bond is, applied to every frame of the file).
+      a rollout and about 180 fs into a rollout (intact rollouts), with how many bonds and molecules; the error
+      of C3-H1 minus that of C4-H1 with the molecules drawn together; and, when --train_xyz is given, how often
+      the type occurs among the bonds of the training frames (the same rule for what a bond is, applied to every
+      frame of the file, each pair at the distance of its nearest periodic copy) and the rank correlation between
+      that and the error across the types with values from at least 8 molecules.
     3. the first bond to break
       For every rollout that is not intact at its end: the first step at which a bond is more than 0.5 A from its
       true length, and which bond is furthest off at that step (its type and kind). A rollout whose state stopped
@@ -50,16 +52,25 @@ of experiments/R12/card.md its single steps from true states and its 300 fs roll
         - rollouts intact at that step by R15's rule (every bond within 0.5 A of its true length so far): THE
           reading; with how many rollouts that is;
         - all rollouts whose state is a number: beside it (a few rollouts that came apart can carry most of it).
-          A state with an atom further than 50 A from where the atom started is not sent to the potential and
-          counts as no number here; how many such states there are is written per model.
-      Also the typical size (root mean square over rollouts) of a rollout's own total-energy change.
+          A state with an atom further than 50 A (distance) from where the atom started is not sent to the
+          potential and counts as no number here; how many such states there are is written per model.
+      Beside the pooled mean, per time: the typical size (root mean square over rollouts) of a rollout's total
+      minus truth, the median over the rollouts (a few wild rollouts cannot carry it) and the largest single
+      rollout. "Intact" looks at bond lengths only: a rollout with sound bonds and wild momenta is intact.
+      The models side by side at 180 fs (a model without a state there: the straight line between its two states
+      on either side): total, kinetic and potential minus truth; the differences 32 minus 8 fs, 64 minus 8 fs,
+      1 minus 8 fs and, for the two 1 fs models, change of momentum minus momentum; the trend of the total with
+      the step over the models from 4 to 16 fs; and the 12 fs model against the mean of the 9 and 15 fs models.
+      Each of these with the molecules drawn together for all models that enter it. The per-molecule sums behind
+      the pooled values are written into the result, so that any other difference can be given its uncertainty.
       Check on the true path, made before any model is read (limits set from what R08 measured on these
       molecules; see the constants): the true total energy of every start, at every time any model is read,
       minus its value at the rollout's start.
         - A start that changes by 10 K or more is listed and left out for every model; more than 5 of the 126
-          starts left out: the energy result is not to be read (exit code 1).
-        - Pooled over the starts used, the change stays below 0.5 K at every time read; otherwise the result
-          is not to be read (exit code 1).
+          starts left out: the check fails.
+        - Pooled over the starts used, the change stays below 0.5 K at every time read; otherwise the check fails.
+      After a failed check no state of any model is sent to the potential: the result file holds the check only
+      and the exit code is 3 (1: the program refused or stopped with an error).
       The wandering of single starts (R08: typical 0.43 K, worst 3.7 K) is reported; it is the smallest change
       of a model's energy that this measurement could tell from none. Every model's result also carries the
       pooled true total minus its start at the model's own times.
@@ -110,6 +121,10 @@ LATE_FS = 180.0                   # bonds by type: also read at the whole number
 KINDS = ("C-H", "N-H", "O-H", sa.HEAVY)
 BATCH = 10000                     # energy: states sent to the workers in one call
 IN_LINE_ENERGY = (12.0, 9.0, 15.0, 180.0)   # energy: the step in line with C-H, the two steps beside it that are in line with nothing, and a time (fs) at which all three have a state
+AT_FS = 180.0                     # energy: the time at which the models are compared with each other (a model without a state there: the straight line between its two states on either side)
+COMPARE = (("32 fs", "8 fs"), ("64 fs", "8 fs"), ("1 fs", "8 fs"), ("1 fs, predicts the change of momentum", "1 fs"))     # energy: first minus second at AT_FS, with the molecules drawn together
+TREND_STEPS = (4.0, 16.0)         # energy: the models (predicting the momentum) with a step in this range make up the trend of the energy with the step
+TYPE_PAIR = ("C3-H1", "C4-H1")    # bonds by type: the error of the first minus that of the second, with the molecules drawn together
 FAR_A = 50.0                      # energy: a state of a model with an atom further than this from where the atom started is not sent to the potential (the molecule has flown apart)
 
 
@@ -243,11 +258,11 @@ def by_type_of_model(run, T, Ds, err, one):
     k10 = STRETCH_AFTER_STEPS if K1 > STRETCH_AFTER_STEPS else None
     kl = late_step(run["step_fs"], K1)
     sets = {"one_step": one, "after_10_steps": None if k10 is None else err[:, k10], "at_about_180_fs": None if kl is None else err[:, kl]}
-    out = {}
+    out, pair = {}, {}
     for name, D in Ds.items():
         if len(D["mols"]) < 3:
             continue
-        res = {}
+        res, kept = {}, {}
         for typ in sorted(set(T["name"].tolist())):
             sel = T["name"] == typ
             here = sel & np.isin(T["mol"], D["mols"])
@@ -263,9 +278,19 @@ def by_type_of_model(run, T, Ds, err, one):
                 ss, cnt = sa.mol_sums(y, sel, T["mol"], M)
                 value, d, total, mols = sa.typical(ss, cnt, D)
                 row[key] = {"error_A": value, "uncertainty_A": sa.spread(d), "values": total, "molecules": mols}
+                kept[(typ, key)] = (value, np.asarray(d, float))
             res[typ] = row
         out[name] = res
-    return {"read_at_fs": None if kl is None else float(kl * run["step_fs"]), "by_molecules": out}
+        first, second = TYPE_PAIR
+        pair[name] = {}
+        for key in sets:                                                     # the two types from the same drawings of molecules
+            if (first, key) in kept and (second, key) in kept:
+                (v1, d1), (v2, d2) = kept[(first, key)], kept[(second, key)]
+                pair[name][key] = {"difference_A": float(v1 - v2), "uncertainty_A": sa.spread(d1 - d2)}
+            else:
+                pair[name][key] = None
+    return {"read_at_fs": None if kl is None else float(kl * run["step_fs"]), "by_molecules": out,
+            "difference_of_two_types": {"what": f"typical error of {TYPE_PAIR[0]} minus that of {TYPE_PAIR[1]} (A); uncertainty with the molecules drawn together for both", "by_molecules": pair}}
 
 
 def rank_correlation(a, b):
@@ -288,16 +313,17 @@ def rank_correlation(a, b):
 
 
 def rare_against_hard(models, of_1000, least_molecules):
-    """Per model, over all molecules: across the types of bond held by at least least_molecules molecules and present in
-    the training count, the rank correlation between how common the type is in training and its typical error.
-    Below zero: the rarer types are the harder ones. Says nothing about why."""
+    """Per model, over all molecules: across the types of bond with values from at least least_molecules molecules,
+    the rank correlation between how common the type is in training (a type that does not occur in the training
+    count: 0) and its typical error. Below zero: the rarer types are the harder ones. Says nothing about why.
+    Fewer than 4 such types: no number."""
     out = {}
     for label, m in models.items():
         types = m["error_by_type_of_bond"]["by_molecules"].get("all molecules", {})
         row = {}
         for key in ("one_step", "after_10_steps", "at_about_180_fs"):
-            pairs = [(of_1000[t], r[key]["error_A"]) for t, r in types.items()
-                     if r["molecules"] >= least_molecules and t in of_1000 and r.get(key) and r[key]["error_A"] is not None and np.isfinite(r[key]["error_A"])]
+            pairs = [(float(of_1000.get(t, 0.0)), r[key]["error_A"]) for t, r in types.items()
+                     if r.get(key) and r[key]["molecules"] >= least_molecules and r[key]["error_A"] is not None and np.isfinite(r[key]["error_A"])]
             row[key] = {"rank_correlation": rank_correlation([x for x, _ in pairs], [y for _, y in pairs]), "types": len(pairs)}
         out[label] = row
     return out
@@ -338,20 +364,29 @@ def first_to_break(run, T, intact):
 
 
 def count_bond_types(xyz, log=print, max_frames=0):
-    """How often each type of bond occurs in the frames of an extended-xyz file: every frame's bonds by the rule of
-    eval/vibrations.find_bonds applied to that frame's positions, named by eval/vib_cycle_times.names_with_neighbours.
-    A frame's molecule is first made whole (every atom moved to the periodic copy nearest to the first atom), so a
-    molecule written across the edge of its box is not cut. From single frames: a bond that is stretched beyond the
-    rule's distance in a frame is missed in that frame; atoms left without any bond are counted as a check."""
+    """How often each type of bond occurs in the frames of an extended-xyz file. A pair of atoms is a bond by the rule
+    of eval/vibrations.find_bonds (distance below BOND_FACTOR x the sum of the two radii), applied to one frame; in
+    a periodic box the distance of a pair is that to the nearest copy, pair by pair, so neither a molecule written
+    across the edge of its box nor one longer than half its box is cut. Named by
+    eval/vib_cycle_times.names_with_neighbours. From single frames: a bond that is stretched beyond the rule's
+    distance in a frame is missed in that frame; atoms left without any bond are counted as a check."""
     import ase.io
-    from ase.geometry import find_mic
+    from ase.geometry import get_distances
     counts, frames, lonely_atoms, lonely_frames, t0 = {}, 0, 0, 0, time.time()
     for atoms in ase.io.iread(xyz, index=":", format="extxyz"):
         zn = np.asarray(atoms.numbers)
+        unknown = sorted(set(zn.tolist()) - set(vb.RADIUS))
+        if unknown:
+            raise ValueError(f"frame {frames} of {xyz} holds elements without a radius in eval/vibrations.py: {unknown}")
         pos = np.asarray(atoms.positions, float)
         if atoms.pbc.any() and abs(atoms.cell.volume) > 0:
-            pos = pos[0] + find_mic(pos - pos[0], atoms.cell, atoms.pbc)[0]
-        bonds = vb.find_bonds(pos[None], zn)
+            d = get_distances(pos, cell=atoms.cell, pbc=atoms.pbc)[1]
+        else:
+            d = np.linalg.norm(pos[:, None] - pos[None], axis=-1)
+        r = np.array([vb.RADIUS[int(v)] for v in zn])
+        i, j = np.triu_indices(len(zn), 1)
+        keep = d[i, j] < vb.BOND_FACTOR * (r[i] + r[j])
+        bonds = np.stack([i[keep], j[keep]], 1)
         for nm in ct.names_with_neighbours(zn, bonds, np.zeros((0, 3), int)):
             counts[nm] = counts.get(nm, 0) + 1
         alone = int((np.bincount(bonds.reshape(-1), minlength=len(zn)) == 0).sum())
@@ -414,6 +449,7 @@ def start_states(z):
     for zn, mm in MASS.items():
         mass[numbers == zn] = mm
     assert set(np.unique(numbers[present]).tolist()) <= set(MASS), "an element without a mass"
+    assert all(present[s, :n_atoms[s]].all() for s in range(S)), "the atoms of a start are not stored first, before its empty places"
     starts = [{"numbers": numbers[s, :n_atoms[s]], "masses": mass[s, :n_atoms[s]], "cell": np.asarray(z["cells"][s], float)} for s in range(S)]
     return starts, present, n_atoms, mass
 
@@ -440,6 +476,8 @@ def truth_energy(z, T, runs, exact, known, log=print):
     A, J = idx.shape
     flat = [(a, j, s) for a in range(A) for j in range(J) for s in range(S)]
     v = potential_energies(exact, starts, [s for _, _, s in flat], [tq[a, j, s, :n_atoms[s]] for a, j, s in flat], known, log, "true states").reshape(A, J, S)
+    if not np.isfinite(v).all():
+        raise RuntimeError(f"the potential gave no number for {int((~np.isfinite(v)).sum())} true states (starts {np.flatnonzero((~np.isfinite(v)).any((0, 1))).tolist()}): nothing can be read")
     k = ((np.where(here, tp, 0.0) ** 2).sum(-1) / (2 * mass)).sum(-1)
     unit = 1.5 * KB * n_atoms
     change = (k + v - (k + v)[:, :1]) / unit                                 # [A, J, S] kelvin per atom
@@ -485,7 +523,8 @@ def energy_of_run(run, z, T, exact, known, Ds, start_ok, log=print):
     here = present[None, None, :, :, None]
     numbers_all = np.isfinite(np.where(here, mq, 0.0)).all((-1, -2)) & np.isfinite(np.where(here, mp, 0.0)).all((-1, -2))     # [A, J, S]
     q_start = z["q"][i0 + t_start][:, None]                                  # [A, 1, S, nmax, 3] where every atom started
-    near = (np.abs(np.where(here, np.nan_to_num(mq, posinf=np.inf, neginf=-np.inf) - q_start, 0.0)) <= FAR_A).all((-1, -2))
+    moved = np.sqrt((np.where(here, np.nan_to_num(mq, posinf=np.inf, neginf=-np.inf) - q_start, 0.0) ** 2).sum(-1))      # [A, J, S, nmax] how far every atom is from where it started
+    near = (moved <= FAR_A).all(-1)
     fin = numbers_all & near                                                 # the states whose energy is asked for
     assert np.isfinite(np.where(here, tq, 0.0)).all() and np.isfinite(np.where(here, tp, 0.0)).all(), "the true path has values that are not numbers"
     unit = 1.5 * KB * n_atoms                                                # [S] eV per molecule -> kelvin per atom
@@ -535,13 +574,122 @@ def energy_of_run(run, z, T, exact, known, Ds, start_ok, log=print):
                 value, unc, mols = ratio(per_mol(np.where(m, v, 0.0)), den, D)
                 one[f"{part}_minus_truth_K"] = {"value": value.tolist(), "uncertainty": unc.tolist()}
             size, size_u, mols = ratio(per_mol(np.where(m, (d["total"] / unit[None, None, :]) ** 2, 0.0)), cnt, D, root=True)
-            one["size_of_a_rollouts_total_change_K"] = {"value": size.tolist(), "uncertainty": size_u.tolist()}
+            one["size_of_a_rollouts_total_minus_truth_K"] = {"value": size.tolist(), "uncertainty": size_u.tolist()}
+            # beside the pooled mean, two numbers that a few wild rollouts cannot carry or hide: the median over the rollouts, and the largest single rollout
+            med, med_u, big = np.full(J, np.nan), np.full(J, np.nan), np.full(J, np.nan)
+            in_set = np.zeros(M); in_set[D["mols"]] = 1.0
+            times_drawn = np.stack([np.bincount(dr, minlength=M) for dr in D["draws"]]).astype(float) if len(D["draws"]) else np.zeros((0, M))
+            mol_of = np.where(T["start_mol"] >= 0, T["start_mol"], 0)
+            for j in range(J):
+                use = (m[:, j, :] & (T["start_mol"] >= 0)[None, :]).ravel()
+                vals = np.where(use, (d["total"][:, j, :] / unit[None, :]).ravel(), 0.0)
+                mol_r = np.broadcast_to(mol_of[None, :], (A, S)).ravel()
+                w_value = in_set[mol_r] * use
+                med[j] = weighted_median(vals, w_value)
+                med_u[j] = sa.spread(weighted_median(vals, times_drawn[:, mol_r] * use[None, :]))
+                if w_value.sum() > 0:
+                    big[j] = np.abs(vals[w_value > 0]).max()
+            one["median_over_rollouts_total_minus_truth_K"] = {"value": med.tolist(), "uncertainty": med_u.tolist()}
+            one["largest_single_rollout_K"] = big.tolist()
             one["molecules"] = np.asarray(mols).astype(int).tolist()
             block[mname] = one
         res["by_molecules"][name] = block
     m = masks["rollouts intact at that step"]
-    sums = {"time_fs": ks * step, "num": per_mol(np.where(m, d["total"], 0.0)), "den": per_mol(np.where(m, unit[None, None, :], 0.0))}      # [J, M] per molecule, for comparisons between models
+    sums = {"time_fs": ks * step, "den": per_mol(np.where(m, unit[None, None, :], 0.0)), "rollouts_intact": m.sum((0, 2)), "rollouts": int(A * start_ok.sum())}
+    for part, v in d.items():
+        sums[part] = per_mol(np.where(m, v, 0.0))                            # [J, M] per molecule, rollouts intact at that step: for comparisons between models
     return label, res, sums
+
+
+def weighted_median(values, weights):
+    """values [R]; weights [..., R], whole numbers of times each value counts (0: not at all). The median of the values
+    counted that often (with an even count: the mean of the two middle ones, as numpy's median) -> [...]; not a
+    number where nothing counts."""
+    values = np.asarray(values, float)
+    order = np.argsort(values, kind="stable")
+    vs = values[order]
+    cw = np.cumsum(np.asarray(weights, float)[..., order], -1)
+    W = cw[..., -1:]
+    lower = (cw >= 0.5 * W).argmax(-1)
+    upper = (cw > 0.5 * W).argmax(-1)
+    return np.where(W[..., 0] > 0, 0.5 * (vs[lower] + vs[upper]), np.nan)
+
+
+def at_time(sm, part, t, idx):
+    """The pooled value (K per atom) of one model's part ("total", "kinetic" or "potential", minus truth; rollouts
+    intact at that step) at time t for the molecules idx [..., m]: at the model's state at t if it has one, otherwise
+    on the straight line between its two states on either side. Returns (value [...], the times of the states used);
+    (None, []) if t is outside the model's rollout."""
+    tt = np.asarray(sm["time_fs"], float)
+    if t < tt[0] - 1e-9 or t > tt[-1] + 1e-9:
+        return None, []
+
+    def r(j):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return sm[part][j][idx].sum(-1) / sm["den"][j][idx].sum(-1)
+    j1 = int(np.searchsorted(tt, t - 1e-9))                                  # the first state at or after t
+    if abs(tt[j1] - t) < 1e-9:
+        return r(j1), [float(tt[j1])]
+    j0 = j1 - 1
+    w = (t - tt[j0]) / (tt[j1] - tt[j0])
+    return (1.0 - w) * r(j0) + w * r(j1), [float(tt[j0]), float(tt[j1])]
+
+
+def compared_at(sums, Ds, t=AT_FS):
+    """The models side by side at one time (AT_FS): every model's total, kinetic and potential energy minus truth
+    there; the differences of COMPARE; and the trend of the total with the step over the models of TREND_STEPS.
+    Every uncertainty is taken with the molecules drawn together for all models that enter the number."""
+    per_model = {}
+    for lb, sm in sums.items():
+        _, used = at_time(sm, "total", t, np.arange(sm["den"].shape[1]))
+        if not used:
+            per_model[lb] = {"reading": "no reading", "why": f"the rollout does not reach {t:g} fs"}
+            continue
+        js = [int(np.argmin(np.abs(np.asarray(sm["time_fs"], float) - u))) for u in used]
+        blk = {"from_states_at_fs": used, "share_of_rollouts_intact": float(min(sm["rollouts_intact"][j] for j in js) / max(sm["rollouts"], 1)), "by_molecules": {}}
+        for name, D in Ds.items():
+            if len(D["mols"]) < 3:
+                continue
+            blk["by_molecules"][name] = {}
+            for part in ("total", "kinetic", "potential"):
+                v, _ = at_time(sm, part, t, D["mols"]); dv, _ = at_time(sm, part, t, D["draws"])
+                blk["by_molecules"][name][f"{part}_minus_truth_K"] = {"value": float(v), "uncertainty": sa.spread(dv)}
+        per_model[lb] = blk
+    differences = []
+    for first, second in COMPARE:
+        row = {"first": first, "second": second, "what": f"total energy minus truth at {t:g} fs of the {first} model minus that of the {second} model (K per atom); below zero: the first has lost more or gained less"}
+        if first not in sums or second not in sums or "reading" in per_model[first] or "reading" in per_model[second]:
+            row.update({"reading": "no reading", "why": "one of the two models is not among the runs or does not reach that time"})
+        else:
+            row["by_molecules"] = {}
+            for name, D in Ds.items():
+                if len(D["mols"]) < 3:
+                    continue
+                v = at_time(sums[first], "total", t, D["mols"])[0] - at_time(sums[second], "total", t, D["mols"])[0]
+                dv = at_time(sums[first], "total", t, D["draws"])[0] - at_time(sums[second], "total", t, D["draws"])[0]
+                row["by_molecules"][name] = {"value_K": float(v), "uncertainty_K": sa.spread(dv)}
+        differences.append(row)
+    lo, hi = TREND_STEPS
+    labels = sorted((lb for lb in sums if "change" not in lb and lo <= float(lb.split()[0]) <= hi and "reading" not in per_model[lb]), key=lambda lb: float(lb.split()[0]))
+    trend = {"what": f"the straight line (least squares) through total energy minus truth at {t:g} fs against the step length, over the models that predict the momentum with steps from {lo:g} to {hi:g} fs: "
+                     "its slope (K per atom per fs of step; below zero: a longer step has lost more), the change along the line from the shortest to the longest of these steps, and the mean of the models' values",
+             "models": labels}
+    if len(labels) < 4:
+        trend.update({"reading": "no reading", "why": "fewer than four such models"})
+    else:
+        x = np.array([float(lb.split()[0]) for lb in labels]); xc = x - x.mean()
+        trend["by_molecules"] = {}
+        for name, D in Ds.items():
+            if len(D["mols"]) < 3:
+                continue
+            v = np.array([at_time(sums[lb], "total", t, D["mols"])[0] for lb in labels])                  # [models]
+            dv = np.stack([at_time(sums[lb], "total", t, D["draws"])[0] for lb in labels])                # [models, drawings]
+            slope, d_slope = float((xc * v).sum() / (xc ** 2).sum()), (xc[:, None] * dv).sum(0) / (xc ** 2).sum()
+            trend["by_molecules"][name] = {"slope_K_per_fs": slope, "slope_uncertainty": sa.spread(d_slope),
+                                           "change_over_the_range_K": slope * float(x.max() - x.min()), "change_over_the_range_uncertainty_K": sa.spread(d_slope) * float(x.max() - x.min()),
+                                           "mean_of_the_models_K": float(v.mean()), "mean_uncertainty_K": sa.spread(dv.mean(0)),
+                                           "largest_loss_K": float(v.min()), "smallest_loss_K": float(v.max())}
+    return {"time_fs": float(t), "models": per_model, "differences": differences, "trend_with_the_step": trend}
 
 
 def in_line_energy(sums, Ds):
@@ -565,7 +713,7 @@ def in_line_energy(sums, Ds):
 
     def stat(idx):
         with np.errstate(divide="ignore", invalid="ignore"):
-            r = [sums[lb]["num"][j][idx].sum(-1) / sums[lb]["den"][j][idx].sum(-1) for lb, j in zip(labels, js)]
+            r = [sums[lb]["total"][j][idx].sum(-1) / sums[lb]["den"][j][idx].sum(-1) for lb, j in zip(labels, js)]
         return r[0] - 0.5 * (r[1] + r[2]), r
     out = {}
     for name, D in Ds.items():
@@ -586,6 +734,21 @@ def energy_analysis(z, runs, exact, workers=1, n_draws=1000, seed=0, log=print):
     Ds = subsets_and_draws(T, n_draws, seed)
     known, models, sums = {}, {}, {}
     start_ok, checks = truth_energy(z, T, runs, exact, known, log)
+    out = {"tested_on": "R04's 126 starts: 63 states of 21 molecules the models were trained on and 63 states of 21 molecules they never saw; true paths from exact PET-MAD dynamics; "
+                        f"the rollouts R15 stored, from the true states at {list(first['start_times_fs'])} fs after each start",
+           "unit": "energy per atom divided by 1.5 kB (kelvin), pooled over the atoms of the rollouts used; minus the true state at the same time",
+           "uncertainty": f"spread over {n_draws} drawings of the molecules with replacement (seed {seed})",
+           "which_reading_counts": "rollouts intact at that step, over all molecules; the molecules never seen in training and all rollouts that are numbers are given beside it; "
+                                   "beside the pooled mean, the median over the rollouts and the largest single rollout",
+           "limits": {"intact_A": sa.BROKEN_A, "read_every_fs": READ_EVERY_FS, "a_start_is_left_out_from_K": TRUTH_START_LIMIT_K, "starts_that_may_be_left_out": TRUTH_MAY_FAIL,
+                      "truth_pooled_change_below_K": TRUTH_POOLED_LIMIT_K, "not_sent_beyond_A": FAR_A, "compared_at_fs": AT_FS},
+           "checks": checks,
+           "run_checks": {os.path.basename(r["path"]): r["checks"].get("passed") for r in runs},
+           "molecules": len(T["molecules"]), "molecules_never_seen_in_training": int(T["molecule_never_seen"].sum()), "models": models}
+    if not checks["truth_keeps_its_total_energy"]:
+        out["stopped"] = "the check on the true path failed: no state of any model was sent to the potential, and there is no result to read"
+        log(out["stopped"], flush=True)
+        return sa.clean(out)
     for r in sorted(runs, key=lambda r: (bool(r["model"].get("predicts_the_change_of_momentum")), r["step_fs"])):
         label, res, sums_r = energy_of_run(r, z, T, exact, known, Ds, start_ok, log)
         assert label not in models, "two runs of the same kind have the same step"
@@ -594,17 +757,14 @@ def energy_analysis(z, runs, exact, workers=1, n_draws=1000, seed=0, log=print):
         k180 = int(np.argmin(np.abs(np.array(res["time_fs"]) - 180.0)))
         b = res["by_molecules"]["all molecules"]["rollouts intact at that step"]
         log(f"{label}: total energy minus truth at {res['time_fs'][k180]:g} fs {num(b['total_minus_truth_K']['value'][k180])} K per atom ({b['rollouts'][k180]} rollouts intact)", flush=True)
-    out = {"tested_on": "R04's 126 starts: 63 states of 21 molecules the models were trained on and 63 states of 21 molecules they never saw; true paths from exact PET-MAD dynamics; "
-                        f"the rollouts R15 stored, from the true states at {list(first['start_times_fs'])} fs after each start",
-           "unit": "energy per atom divided by 1.5 kB (kelvin), pooled over the atoms of the rollouts used; minus the true state at the same time",
-           "uncertainty": "spread over 1000 drawings of the molecules with replacement",
-           "which_reading_counts": "rollouts intact at that step, over all molecules; the molecules never seen in training and all rollouts that are numbers are given beside it",
-           "limits": {"intact_A": sa.BROKEN_A, "read_every_fs": READ_EVERY_FS, "a_start_is_left_out_from_K": TRUTH_START_LIMIT_K, "starts_that_may_be_left_out": TRUTH_MAY_FAIL,
-                      "truth_pooled_change_below_K": TRUTH_POOLED_LIMIT_K},
-           "checks": checks,
-           "step_in_line_against_its_neighbours": in_line_energy(sums, Ds),
-           "run_checks": {os.path.basename(r["path"]): r["checks"].get("passed") for r in runs},
-           "molecules": len(T["molecules"]), "molecules_never_seen_in_training": int(T["molecule_never_seen"].sum()), "models": models}
+    out["step_in_line_against_its_neighbours"] = in_line_energy(sums, Ds)
+    out["compared_at_one_time"] = compared_at(sums, Ds)
+    out["per_molecule_sums"] = {"what": "for every model and time read, per molecule: the sum over its rollouts intact at that step of total, kinetic and potential energy minus truth (eV), and of 1.5 kB x atoms (eV per K). "
+                                        "A pooled value in K per atom is a sum of the first over molecules divided by the same sum of the last; with these, any difference between models can be given an uncertainty "
+                                        "with the molecules drawn together",
+                                "molecules": [str(m) for m in T["molecules"]], "never_seen_in_training": [bool(v) for v in T["molecule_never_seen"]],
+                                "models": {lb: {"time_fs": sm["time_fs"], "den": sm["den"], "total": sm["total"], "kinetic": sm["kinetic"], "potential": sm["potential"],
+                                                "rollouts_intact": sm["rollouts_intact"], "rollouts": sm["rollouts"]} for lb, sm in sums.items()}}
     return sa.clean(out)
 
 
@@ -614,6 +774,7 @@ def bonds_analysis(z, runs, workers=1, n_draws=1000, seed=0, log=print, train_xy
         assert list(r["start_times_fs"]) == list(first["start_times_fs"]) and list(r["one_times_fs"]) == list(first["one_times_fs"]) and int(r["starts"]) == int(first["starts"]), \
             f"{r['path']} was not made with the start times, single-step times and starts of {first['path']}"
     steps = sorted({r["step_fs"] for r in runs} | {11.0, 12.0})
+    train = count_bond_types(train_xyz, log, max_train_frames) if train_xyz else None       # first: a file that cannot be read stops the stage before anything else is computed
     T = sa.prepare_truth(z, steps, first["start_times_fs"], workers, log)
     Ds = subsets_and_draws(T, n_draws, seed)
     models = {}
@@ -624,7 +785,6 @@ def bonds_analysis(z, runs, workers=1, n_draws=1000, seed=0, log=print, train_xy
         models[label] = {"step_fs": r["step_fs"], "error_against_stretch": stretch_of_model(r, T, Ds, err, one),
                          "error_by_type_of_bond": by_type_of_model(r, T, Ds, err, one), "first_bond_to_break": first_to_break(r, T, intact)}
         log(f"{label}: done; {models[label]['first_bond_to_break']['rollouts_not_intact_at_the_end']} rollouts not intact at the end", flush=True)
-    train = count_bond_types(train_xyz, log, max_train_frames) if train_xyz else None
     both = [m for lb, m in models.items()]
     broke = {"rollouts": int(sum(m["first_bond_to_break"]["rollouts"] for m in both)),
              "rollouts_not_intact_at_the_end": int(sum(m["first_bond_to_break"]["rollouts_not_intact_at_the_end"] for m in both)),
@@ -644,7 +804,7 @@ def bonds_analysis(z, runs, workers=1, n_draws=1000, seed=0, log=print, train_xy
            "swing_of_model_over_true_is": "the spread of the model's stretch (true stretch + error) over the spread of the true stretch; below 1: the model's bond swings less than the true one",
            "in_step_is": "the correlation of the model's stretch with the true stretch over all values; slope + 1 = swing x in step",
            "types_are": "the two elements of a bond, each with its number of bonded neighbours (C4-H1: a hydrogen on a carbon with four neighbours)",
-           "uncertainty": "spread over 1000 drawings of the molecules with replacement",
+           "uncertainty": f"spread over {n_draws} drawings of the molecules with replacement (seed {seed})",
            "which_reading_counts": "all molecules; the molecules never seen in training are given beside it. A bin or a type is read only if at least "
                                    f"{sa.MIN_MOLECULES} molecules hold values in it",
            "limits": {"stretch_edges_A": list(STRETCH_EDGES_A), "after_steps": STRETCH_AFTER_STEPS, "late_fs": LATE_FS, "intact_A": sa.BROKEN_A, "least_molecules": sa.MIN_MOLECULES},
@@ -685,12 +845,43 @@ def summary_energy(out):
                              f"(kinetic {num(i['kinetic_minus_truth_K']['value'][j])}, potential {num(i['potential_minus_truth_K']['value'][j])}; {i['rollouts'][j]} rollouts; "
                              f"all rollouts: total {num(a['total_minus_truth_K']['value'][j])} K, {a['rollouts'][j]} rollouts)")
             lines.append(f"{label}: " + "; ".join(parts))
+    if out.get("stopped"):
+        lines.append(out["stopped"])
+        return lines
     il = out.get("step_in_line_against_its_neighbours", {})
     lines.append(f"--- the step in line with C-H against its neighbours: {il.get('what')}")
     if il.get("reading") == "no reading":
         lines.append(f"no reading: {il.get('why')}")
     for name, b in il.get("by_molecules", {}).items():
         lines.append(f"{name}: {num(b['value_K'])} +- {num(b['uncertainty_K'], '.2f')} K (totals: " + ", ".join(f"{lb} {num(v)}" for lb, v in b["totals_K"].items()) + ")")
+    c = out.get("compared_at_one_time", {})
+    lines.append(f"--- all molecules, the models side by side at {num(c.get('time_fs'), 'g')} fs (rollouts intact at that step; a model without a state there: the straight line between its two states on either side): "
+                 "total | kinetic | potential minus truth (K per atom) | share of rollouts intact | median over rollouts and largest single rollout at the state nearest to that time")
+    for label, b in c.get("models", {}).items():
+        if "reading" in b:
+            lines.append(f"{label}: no reading: {b['why']}")
+            continue
+        a = b["by_molecules"]["all molecules"]
+        m = out["models"][label]
+        tt = np.array(m["time_fs"], float); j = int(np.argmin(np.abs(tt - c["time_fs"])))
+        i = m["by_molecules"]["all molecules"]["rollouts intact at that step"]
+        lines.append(f"{label}: " + " | ".join(f"{num(a[k + '_minus_truth_K']['value'])} +- {num(a[k + '_minus_truth_K']['uncertainty'], '.2f')}" for k in ("total", "kinetic", "potential"))
+                     + f" | {b['share_of_rollouts_intact']:.3f} | at {tt[j]:g} fs median {num(i['median_over_rollouts_total_minus_truth_K']['value'][j])} +- "
+                       f"{num(i['median_over_rollouts_total_minus_truth_K']['uncertainty'][j], '.2f')}, largest {num(i['largest_single_rollout_K'][j], '.1f')}")
+    lines.append(f"--- differences between models at {num(c.get('time_fs'), 'g')} fs, the molecules drawn together (first minus second)")
+    for row in c.get("differences", []):
+        if "reading" in row:
+            lines.append(f"{row['first']} minus {row['second']}: no reading: {row['why']}")
+        else:
+            lines.append(f"{row['first']} minus {row['second']}: " + "; ".join(f"{name} {num(b['value_K'])} +- {num(b['uncertainty_K'], '.2f')} K" for name, b in row["by_molecules"].items()))
+    tr = c.get("trend_with_the_step", {})
+    lines.append(f"--- the trend with the step over {tr.get('models')}")
+    if "reading" in tr:
+        lines.append(f"no reading: {tr['why']}")
+    for name, b in tr.get("by_molecules", {}).items():
+        lines.append(f"{name}: slope {num(b['slope_K_per_fs'], '+.3f')} +- {num(b['slope_uncertainty'], '.3f')} K per fs of step; from the shortest to the longest step {num(b['change_over_the_range_K'])} +- "
+                     f"{num(b['change_over_the_range_uncertainty_K'], '.2f')} K; mean of the models {num(b['mean_of_the_models_K'])} +- {num(b['mean_uncertainty_K'], '.2f')} K "
+                     f"(from {num(b['largest_loss_K'])} to {num(b['smallest_loss_K'])})")
     return lines
 
 
@@ -718,6 +909,10 @@ def summary_bonds(out):
             cell = lambda v: "none" if not v else f"{num(v['error_A'], '.4f')} +- {num(v['uncertainty_A'], '.4f')}"     # noqa: E731
             lines.append(f"    {typ} ({row['kind']}; {row['bonds']} bonds, {row['molecules']} molecules, cycle {num(row['cycle_time_fs_median'], '.1f')} fs): "
                          f"{cell(row['one_step'])} | {cell(row['after_10_steps'])} | {cell(row['at_about_180_fs'])} | {num(train.get(typ), '.1f')}")
+    lines.append(f"--- all molecules: error of {TYPE_PAIR[0]} minus error of {TYPE_PAIR[1]} (A), the molecules drawn together: one step | after 10 steps | at about 180 fs")
+    for label, m in out["models"].items():
+        dd = m["error_by_type_of_bond"]["difference_of_two_types"]["by_molecules"].get("all molecules", {})
+        lines.append(f"{label}: " + " | ".join("none" if not dd.get(key) else f"{num(dd[key]['difference_A'], '+.4f')} +- {num(dd[key]['uncertainty_A'], '.4f')}" for key in ("one_step", "after_10_steps", "at_about_180_fs")))
     rare = out.get("rare_types_against_hard_types")
     if rare:
         lines.append("--- rank correlation between how common a type of bond is in the training frames and its error (below zero: rarer types are harder), one step | after 10 steps | at about 180 fs")
@@ -768,13 +963,13 @@ def main():
         if args.train_xyz and not os.path.isfile(args.train_xyz):
             print(f"{args.train_xyz} (the training frames) is not there; nothing is analysed"); return 1
         out = bonds_analysis(z, runs, args.workers, args.n_draws, args.seed, train_xyz=args.train_xyz or None, max_train_frames=args.max_train_frames)
-        lines, rc = summary_bonds(out), 0
+        summary, rc = summary_bonds, 0
     else:
         gpus = [g for g in args.worker_gpus.split(",") if g != ""]
         if not gpus and not args.stub:
             print("no graphics card given for the workers (--worker_gpus)"); return 1
         from eval.rollout_error_organic import Exact
-        log_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), "energy_workers")
+        log_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), "energy_workers_" + time.strftime("%Y%m%d_%H%M%S"))
         os.makedirs(log_dir, exist_ok=True)
         exact = Exact(args.worker_python, gpus or [None], args.workers_per_gpu, log_dir, stub=args.stub, timeout=7200.0)
         try:
@@ -782,14 +977,17 @@ def main():
             out["seconds_per_energy"] = None if not np.isfinite(exact.seconds_per_call) else float(exact.seconds_per_call)
         finally:
             exact.close()
-        lines, rc = summary_energy(out), (0 if out["checks"]["truth_keeps_its_total_energy"] else 1)
+        summary, rc = summary_energy, (0 if out["checks"]["truth_keeps_its_total_energy"] else 3)
     out["truth"] = args.truth; out["runs"] = args.runs
     with open(args.out + ".tmp", "w") as f:
         json.dump(out, f, allow_nan=False)
     os.replace(args.out + ".tmp", args.out)                                  # a result file that exists is complete
-    print("wrote", args.out)
-    for line in lines:
-        print(line)
+    print("wrote", args.out, flush=True)
+    try:                                                                     # the result is on disk before anything is printed from it
+        for line in summary(out):
+            print(line)
+    except Exception as e:                                                   # noqa: BLE001
+        print(f"the result is written, but its lines could not be printed: {e!r}")
     return rc
 
 
