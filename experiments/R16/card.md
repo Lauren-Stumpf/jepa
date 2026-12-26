@@ -163,7 +163,7 @@ All 42 molecules, rollouts intact at that step, energy per atom divided by 1.5 k
 |---|---|---|---|---|---|---|
 | 1 fs | +25.4 ± 6.1 | +10.7 ± 3.2 | +14.7 ± 6.0 | +15.5 | +34.3 ± 11.3 | 488 of 504 |
 | 4 fs | +0.2 ± 6.5 | −3.5 ± 3.0 | +3.7 ± 5.0 | −0.7 | +13.6 ± 10.7 | 497 |
-| 8 fs | −27.5 ± 5.1 | −17.1 ± 3.0 | −10.4 ± 3.5 | −14.6 | −19.7 ± 8.2 | 499 |
+| 8 fs | −27.5 ± 5.1 | −17.1 ± 3.0 | −10.4 ± 3.5 | −14.6 | −19.7 ± 8.1 | 499 |
 | 9 fs | −40.9 ± 5.2 | −24.7 ± 4.0 | −16.2 ± 3.5 | −28.9 | −33.8 ± 8.7 | 501 |
 | 11 fs | −41.6 ± 5.5 | −21.1 ± 3.4 | −20.6 ± 3.7 | −23.6 | −32.8 ± 7.7 | 497 |
 | 12 fs | −25.8 ± 5.6 | −19.2 ± 4.2 | −6.6 ± 3.8 | −10.8 | −21.1 ± 9.7 | 501 |
@@ -223,7 +223,7 @@ Predictions: 8 **held** (−0.0037, inside ±0.02; a check, nearly known). 9 **f
 
 Graph: `r16_error_by_type_of_bond.png`. The 14 types with values from at least 8 molecules, after 10 steps (Å): O2-H1 0.0561 ± 0.0171; N3-H1 0.0285; O2-C4 0.0235; N3-C4 0.0230; C3-H1 0.0217; N3-N2 0.0209; C4-C4 0.0207; O2-C3 0.0205; C4-H1 0.0196; C4-C3 0.0193; C3-C3 0.0192; N3-C3 0.0178; N2-C3 0.0167; O1-C3 0.0167.
 
-- The hydrogen on an oxygen (O2-H1) is the hardest type: 0.056 Å after 10 steps against 0.029 Å for the next type, and 0.0175 Å after one step against 0.004 to 0.009 Å for the others. Next come the bonds at an oxygen with two neighbours and at a nitrogen with three (O2-C4, N3-C4, N3-H1); the easiest are C=O (O1-C3) and C-H on a carbon with four neighbours.
+- The hydrogen on an oxygen (O2-H1) is the hardest type: 0.056 Å after 10 steps against 0.029 Å for the next type, and 0.0175 Å after one step against 0.004 to 0.009 Å for the others. Next come the bonds at an oxygen with two neighbours and at a nitrogen with three (O2-C4, N3-C4, N3-H1); after one step the easiest are C=O (O1-C3, 0.0040 Å) and C-H on a carbon with four neighbours (C4-H1, 0.0039 Å); after 10 steps C=O is still among the easiest (0.0167 Å) and C4-H1 is in the middle (0.0196 Å).
 - Predictions: 11 **held** (O2-H1). 12 **held**: rank correlation between how common a type is in training and its one-step error −0.75 over 14 types (after 10 steps −0.48; at 180 fs −0.26). For the models from 8 to 32 fs it is −0.57 to −0.75; for the two 1 fs models it is 0.0 and for 4 fs −0.14, so it is not a property of the data alone. As written beforehand it does not show that rarity is the cause, and the counts of rare types are rough. 13 **failed**: C3-H1 minus C4-H1 after 10 steps +0.0021 ± 0.0035 Å; no difference seen between the two kinds of C-H.
 
 ### The first bond to break (all eleven models together)
@@ -245,3 +245,5 @@ Held: 1, 3, 5, 8, 11, 12, 14, 15. Failed: 2, 4, 6, 9, 10, 13. No expectation: 7.
 ## Next
 
 Lauren asked for this thread to be closed with this run. Not started and waiting for her word: models between 1 and 8 fs with more than one training run each (where does gain turn into loss, and is the difference between the two groups of step lengths a difference between training runs?); more molecules with O-H bonds (does the O-H bond break in general, or in these two molecules?).
+
+Every number of this Result was read once more from the two result files on 26 Dec, after the card was written (the table of energies, the differences, the trend, the after-the-result differences recomputed from the per-molecule sums, the stretch table, the types, the rank correlations and the rollouts that came apart); two entries were corrected (an uncertainty of 8.1 K that read 8.2 K; which bond types are the easiest, and after how many steps).
