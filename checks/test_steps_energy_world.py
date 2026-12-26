@@ -441,6 +441,10 @@ def test_energy(z, names, runs):
                     vals = rollout_values(rec, A, S, mask, j, set(sets[name].tolist()), start_ok)
                     v = np.array([x for x, _ in vals]); vm = np.array([mm for _, mm in vals])
                     med_d = [np.median(np.concatenate([v[vm == mm] for mm in d])) for d in draws[name] if sum((vm == mm).sum() for mm in d) > 0]
+                    for part in ("kinetic", "potential"):
+                        pn, pd_ = per_molecule(rec, A, S, M, mask, part, j, start_ok)
+                        if not close(blk[f"{part}_minus_truth_K"]["uncertainty"][j], np.std([pn[d].sum() / pd_[d].sum() for d in draws[name] if pd_[d].sum() > 0], ddof=1)):
+                            ok_u = False; print(f"      the uncertainty of the {part} part differs at time index {j}: {label} | {name} | {mask}")
                     ok_j = (close(blk["total_minus_truth_K"]["uncertainty"][j], hu) and close(blk["size_of_a_rollouts_total_minus_truth_K"]["value"][j], rms(v))
                             and close(blk["median_over_rollouts_total_minus_truth_K"]["value"][j], np.median(v) if len(v) else np.nan)
                             and close(blk["median_over_rollouts_total_minus_truth_K"]["uncertainty"][j], np.std(med_d, ddof=1) if len(med_d) > 10 else np.nan)
@@ -448,7 +452,7 @@ def test_energy(z, names, runs):
                     if not ok_j:
                         print(f"      differs at time index {j}: {label} | {name} | {mask}")
                     ok_u &= ok_j
-        check(f"{label}: at three times, the uncertainty of the total (the same drawings by plain loops), the size of a rollout's total minus truth, the median over the rollouts "
+        check(f"{label}: at three times, the uncertainties of the total, the kinetic and the potential part (the same drawings by plain loops), the size of a rollout's total minus truth, the median over the rollouts "
               "(numpy's median of the rollouts written out, and of every drawing's rollouts written out) and the largest single rollout", ok_u)
         temp = sum(rec[(a, 0, s)]["kt"] for a in range(A) for s in range(S)) / sum(1.5 * KB * rec[(a, 0, s)]["n"] for a in range(A) for s in range(S))
         sw = m["states_without_an_energy"]
@@ -463,49 +467,69 @@ def test_energy(z, names, runs):
 
     # ---- the models side by side at 180 fs; differences; trend; the step in line
     cmp_ = out["compared_at_one_time"]
-    ok_c, shown = True, []
+
+    def hand_at(label, part, name):
+        """The model's pooled value at 180 fs for a set of molecules and then for each of its drawings: at the model's state at
+        180 fs if it has one, otherwise on the straight line between its two states on either side."""
+        rec, J, A = recs[label]
+        times = [rec[(0, j, 0)]["time"] for j in range(J)]
+        js = [times.index(180.0)] if 180.0 in times else [max(j for j in range(J) if times[j] < 180.0), min(j for j in range(J) if times[j] > 180.0)]
+        nd = [per_molecule(rec, A, S, M, INTACT, part, j, start_ok) for j in js]
+        vals = []
+        for d in [sets[name]] + list(draws[name]):
+            r = [num[d].sum() / den[d].sum() for num, den in nd]
+            vals.append(r[0] if len(r) == 1 else r[0] + (180.0 - times[js[0]]) / (times[js[1]] - times[js[0]]) * (r[1] - r[0]))
+        return np.array(vals), [times[j] for j in js]
+    hand = {(lb, part, name): hand_at(lb, part, name)[0] for lb in recs for part in ("total", "kinetic", "potential") for name in (ALL, UNSEEN)}
+    ok_c, shown, shares = True, [], {}
     for label, (rec, J, A) in recs.items():
         blk = cmp_["models"][label]
+        used = hand_at(label, "total", ALL)[1]
         times = [rec[(0, j, 0)]["time"] for j in range(J)]
-        used = [180.0] if 180.0 in times else [max(t for t in times if t < 180.0), min(t for t in times if t > 180.0)]
-        share = min(sum(1 for a in range(A) for s in range(S) if "km" in rec[(a, times.index(u), s)] and rec[(a, times.index(u), s)]["intact"]) for u in used) / (A * S)
-        ok_c &= blk["from_states_at_fs"] == used and close(blk["share_of_rollouts_intact"], share)
+        per_state = [sum(1 for a in range(A) for s in range(S) if "km" in rec[(a, times.index(u), s)] and rec[(a, times.index(u), s)]["intact"]) for u in used]
+        shares[label] = per_state
+        ok_c &= blk["from_states_at_fs"] == used and close(blk["share_of_rollouts_intact"], min(per_state) / (A * S))
         for name in (ALL, UNSEEN):
             for part in ("total", "kinetic", "potential"):
-                hv = value_at(rec, J, A, S, M, part, 180.0, sets[name], start_ok)
-                hu = np.std([value_at(rec, J, A, S, M, part, 180.0, d, start_ok) for d in draws[name][:60]], ddof=1) if part == "total" and name == ALL else None
-                got = blk["by_molecules"][name][f"{part}_minus_truth_K"]
-                ok_c &= close(got["value"], hv)
-                if hu is not None:                                  # the first 60 drawings by plain loops: the code's spread over these same 60 must agree
-                    sm = {"time_fs": np.array(times), "den": np.stack([per_molecule(rec, A, S, M, INTACT, "total", j, start_ok)[1] for j in range(J)]),
-                          "total": np.stack([per_molecule(rec, A, S, M, INTACT, "total", j, start_ok)[0] for j in range(J)])}
-                    ok_c &= close(np.std(se.at_time(sm, "total", 180.0, draws[name][:60])[0], ddof=1), hu)
+                got, h = blk["by_molecules"][name][f"{part}_minus_truth_K"], hand[(label, part, name)]
+                ok_c &= close(got["value"], h[0]) and close(got["uncertainty"], np.std(h[1:], ddof=1))
         shown.append(f"{label} from {used}")
-    check("the models side by side at 180 fs: total, kinetic and potential minus truth for both sets of molecules, taken at the model's state at 180 fs or on the straight line between its two states on either side "
-          f"({'; '.join(shown)}), and the share of rollouts intact", ok_c)
-    hand_all = {lb: np.array([value_at(*recs[lb][:1], recs[lb][1], recs[lb][2], S, M, "total", 180.0, d, start_ok) for d in [sets[ALL]] + list(draws[ALL])]) for lb in recs}
+    two_states_differ = [lb for lb, v in shares.items() if len(v) == 2 and v[0] != v[1]]
+    check("the models side by side at 180 fs: total, kinetic and potential minus truth and their uncertainties for both sets of molecules (plain loops over all drawings), taken at the model's state at 180 fs or on the "
+          f"straight line between its two states on either side ({'; '.join(shown)}); the share of rollouts intact is that of the state with fewer (the two states differ for {two_states_differ})",
+          ok_c and len(two_states_differ) >= 3)
     ok_d = True
     for row in cmp_["differences"]:
-        hv = hand_all[row["first"]] - hand_all[row["second"]]
-        got = row["by_molecules"][ALL]
-        ok_d &= close(got["value_K"], hv[0]) and close(got["uncertainty_K"], np.std(hv[1:], ddof=1))
-    check(f"the differences between models at 180 fs ({', '.join(r['first'] + ' minus ' + r['second'] for r in cmp_['differences'])}) and their uncertainties with the molecules drawn together, by plain loops over all {N_DRAWS} drawings",
-          ok_d and len(cmp_["differences"]) == 4 and [(r["first"], r["second"]) for r in cmp_["differences"]] == [("32 fs", "8 fs"), ("64 fs", "8 fs"), ("1 fs", "8 fs"), ("1 fs, predicts the change of momentum", "1 fs")])
+        for name in (ALL, UNSEEN):
+            hv = hand[(row["first"], "total", name)] - hand[(row["second"], "total", name)]
+            got = row["by_molecules"][name]
+            ok_d &= close(got["value_K"], hv[0]) and close(got["uncertainty_K"], np.std(hv[1:], ddof=1))
+    check(f"the differences between models at 180 fs ({', '.join(r['first'] + ' minus ' + r['second'] for r in cmp_['differences'])}) and their uncertainties with the molecules drawn together, for both sets of molecules, "
+          f"by plain loops over all {N_DRAWS} drawings",
+          ok_d and len(cmp_["differences"]) == 4 and [(r["first"], r["second"]) for r in cmp_["differences"]] == [("32 fs", "8 fs"), ("64 fs", "8 fs"), ("1 fs", "8 fs"), ("1 fs, predicts the change of momentum", "1 fs")]
+          and not close(cmp_["differences"][0]["by_molecules"][ALL]["value_K"], cmp_["differences"][0]["by_molecules"][UNSEEN]["value_K"], 1e-3))
     tr = cmp_["trend_with_the_step"]
     in_trend = ["4 fs", "8 fs", "9 fs", "11 fs", "12 fs", "15 fs", "16 fs"]
     xs = np.array([4.0, 8, 9, 11, 12, 15, 16])
-    slopes = np.array([np.polyfit(xs, [hand_all[lb][i] for lb in in_trend], 1)[0] for i in range(N_DRAWS + 1)])
-    means = np.array([np.mean([hand_all[lb][i] for lb in in_trend]) for i in range(N_DRAWS + 1)])
-    tb = tr["by_molecules"][ALL]
-    check(f"the trend with the step over the seven models from 4 to 16 fs (the 1 fs models, 32 fs and 64 fs are not in it): slope {tb['slope_K_per_fs']:+.4f} +- {tb['slope_uncertainty']:.4f} K per fs "
-          f"(numpy's straight-line fit through the by-hand values: {slopes[0]:+.4f} +- {np.std(slopes[1:], ddof=1):.4f}); from 4 to 16 fs {tb['change_over_the_range_K']:+.3f} K (slope x 12); mean of the models {tb['mean_of_the_models_K']:+.3f} K",
-          tr["models"] == in_trend and close(tb["slope_K_per_fs"], slopes[0]) and close(tb["slope_uncertainty"], np.std(slopes[1:], ddof=1)) and close(tb["change_over_the_range_K"], 12 * slopes[0])
-          and close(tb["change_over_the_range_uncertainty_K"], 12 * np.std(slopes[1:], ddof=1)) and close(tb["mean_of_the_models_K"], means[0]) and close(tb["mean_uncertainty_K"], np.std(means[1:], ddof=1))
-          and close(tb["largest_loss_K"], min(hand_all[lb][0] for lb in in_trend)) and close(tb["smallest_loss_K"], max(hand_all[lb][0] for lb in in_trend)))
+    ok_t, said = tr["models"] == in_trend, []
+    for name in (ALL, UNSEEN):
+        slopes = np.array([np.polyfit(xs, [hand[(lb, "total", name)][i] for lb in in_trend], 1)[0] for i in range(N_DRAWS + 1)])
+        means = np.array([np.mean([hand[(lb, "total", name)][i] for lb in in_trend]) for i in range(N_DRAWS + 1)])
+        tb = tr["by_molecules"][name]
+        ok_t &= (close(tb["slope_K_per_fs"], slopes[0]) and close(tb["slope_uncertainty"], np.std(slopes[1:], ddof=1)) and close(tb["change_over_the_range_K"], 12 * slopes[0])
+                 and close(tb["change_over_the_range_uncertainty_K"], 12 * np.std(slopes[1:], ddof=1)) and close(tb["mean_of_the_models_K"], means[0]) and close(tb["mean_uncertainty_K"], np.std(means[1:], ddof=1))
+                 and close(tb["largest_loss_K"], min(hand[(lb, "total", name)][0] for lb in in_trend)) and close(tb["smallest_loss_K"], max(hand[(lb, "total", name)][0] for lb in in_trend)))
+        said.append(f"{name}: slope {tb['slope_K_per_fs']:+.4f} +- {tb['slope_uncertainty']:.4f} K per fs (numpy's straight-line fit through the by-hand values {slopes[0]:+.4f} +- {np.std(slopes[1:], ddof=1):.4f})")
+    check("the trend with the step over the seven models from 4 to 16 fs (the 1 fs models, 32 fs and 64 fs are not in it), for both sets of molecules: " + "; ".join(said)
+          + "; the change from 4 to 16 fs is the slope x 12; the mean of the models; the largest and the smallest loss",
+          ok_t and not close(tr["by_molecules"][ALL]["slope_K_per_fs"], tr["by_molecules"][UNSEEN]["slope_K_per_fs"], 1e-3))
+    ok_l = True
+    for name in (ALL, UNSEEN):
+        il = out["step_in_line_against_its_neighbours"]["by_molecules"][name]
+        hl = hand[("12 fs", "total", name)] - 0.5 * (hand[("9 fs", "total", name)] + hand[("15 fs", "total", name)])
+        ok_l &= close(il["value_K"], hl[0]) and close(il["uncertainty_K"], np.std(hl[1:], ddof=1))
     il = out["step_in_line_against_its_neighbours"]["by_molecules"][ALL]
-    hl = hand_all["12 fs"] - 0.5 * (hand_all["9 fs"] + hand_all["15 fs"])
-    check(f"the 12 fs model against the mean of the 9 and 15 fs models at 180 fs: {il['value_K']:+.4f} +- {il['uncertainty_K']:.4f} K (by hand {hl[0]:+.4f} +- {np.std(hl[1:], ddof=1):.4f})",
-          close(il["value_K"], hl[0]) and close(il["uncertainty_K"], np.std(hl[1:], ddof=1)))
+    check(f"the 12 fs model against the mean of the 9 and 15 fs models at 180 fs, for both sets of molecules, by plain loops (all molecules: {il['value_K']:+.4f} +- {il['uncertainty_K']:.4f} K)", ok_l)
     pm = out["per_molecule_sums"]
     ok_p = pm["molecules"] == [f"{m:02d}_{n}" for m, n in enumerate(NAMES)] and pm["never_seen_in_training"] == [m % 2 == 1 for m in range(M)]
     for label in ("1 fs", "12 fs", "64 fs"):
@@ -516,9 +540,26 @@ def test_energy(z, names, runs):
                 ok_p &= close(pm["models"][label][part][j], num, 1e-7) and close(pm["models"][label]["den"][j], den, 1e-7)       # 1.5 kB x atoms: the code's Boltzmann constant and ase's differ in the seventh digit
     check("the per-molecule sums written into the result are the by-hand sums (three models, three parts, two times), with the molecules' names and which were never seen", ok_p)
     lines = se.summary_energy(out)
-    check("what is printed holds a line per model at 180 fs, the four differences, the trend and the step in line",
-          sum(1 for ln in lines if " | " in ln and ln.split(":")[0] in recs) == len(recs) and sum(1 for ln in lines if " minus " in ln and " +- " in ln and ln.split(" minus ")[0] in recs) == 4
-          and any(ln.startswith("all molecules: slope ") for ln in lines) and any("the step in line with C-H" in ln for ln in lines))
+    ok_pr = True
+    for label in recs:                                             # every printed number of the lines at 180 fs is the result's own number in its place
+        a_ = cmp_["models"][label]["by_molecules"][ALL]
+        want = f"{label}: " + " | ".join(f"{a_[k + '_minus_truth_K']['value']:+.2f} +- {a_[k + '_minus_truth_K']['uncertainty']:.2f}" for k in ("total", "kinetic", "potential")) + f" | {cmp_['models'][label]['share_of_rollouts_intact']:.3f} | "
+        ok_pr &= sum(1 for ln in lines if ln.startswith(want)) == 1
+    for row in cmp_["differences"]:
+        want = f"{row['first']} minus {row['second']}: " + "; ".join(f"{name} {b_['value_K']:+.2f} +- {b_['uncertainty_K']:.2f} K" for name, b_ in row["by_molecules"].items())
+        ok_pr &= want in lines
+    for name in (ALL, UNSEEN):
+        b_ = cmp_["trend_with_the_step"]["by_molecules"][name]
+        want = (f"{name}: slope {b_['slope_K_per_fs']:+.3f} +- {b_['slope_uncertainty']:.3f} K per fs of step; from the shortest to the longest step {b_['change_over_the_range_K']:+.2f} +- "
+                f"{b_['change_over_the_range_uncertainty_K']:.2f} K; mean of the models {b_['mean_of_the_models_K']:+.2f} +- {b_['mean_uncertainty_K']:.2f} K (from {b_['largest_loss_K']:+.2f} to {b_['smallest_loss_K']:+.2f})")
+        ok_pr &= want in lines
+        b_ = out["step_in_line_against_its_neighbours"]["by_molecules"][name]
+        ok_pr &= any(ln.startswith(f"{name}: {b_['value_K']:+.2f} +- {b_['uncertainty_K']:.2f} K (totals: 12 fs {b_['totals_K']['12 fs']:+.2f}, 9 fs {b_['totals_K']['9 fs']:+.2f}, 15 fs {b_['totals_K']['15 fs']:+.2f})") for ln in lines)
+    a12 = cmp_["models"]["12 fs"]["by_molecules"][ALL]
+    check("what is printed: a line per model at 180 fs with total, kinetic and potential in that order, the four differences with their uncertainties for both sets of molecules, the trend (the largest loss before the "
+          "smallest) and the step in line, each number the result's own number in its place",
+          ok_pr and abs(a12["kinetic_minus_truth_K"]["value"] - a12["potential_minus_truth_K"]["value"]) > 0.01
+          and abs(cmp_["trend_with_the_step"]["by_molecules"][ALL]["largest_loss_K"] - cmp_["trend_with_the_step"]["by_molecules"][ALL]["smallest_loss_K"]) > 0.01)
     return out
 
 
@@ -550,6 +591,7 @@ def test_bonds(z, names, runs):
     draws[UNSEEN] = np.array(unseen)[g.integers(0, len(unseen), size=(N_DRAWS, len(unseen)))]
     sets = {ALL: list(range(M)), UNSEEN: unseen}
     total = {"n": 0, "nan": 0, "kind": {}, "type": {}, "rollouts": 0}
+    fewer_with_values = False
     for r in runs:
         label = label_of(r)
         rows, events = hand_bonds(r, z, names)
@@ -598,9 +640,16 @@ def test_bonds(z, names, runs):
                         ok_t &= got[key] is None
                         continue
                     v = [x for row in mine for x in pick(row)]
-                    ok_t &= got[key]["values"] == len(v) and close(got[key]["error_A"], rms(v)) and got[key]["molecules"] == len({row["mol"] for row in mine if len(pick(row))})
+                    with_values = {row["mol"] for row in mine if len(pick(row))}
+                    ok_t &= got[key]["values"] == len(v) and close(got[key]["error_A"], rms(v)) and got[key]["molecules"] == len(with_values)
+                    fewer_with_values |= len(with_values) < len({row["mol"] for row in mine})
+                    ss, cnt = np.zeros(M), np.zeros(M)             # per molecule: the sum of the squared errors and their number, for the drawings
+                    for row in mine:
+                        ss[row["mol"]] += sum(x * x for x in pick(row)); cnt[row["mol"]] += len(pick(row))
+                    hd = [np.sqrt(ss[d].sum() / cnt[d].sum()) for d in draws[name] if cnt[d].sum() > 0]
+                    ok_t &= close(got[key]["uncertainty_A"], np.std(hd, ddof=1) if len(hd) > 10 else np.nan)
             dd = ty["difference_of_two_types"]["by_molecules"][name]
-            for key, pick in (("one_step", lambda row: [v[1] for v in row["one"]]), ("after_10_steps", lambda row: [v[1] for v in row["k10"]])):
+            for key, pick in (("one_step", lambda row: [v[1] for v in row["one"]]), ("after_10_steps", lambda row: [v[1] for v in row["k10"]]), ("at_about_180_fs", lambda row: row["late"])):
                 if key == "after_10_steps" and r["roll_dq"].shape[1] <= 10:
                     ok_t &= dd[key] is None
                     continue
@@ -609,7 +658,8 @@ def test_bonds(z, names, runs):
                 hv = typical("C3-H1", sets[name]) - typical("C4-H1", sets[name])
                 hu = np.std([v for v in (typical("C3-H1", d) - typical("C4-H1", d) for d in draws[name]) if np.isfinite(v)], ddof=1)
                 ok_t &= close(dd[key]["difference_A"], hv) and close(dd[key]["uncertainty_A"], hu)
-        check(f"{label}: error by type of bond (after one step, after 10 steps, at {rows[0]['late_fs']:g} fs; bonds, molecules, values), and the error of C3-H1 minus that of C4-H1 with the molecules drawn together, by plain loops", ok_t)
+        check(f"{label}: error by type of bond (after one step, after 10 steps, at {rows[0]['late_fs']:g} fs; bonds, molecules that hold the type, molecules with values, values, uncertainty), and the error of C3-H1 minus that of "
+              "C4-H1 at the three moments with the molecules drawn together, by plain loops", ok_t)
         # ---- the first bond to break
         fb = m["first_bond_to_break"]
         got_ev = {(e["start"], e["start_time_fs"]): e for e in fb["events"]}
@@ -627,6 +677,7 @@ def test_bonds(z, names, runs):
         total["n"] += len(events); total["nan"] += sum(1 for e in events if e.get("nan")); total["rollouts"] += 4 * S
         check(f"{label}: the first bond to break in each of its {len(events)} rollouts that are not intact at the end (step, time, molecule, type and kind of the bond furthest off, its error, how many bonds are beyond the limit; "
               f"{sum(1 for e in events if e.get('nan'))} stopped being numbers), by plain loops", ok_f and fb["first_bond_by_kind"] == by_kind and fb["first_bond_by_type"] == by_type)
+    check("in at least one model a type of bond has values from fewer molecules than hold it (all rollouts of one molecule came apart before step 10), so the two numbers of molecules are told apart", fewer_with_values)
     fa = out["first_bond_to_break_all_models"]
     all_bonds = [bond_kind(names[s], *b) for s in range(S) for b in SPEC[names[s]]["bonds"]]
     check(f"the first bonds to break added over the models: {fa['rollouts_not_intact_at_the_end']} of {fa['rollouts']} rollouts (by hand {total['n']} of {total['rollouts']}), by kind {fa['first_bond_by_kind']}; "
@@ -647,6 +698,12 @@ def test_bonds(z, names, runs):
     check(f"rare types against hard types (12 fs model, one step, types with values from at least {least} molecules; a type absent from the training frames counts as 0): {rare['types']} types, "
           f"rank correlation {se.num(rare['rank_correlation'], '+.4f')} (by hand with the ranks written out {se.num(hr, '+.4f')})", rare["types"] == len(pairs) and close(rare["rank_correlation"], hr) and len(pairs) >= 4)
     lines = se.summary_bonds(out)
+    d12 = out["models"]["12 fs"]["error_by_type_of_bond"]["difference_of_two_types"]["by_molecules"]
+    want = "12 fs: " + " | ".join(f"{d12[ALL][key]['difference_A']:+.4f} +- {d12[ALL][key]['uncertainty_A']:.4f}" for key in ("one_step", "after_10_steps", "at_about_180_fs"))
+    s12 = out["models"]["12 fs"]["error_against_stretch"][ALL]["one step from a true state"]["O-H"]["all moments"]
+    want_s = f"O-H {s12['slope_A_per_A']:+.3f} +- {s12['slope_uncertainty']:.3f} | {s12['swing_of_model_over_true']:.3f} +- {s12['swing_uncertainty']:.3f} | {s12['in_step']:.3f} +- {s12['in_step_uncertainty']:.3f} ({s12['values']} values, {s12['molecules']} molecules)"
+    check("what is printed for the bonds: the difference of the two C-H types is that of all molecules (not of the never seen), and a slope line gives slope, swing and in step of the result in that order",
+          want in lines and abs(d12[ALL]["one_step"]["difference_A"] - d12[UNSEEN]["one_step"]["difference_A"]) > 1e-5 and sum(1 for ln in lines if ln.startswith("12 fs: ") and want_s in ln) >= 1)
     check("what is printed holds the slope lines, the difference of the two C-H types, the rank correlation and the first bonds to break of all models together",
           any(ln.startswith("12 fs: C-H ") and " | " in ln for ln in lines) and any("error of C3-H1 minus error of C4-H1" in ln for ln in lines)
           and any(ln.startswith("--- rank correlation between") for ln in lines) and any(ln.startswith("all models together: ") for ln in lines))
@@ -758,15 +815,15 @@ def main():
     events = {
         12: dict(nan_from=[(2, 7, 5), (0, 16, 1)], broken_from=[(1, 4, 3, 0, 0.8), (3, 13, 20, 1, -0.7), (2, 0, 9, 4, 0.9), (2, 0, 9, 1, 0.6)], blip=[(0, 9, 6, 0, 0.9)],
                 far_from=[(3, 20, 8, 0, (0.0, 60.0, 0.0)), (0, 21, 9, 1, (0.0, 0.0, -49.0)), (1, 18, 7, 0, (40.0, 40.0, 0.0))], wild=[(2, 11, 15, 3.0)]),
-        9: dict(nan_from=[(1, 2, 11)], broken_from=[(0, 22, 4, 0, 0.6)]),
+        9: dict(nan_from=[(1, 2, 11)], broken_from=[(0, 22, 4, 0, 0.6)] + [(a, s, 2, 0, 0.7) for a in range(4) for s in (12, 13, 14)]),      # every rollout of the water molecule comes apart at step 2
         15: dict(p_h=0.9, p_heavy=0.97, broken_from=[(2, 10, 12, 2, 0.7)]),
         1: dict(nan_from=[(3, 5, 131)], broken_from=[(0, 1, 6, 0, 0.9), (2, 18, 150, 1, 0.75)], blip=[(1, 12, 7, 0, 1.0)]),
         4: dict(p_h=1.03, p_heavy=1.0, pos_noise=0.02, broken_from=[(0, 22, 40, 0, 0.6), (1, 5, 2, 1, 0.95)]),
-        8: dict(p_h=0.96, p_heavy=0.93),
+        8: dict(p_h=0.96, p_heavy=0.93, broken_from=[(1, 6, 23, 0, 0.7)]),              # comes apart between the states at 176 and 184 fs
         11: dict(p_h=0.94, p_heavy=0.92, broken_from=[(3, 3, 14, 0, 0.8)]),
-        16: dict(p_h=0.93, p_heavy=0.9),
-        32: dict(p_h=0.85, p_heavy=0.9, broken_from=[(1, 15, 4, 0, -0.65)]),
-        64: dict(p_h=0.7, p_heavy=0.8, broken_from=[(0, 0, 2, 0, 0.9)]),
+        16: dict(p_h=0.93, p_heavy=0.9, broken_from=[(2, 19, 12, 1, 0.8)]),             # between 176 and 192 fs
+        32: dict(p_h=0.85, p_heavy=0.9, broken_from=[(1, 15, 4, 0, -0.65), (3, 8, 6, 0, 0.75)]),      # the second between 160 and 192 fs
+        64: dict(p_h=0.7, p_heavy=0.8, broken_from=[(0, 0, 2, 0, 0.9), (2, 17, 3, 1, 0.9)]),           # the second between 128 and 192 fs
     }
     runs = [make_run(z, names, step, rng, **events[step]) for step in STEPS]
     runs.append(make_run(z, names, 1, rng, change=True, pos_noise=0.02, nan_from=[(0, 23, 44)], blip=[(1, 12, 7, 0, 1.0)]))

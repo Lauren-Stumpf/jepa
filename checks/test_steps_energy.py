@@ -363,6 +363,13 @@ def main():
         xyz3 = os.path.join(tmp, "long.xyz")
         ase.io.write(xyz3, [octane, folded, moved], format="extxyz")
         cb4 = se.count_bond_types(xyz3, quiet)
+        near = ase.Atoms("CH2", positions=[[0, 0, 0], [1.36, 0, 0], [0, 1.40, 0]], cell=[30, 30, 30], pbc=True)   # the rule: a C-H pair is a bond below 1.3 x (0.76 + 0.31) = 1.391 A
+        one_way = ase.Atoms("OH2", positions=[[0.1, 5, 5], [29.14, 5, 5], [0.34, 5.93, 5]], cell=[30, 30, 30], pbc=[True, False, False])     # the box repeats along x only; the water lies across that edge
+        other_way = ase.Atoms("OH2", positions=[[0.1, 5, 5], [29.14, 5, 5], [0.34, 5.93, 5]], cell=[30, 30, 30], pbc=[False, True, True])    # the box does not repeat along x: the far hydrogen is far
+        xyz5 = os.path.join(tmp, "rule.xyz")
+        ase.io.write(xyz5, [near], format="extxyz"); cb5 = se.count_bond_types(xyz5, quiet)
+        ase.io.write(xyz5, [one_way], format="extxyz"); cb6 = se.count_bond_types(xyz5, quiet)
+        ase.io.write(xyz5, [other_way], format="extxyz"); cb7 = se.count_bond_types(xyz5, quiet)
         with open(os.path.join(tmp, "odd.xyz"), "w") as f:
             f.write("2\nLattice=\"30 0 0 0 30 0 0 0 30\" Properties=species:S:1:pos:R:3 pbc=\"T T T\"\nC 0 0 0\nS 1.8 0 0\n")
         try:
@@ -379,6 +386,9 @@ def main():
     ok &= check(f"a molecule longer than half its box (octane, 11 A, in a box 12.5 A long), written whole, folded into the box and across its edge, keeps its 7 C-C and 18 C-H bonds in every frame: {cb4['count']}; "
                 f"a frame with an element that has no radius stops the count with a message ('{odd[:60]}...')",
                 cb4["count"] == {"C4-H1": 54, "C4-C4": 21} and cb4["atoms_without_a_bond"] == 0 and "elements without a radius" in odd)
+    ok &= check(f"the rule's own distance: a C-H pair at 1.36 A is a bond and one at 1.40 A is not (limit 1.3 x the two radii = 1.391 A): {cb5['count']}, {cb5['atoms_without_a_bond']} atom without a bond; "
+                f"a box that repeats in one direction only: a water across that edge keeps both bonds ({cb6['count']}), across an edge that does not repeat it loses one ({cb7['count']})",
+                cb5["count"] == {"C1-H1": 1} and cb5["atoms_without_a_bond"] == 1 and cb6["count"] == {"O2-H1": 2} and cb7["count"] == {"O1-H1": 1} and cb7["atoms_without_a_bond"] == 1)
 
     # ================================================================ energy
     pot = WorldPotential(cyc)
@@ -588,6 +598,18 @@ def main():
                 out_five["checks"]["truth_keeps_its_total_energy"] is True and out_five["checks"]["starts_left_out_because_their_true_path_changes_its_energy"] == [9, 10, 11, 12, 13]
                 and out_five["models"]["12 fs"]["rollouts"] == 4 * (S - 5) and out_five["models"]["12 fs"]["by_molecules"][ALL][EVERY]["rollouts"][3] == 4 * (S - 5)
                 and out_five["models"]["12 fs"]["states_without_an_energy"]["not a number"] == 4 and out_five["models"]["12 fs"]["by_molecules"][ALL][EVERY]["rollouts"][25] == 4 * (S - 5) - 1)
+    ok &= check(f"the share of rollouts intact at 180 fs counts the starts that are used only: {out_five['compared_at_one_time']['models']['12 fs']['share_of_rollouts_intact']:.4f} (by hand 1: none of the "
+                f"{4 * (S - 5)} rollouts of the starts used has come apart by 180 fs)",
+                out_five["compared_at_one_time"]["models"]["12 fs"]["share_of_rollouts_intact"] == 1.0 and out_five["compared_at_one_time"]["models"]["12 fs"]["from_states_at_fs"] == [180.0])
+    class NoNumber(WorldPotential):                                          # the potential gives no number for the states of start 3
+        def energy(self, s, q):
+            return float("nan") if s == 3 else WorldPotential.energy(self, s, q)
+    try:
+        se.truth_energy(z, T2, [r0], NoNumber(cyc), {}, quiet); stopped = "it went on"
+    except RuntimeError as err:
+        stopped = str(err)
+    ok &= check(f"a true state for which the potential gives no number stops the run in the check on the true path, with a message that names the starts ('{stopped[:70]}...')",
+                "the potential gave no number for 104 true states (starts [3])" in stopped)
     kin = (z["p"][:, :, 1:, :] ** 2).sum((-1, -2)) / (2 * ct.MASS[1])          # [times, S] the true kinetic energy (eV)
     z_wander = dict(z); z_wander["p"] = z["p"].copy()
     z_wander["p"][i0 + 100:, 20] *= 1.005                                    # start 20: 1 % more kinetic energy from 100 fs on
