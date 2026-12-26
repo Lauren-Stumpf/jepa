@@ -17,7 +17,8 @@
 #       The cluster is shared: read the cards first (nvidia-smi) and name only free ones; the stage looks again and
 #       starts nothing if a named card has 500 MiB or more in use. Writes results/eval/r16/steps_energy.json and
 #       results/eval/r16/steps_energy.log. It runs for a while: start it in a tmux session, for example
-#         tmux new-session -d -s energy_steps "bash scripts/run_steps_energy.sh energy 0,1,2,3 > results/eval/r16_energy_stage.out 2>&1"
+#         tmux new-session -d -s energy_steps "bash scripts/run_steps_energy.sh energy 0,1,2,3 > results/eval/r16/steps_energy_stage.out 2>&1"
+#       (results/eval/r16 is there once the bonds stage has run; otherwise make it first).
 #       PET-MAD is read from the Hugging Face cache of the node and nothing is downloaded (HF_HUB_OFFLINE=1). Every
 #       time pet_mad builds its calculator it rewrites a model file in a cache folder; by default that folder is
 #       shared by all PET-MAD jobs of the user (~/.cache/pet-mad, on the network home). This stage gives its workers
@@ -28,7 +29,8 @@
 # write over a result that exists, and mark a run that is going with a folder results/eval/r16/steps_<stage>.lock
 # (also seen from the other node). Exit codes, printed at the end of each log: 0 done; 1 refused, or stopped with an
 # error; 3 (energy) the check on the true path's own energy failed: the result file holds the check only and no
-# state of any model was sent to PET-MAD; 143 the stage was stopped from outside.
+# state of any model was sent to PET-MAD (move that file away before another run: a result that exists is not
+# overwritten); 143 the stage was stopped from outside (its log then ends with "stopped before it finished").
 set -uo pipefail
 STAGE="${1:-}"
 shift || true
