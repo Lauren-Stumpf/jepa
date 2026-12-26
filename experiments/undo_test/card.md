@@ -31,8 +31,8 @@ Varied: who steps the state forward (exact dynamics or the model). Matched: the 
 **Controls.**
 - Works, displacement: at step 0 the gap of the followed property is the size asked for (to 1e-6 K), and kinetic energy, total energy and total momentum are those of the untouched state.
 - Works, exact runs: each untouched exact run retraces the saved exact run it was cut from (every property within 1e-6 over the first 62 steps).
-- Works, model runs: the model loop of this card, started where the saved rollout started, lands on the saved rollout's state after one step (positions and momenta within 1e-5, the limit of the repository's own one-step check), and keeps the total energy.
-- Must show nothing: a copy displaced by 0 K through the same code stays on the untouched run. Exact dynamics: every property within 1e-6 K for 62 steps. Model (28 systems, before the long runs): every property measured in kelvin within 0.05 K over the first 2 steps, and over 16 steps within 10 times the gap between two runs of the same untouched batch (the graphics card may round differently from call to call and chaos makes that grow; the count of near neighbours moves in steps and is left out).
+- Works, model runs: the model loop of this card, started where the saved rollout started, lands on the saved rollout's state after one step (positions and momenta within 1e-5, the limit of the repository's own one-step check, or 10 times the difference between two runs of that same step if that is larger), and keeps the total energy.
+- Must show nothing: a copy displaced by 0 K through the same code stays on the untouched run. Exact dynamics: every property within 1e-6 K for 62 steps. Model (28 systems, before the long runs): every property measured in kelvin within a limit over the first 2 steps and over 16 steps, each limit being 0.05 K or 10 times the gap between two runs of the same untouched batch over the same steps, whichever is larger (the graphics card may round differently from call to call and chaos makes that grow; the count of near neighbours moves in steps and is left out).
 - Works, arms: step 0 of every run has the properties of the start of its own arm, in both runners, and the analysis stops if a gap at step 0 is not the displacement of its arm.
 - If any control fails, the set-up is broken and nothing else is read.
 
@@ -53,7 +53,8 @@ Varied: who steps the state forward (exact dynamics or the model). Matched: the 
   - P2 as written: the first single step at which the mean turning gap is at or below half. See the note on P2 below; the reading of the turning set is the late gap.
   - P3a: true if the exact gap from 5 to 10 ps is above half of the start (45 K), false if it is below, otherwise unclear.
   - P3b: false if the model's late gap is clearly smaller than exact dynamics' (by more than two standard errors of the difference); otherwise true.
-  - P4: the excess from 9.5 to 10.5 ps minus half of the excess over the first 0.25 ps, run by run: true if above zero, false if below, otherwise unclear.
+  - P4: the excess from 9.5 to 10.5 ps minus half of the excess over the first 0.25 ps, run by run: true if above zero, false if below, otherwise unclear (also unclear if the excess over the first 0.25 ps is not itself clearly above zero).
+  - The sentence under P3 that defines "faster" by times to halve is replaced by the late-gap comparison of P3b above.
 - Exact dynamics is "fast" for bond vibration if its gap from 2 to 5 ps is below half of the start, and "slow" if its gap from 5 to 10 ps is above half.
 - The model "keeps much more of the gap" than exact dynamics if its late gap is above exact's by more than a quarter of the start (22.5 K) for bond vibration, or an eighth (3.75 K) for turning. It "keeps about as much, or less" if it is below that line. Otherwise unclear.
 
@@ -61,17 +62,19 @@ How the bond-vibration result will be read:
 
 | Reading | Exact dynamics | Model | What it means | What follows |
 |---|---|---|---|---|
-| A | slow (not halved from 5 to 10 ps) | not clearly much faster | physics itself is slow to take this energy back, so even a small steady leak piles up | the slow-feedback idea stays alive; next is one rollout with it |
+| A | slow (not halved from 5 to 10 ps) | not clearly faster (P3b not false) | physics itself is slow to take this energy back, so even a small steady leak piles up | the slow-feedback idea stays alive; next is one rollout with it |
 | B | fast (halved from 2 to 5 ps) | keeps much more of the gap | physics has a return path that the model lacks | slow feedback is dropped; the fix is training on displaced states |
 | C | fast | keeps about as much, or less | slow return does not explain the pile-up; the model must be feeding it at a high rate | neither idea is supported as stated; look at how the model's own resting state is set (the energy correction first) |
 | D | anything else, or unclear | | not established | say so, show the curves, no claim |
 
-**Changes after the first review (26 Dec, before any run).** The independent review found no error in the code that would give a wrong number, and one blocker in this card:
+**Changes after the first and second reviews (26 Dec, before any run).** The independent review found no error in the code that would give a wrong number, and one blocker in this card:
 
 - *Noise.* The energy inside the molecules of one box fluctuates by 87 K in exact dynamics. Two twins that have drifted apart differ by about 124 K, so over 84 starts the gap has a standard error of about 13 K at each time. A gap of 30 K (vibration 20 K hotter) could not be read: in the reviewer's simulation of the first rule, a gap that never returns was read correctly in fewer than 3 of 10 experiments. Changes: vibration 60 K hotter (gap 90 K, about the size of the rollout's own excess), turning 30 K colder, and every reading from window means with their standard errors and an explicit "unclear". The first rule's "within 2 ps" cannot be resolved at this noise and became "from 2 to 5 ps".
 - *P2 is expected to be met for a trivial reason.* Turning in liquid water is hindered: it swings back and forth every 40 to 80 fs. Kinetic energy taken out at fixed positions is shared with the potential energy of that swing within one step, so the turning gap falls below half at the first step whatever happens next. P2 is kept as written, but the turning set is read from the late gap (0.25 to 1 ps), which the swap cannot satisfy.
 - *An advance check from data already on disk* (made after the predictions above were committed in 5c8d217, before any run). For small displacements, what exact dynamics does can be read off its own natural fluctuations (200 ps of 28 runs). That gives, for vibration 60 K hotter: gap of the energy inside molecules 90 K at the start, 52 K after 1 ps, 36 K after 2 ps, 17 K after 4 ps, 3 K after 7.5 ps, 0 after 10 ps (standard errors about 2 K). So exact dynamics is expected to halve the gap in about 1.4 ps, and **P3a is expected to fail**. For turning 30 K colder: -5 K after one step, about -10 K from 50 to 100 fs, -4 K after 0.5 ps, -1.4 K after 1 ps. The predictions are left as they were written. The run still decides two things this check cannot: whether exact dynamics does the same for a displacement of this size and for the rollout's own states, and what the model does.
 - The new code also saves these small-displacement curves so they can be drawn next to the measured ones.
+- *What to expect from the new rule* (second review, simulation with the measured noise): it gave no wrong decided reading when exact dynamics and the model both return in 2 ps, when exact returns in 2 ps and the model in 40 ps, or when both take 40 ps (0 of 100 simulated experiments each). The price is that "unclear" is common: when both return in 2 ps, reading C is reached in only 11 to 48 of 100; P4 is unclear in about half of them or more; the turning verdict is unclear in about 7 of 10. An unclear result is a result of this card, not a failure of it.
+- Second review: reading A now also requires that the model is not clearly faster; the early limits of the model checks are tied to a measured repeat.
 
 **Assumptions** (and how we would notice each is wrong):
 

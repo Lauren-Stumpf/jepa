@@ -17,14 +17,15 @@ gets there is the answer.
 
 Arms (all from the same true states):
   untouched   the true state
-  vib_hot     temperature of bond vibration + 20 K; whole-molecule movement and turning pay for it
-              (one common factor on both). Energy inside each molecule rises by 30 K (1.5 x 20).
+  vib_hot     temperature of bond vibration + 60 K; whole-molecule movement and turning pay for it
+              (one common factor on both). Energy inside each molecule rises by 90 K (1.5 x 60).
               Followed property: intra_energy_K (kinetic energy of vibration plus bond and angle
               energy, per molecule, in kelvin). Inside a molecule, kinetic and bond energy swap
               within one vibration, so the temperature of vibration alone would halve in 16 fs
               without any energy leaving the molecule; the energy inside the molecule does not.
-  rot_cold    temperature of turning - 10 K; whole-molecule movement pays (vibration untouched).
-              Followed property: rot_K.
+  rot_cold    temperature of turning - 30 K; whole-molecule movement pays (vibration untouched).
+              Followed property: rot_K. Hindered turning swaps kinetic and potential energy within one
+              step, so this set is read from its gap between 0.25 and 1 ps, not from the first step.
   zero_copy   control: the same code with 0 K. Must stay on top of the untouched run.
 A further set, "rollout_end": the state of the saved model rollout after 100 ps (one per run),
 continued with exact dynamics. Followed property: intra_energy_K minus its long-run mean in exact
@@ -509,11 +510,15 @@ def mode_model(args):
         Bc = rq.shape[1]
         t0 = time.time()
         _, Ec, _, _, _, _, _, st = model_rollout(step, pot, bad, rq[0], rp[0], masses, cell, kc, keep_states=True)
-        dq = np.abs(st[0] - rq) / np.maximum(np.abs(rq), 1.0)         # relative to the coordinate, or absolute below 1 A (as check_onestep)
-        dp = np.abs(st[1] - rp) / np.sqrt((rp ** 2).mean())
-        check("this loop repeats step 1 of the saved rollout", dq[1].max() <= 1e-5 and dp[1].max() <= 1e-5,
-              f"largest difference: position {dq[1].max():.2e}, momentum {dp[1].max():.2e} of the momentum spread (limits 1e-5); "
-              f"at step {kc}: {dq[kc].max():.2e}, {dp[kc].max():.2e} (reported: rounding grows through chaos); {Bc} runs, {time.time() - t0:.0f} s")
+        st2 = model_rollout(step, pot, bad, rq[0], rp[0], masses, cell, 1, keep_states=True)[7]   # the same first step again: the yardstick
+        rel_q = lambda a, b: float((np.abs(a - b) / np.maximum(np.abs(b), 1.0)).max())   # noqa: E731  relative to the coordinate, or absolute below 1 A (as check_onestep)
+        rel_p = lambda a, b: float(np.abs(a - b).max() / np.sqrt((rp ** 2).mean()))      # noqa: E731
+        rq1, rp1 = rel_q(st2[0][1], st[0][1]), rel_p(st2[1][1], st[1][1])
+        lq, lp = max(1e-5, 10 * rq1), max(1e-5, 10 * rp1)
+        check("this loop repeats step 1 of the saved rollout", rel_q(st[0][1], rq[1]) <= lq and rel_p(st[1][1], rp[1]) <= lp,
+              f"largest difference: position {rel_q(st[0][1], rq[1]):.2e} (limit {lq:.1e}), momentum {rel_p(st[1][1], rp[1]):.2e} of the momentum spread (limit {lp:.1e}); "
+              f"the limits are 1e-5 or 10 times the difference between two runs of the same step here ({rq1:.1e}, {rp1:.1e}); "
+              f"at step {kc}: {rel_q(st[0][kc], rq[kc]):.2e}, {rel_p(st[1][kc], rp[kc]):.2e} (reported: rounding grows through chaos); {Bc} runs, {time.time() - t0:.0f} s")
         dE = np.abs(Ec - Ec[:, :1]).max() / (len(numbers) // 3) * 1e3
         check("the energy correction keeps the total energy", dE < 1e-6, f"largest change {dE:.2e} meV per molecule")
         # must show nothing, at full size and before the long runs: a copy displaced by 0 K stays on the untouched run.
@@ -524,11 +529,11 @@ def mode_model(args):
         rep = [model_rollout(step, pot, bad, q0[:C], p0[:C, arms.index("untouched")], masses, cell, kz)[0][..., K_PROPS] for _ in range(2)]
         fz = model_rollout(step, pot, bad, q0[:C], p0[:C, arms.index("zero_copy")], masses, cell, kz)[0]
         g_rep = float(np.abs(rep[1] - rep[0]).max()); g_zero = float(np.abs(fz[..., K_PROPS] - rep[0]).max())
-        g_zero2 = float(np.abs(fz[:, :3][..., K_PROPS] - rep[0][:, :3]).max())
-        lim = max(0.05, 10 * g_rep)
-        check(f"control, a copy displaced by 0 K stays on the untouched run ({C} systems)", g_zero2 < 0.05 and g_zero <= lim,
-              f"largest gap of a property in kelvin: {g_zero2:.2e} over 2 steps (limit 0.05), {g_zero:.2e} over {kz} steps "
-              f"(limit {lim:.2e} = 10 times the gap between two runs of the same untouched batch, {g_rep:.2e}, or 0.05)")
+        g_zero2 = float(np.abs(fz[:, :3][..., K_PROPS] - rep[0][:, :3]).max()); g_rep2 = float(np.abs(rep[1][:, :3] - rep[0][:, :3]).max())
+        lim, lim2 = max(0.05, 10 * g_rep), max(0.05, 10 * g_rep2)
+        check(f"control, a copy displaced by 0 K stays on the untouched run ({C} systems)", g_zero2 <= lim2 and g_zero <= lim,
+              f"largest gap of a property in kelvin: {g_zero2:.2e} over 2 steps (limit {lim2:.2e}), {g_zero:.2e} over {kz} steps (limit {lim:.2e}); "
+              f"each limit is 0.05 K or 10 times the gap between two runs of the same untouched batch ({g_rep2:.2e} over 2 steps, {g_rep:.2e} over {kz})")
         if args.check_only:
             print("check only: stopping here")
             return 0 if ok else 1
@@ -723,8 +728,10 @@ def analyse(start_run, B, n_mol, exact_feat, model_feat, end_feat, ref_mean, n_b
     else:
         p4_mean, p4_se = (float(x) for x in mean_se(at10 - 0.5 * first))
         p4 = {"above": "true", "below": "false", "unclear": "unclear"}[against(p4_mean, p4_se, 0.0)]
+        if against(*(float(x) for x in mean_se(first)), 0.0) != "above":      # no clear excess at the start: nothing to halve
+            p4 = "unclear"
     mv = lv.get("model_against_exact", "unclear")
-    if exact_speed == "slow" and lv.get("model_not_much_less", False):
+    if exact_speed == "slow" and lv.get("model_not_much_less", False) and not lv.get("model_clearly_keeps_less", True):
         reading = "A: exact dynamics is slow to take the energy back and the model is no faster: a slow leak piles up"
     elif exact_speed == "fast" and mv.startswith("the model keeps much more"):
         reading = "B: exact dynamics takes the energy back within a few ps and the model does not: the model lacks the return path"
@@ -970,10 +977,30 @@ def selftest():
     res = analyse(start_run, B, 64, made_up(6.0, 0.10, 0.5), made_up(6.0, 0.10, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
     check("made-up in-between case (6 ps): reading D, P3a false", res["predictions"]["reading"].startswith("D")
           and res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "false", res["predictions"]["reading"])
-    # noise so large that nothing can be decided: unclear, reading D (never A, B or C by chance)
-    res = analyse(start_run, B, 64, made_up(1.5, 0.10, 3000.0), made_up(40.0, 0.10, 3000.0), endf, ref, n_boot=20, seed=1, log=quiet)
-    check("made-up case with overwhelming noise: P3a unclear, reading D",
-          res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "unclear" and res["predictions"]["reading"].startswith("D"))
+    # exact slow and the model clearly faster (6 ps): P3b false, and the reading is D, not A
+    res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(6.0, 0.10, 0.5), endf, ref, n_boot=20, seed=1, log=quiet)
+    check("made-up exact slow, model clearly faster: P3b false and reading D (not A)",
+          res["predictions"]["P3b_model_is_no_faster_than_exact_for_vibration"] == "false" and res["predictions"]["reading"].startswith("D"), res["predictions"]["reading"])
+    # exact fast, model a little slower (2.5 ps): the late gaps differ by less than the line (a quarter of the start): reading C
+    res = analyse(start_run, B, 64, made_up(1.5, 0.10, 0.5), made_up(2.5, 0.10, 0.5), endf, ref, n_boot=20, seed=1, log=quiet)
+    dl = res["late_gap"]["vib_hot"]["model_minus_exact"]
+    check("made-up exact 1.5 ps, model 2.5 ps: late gaps differ by less than a quarter of the start: reading C",
+          0 < dl < Gv / 4 and res["predictions"]["reading"].startswith("C"), f"{dl:.2f} K against the line {Gv / 4:.1f}")
+    # exact fast, model 4.5 ps: the late gaps differ by more than the line: reading B
+    res = analyse(start_run, B, 64, made_up(1.5, 0.10, 0.5), made_up(4.5, 0.10, 0.5), endf, ref, n_boot=20, seed=1, log=quiet)
+    dl = res["late_gap"]["vib_hot"]["model_minus_exact"]
+    check("made-up exact 1.5 ps, model 4.5 ps: late gaps differ by more than a quarter of the start: reading B",
+          dl > Gv / 4 and res["predictions"]["reading"].startswith("B"), f"{dl:.2f} K against the line {Gv / 4:.1f}")
+    # a gap that sits exactly on the line with a spread between runs (half the runs 15 K above half of the start, half
+    # 15 K below, from step 1 on): nothing can be decided: P3a unclear, reading D (never A, B or C)
+    on_line = np.repeat(base, 3, 1).copy()
+    side = np.where(start_run % 2 == 0, 1.0, -1.0)[:, None]
+    on_line[:, 1, :, NAMES.index("vib_K")] += np.where(t > 0, (Gv / 2 + 15.0 * side) / 1.5, kv)
+    on_line[:, 2, :, NAMES.index("rot_K")] += kr * np.exp(-t / 0.10)
+    res = analyse(start_run, B, 64, on_line, on_line.copy(), endf, ref, n_boot=20, seed=1, log=quiet)
+    check("made-up gap on the line with a spread between runs: P3a unclear, exact speed unclear, reading D",
+          res["predictions"]["P3a_exact_has_not_halved_vibration_gap_within_10_ps"] == "unclear" and res["predictions"]["vibration_exact_speed"] == "unclear"
+          and res["predictions"]["reading"].startswith("D"), res["predictions"]["reading"])
     # model clearly faster than exact for vibration: P3b false; model slow for turning: P2 false and the late turning gap says so
     res = analyse(start_run, B, 64, made_up(40.0, 0.10, 0.5), made_up(1.5, 3.0, 0.5), endf, ref, n_boot=50, seed=1, log=quiet)
     check("made-up model faster for vibration and slow for turning: P3b false, P2 false, turning 'keeps much more', not reading A",
