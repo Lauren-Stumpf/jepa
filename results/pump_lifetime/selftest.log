@@ -1,0 +1,58 @@
+PASS  equilibrium shape has no stretch or bend energy, and no motion  [0.00000000e+00 0.00000000e+00 0.00000000e+00 0.00000000e+00
+ 4.09202450e-26 1.00909607e-27 0.00000000e+00]
+PASS  stretch energy of a bond 0.1 bohr too long  759.1166 against 759.1166 K
+PASS  bend energy of an angle 5 degrees too wide  168.3335 against 168.3335 K
+PASS  stretch energy of two bonds (+0.05 and -0.03 A) against the published values, within 0.5%  976.42 against 976.98 K
+PASS  bend energy (5 degrees) against the published values, within 0.5%  168.33 against 168.33 K
+PASS  movement only: turning and vibration are zero, movement holds all kinetic energy  [2.30464471e+05 1.17287985e-29 3.03504487e-27]
+PASS  turning only: movement and vibration are zero  [1.05574030e-25 1.60859506e+04 1.05838206e-25]
+PASS  bond vibration only: movement and turning are zero  [0.00000000e+00 8.49561627e-30 4.07947122e+03]
+PASS  the three kinds of motion add up to the kinetic energy  
+PASS  hydrogen minus oxygen temperature by hand  
+PASS  temperature of all atoms from the combination  
+PASS  adding a motion of the whole box changes nothing  
+PASS  periodic copies give the same properties  
+PASS  stacked states give the same as one at a time  
+PASS  near oxygens at 2.8 A in a 20 A box  1.0
+PASS  near oxygens at 3.0 A in a 20 A box  0.0
+PASS  near oxygens at 2.6 A in a 20 A box  0.0
+PASS  near oxygens at 17.2 A in a 20 A box  1.0
+PASS  near oxygens at 2.66 A in a 20 A box  1.0
+PASS  near oxygens at 2.64 A in a 20 A box  0.0
+PASS  near oxygens at 2.89 A in a 20 A box  1.0
+PASS  near oxygens at 2.91 A in a 20 A box  0.0
+PASS  a state that is not finite gives NaN only for itself  
+PASS  summed future excess of a known linear process, means from the line in the energy: within 6%  largest difference 0.024 of the largest entry
+PASS  the same with each run's own mean comes out lower, by about 2 N / steps = 10% (between 5% and 13%)  0.069
+PASS  from exact covariances of a map that is not symmetric: the sum equals the sum of powers of the map  
+PASS  from the same: the closure check is the identity  
+PASS  resampling: the 95% interval of a mean is 1.96 standard errors either side, within 10%  0.973
+PASS  must work: toy rollout, prediction equals the measured bias within 3 standard errors and 15%  measured 30.94 (0.38), predicted 27.17 (1.50) K
+PASS  must fail: lifetime from a different system gives a wrong prediction (more than 5 standard errors off)  measured 30.94 (0.38), predicted 8.68 (0.51) K
+PASS  made-up data: prediction recovers the bias built in, within 4 standard errors for every property  largest 1.76
+PASS  made-up data: measured bias recovers the bias built in, within 5 standard errors (16 runs)  largest 3.83
+PASS  made-up data: the pump implied by the measured bias recovers the pump built in  largest 2.24
+PASS  made-up data: after the first step the kick response adds up exactly as built in  
+PASS  made-up data: verdict 'holds' when the bias was built from the pump  holds: within a factor of 1.5 of the measured value, and its 95% interval excludes zero
+PASS  made-up data: the pump of the first 2 ps is the ten times larger one built in there  largest 2.06
+PASS  made-up data: the rule reads the prediction at the headline lag  
+PASS  made-up data: direct and fluctuation estimates over the kick lags agree as built (within 4 standard errors), from all runs  {'property': 'H_minus_O_K', 'lags_summed': 5, 'direct': 0.18172777897375128, 'direct_se': 0.017103379876768736, 'direct_minus_from_fluctuations': 0.07254685756196017, 'standard_error': 0.05219736627003138, 'within_2_standard_errors': True}
+PASS  made-up data: P4 lists the properties with a clear error and their signs agree  
+PASS  made-up data: the closure check is reported for every pair of properties  
+PASS  made-up data: blocks of the rollout and of exact dynamics cover the same steps (a shared drift cancels)  0.17
+PASS  made-up data: bias against time is near zero before the bias was added and near it after  
+PASS  rule: measured 10 (0.5), predicted 12 (9 to 15) is 'holds'  holds: within a factor of 1.5 of the measured value, and its 95% interval excludes zero
+PASS  rule: measured 10 (0.5), predicted 12 (-1 to 25) is 'undecided'  undecided: neither of the two conditions written in the card is met
+PASS  rule: measured 10 (0.5), predicted 2 (1 to 3) is 'fails'  fails: the 95% interval of the prediction lies wholly outside a factor of 2 of the measured value
+PASS  rule: measured 10 (0.5), predicted -4 (-6 to -2) is 'fails'  fails: the 95% interval of the prediction lies wholly outside a factor of 2 of the measured value
+PASS  rule: measured 10 (0.5), predicted 4 (1 to 7) is 'undecided'  undecided: neither of the two conditions written in the card is met
+PASS  rule: measured -10 (0.5), predicted -9 (-12 to -6) is 'holds'  holds: within a factor of 1.5 of the measured value, and its 95% interval excludes zero
+PASS  rule: measured 10 (0.5), predicted 17 (16 to 18) is 'undecided'  undecided: neither of the two conditions written in the card is met
+PASS  rule: measured 10 (0.5), predicted 22 (21 to 23) is 'fails'  fails: the 95% interval of the prediction lies wholly outside a factor of 2 of the measured value
+PASS  rule: measured 10 (0.5), predicted 14.9 (14 to 15.5) is 'holds'  holds: within a factor of 1.5 of the measured value, and its 95% interval excludes zero
+PASS  rule: measured 10 (0.5), predicted 6 (5.5 to 6.5) is 'undecided'  undecided: neither of the two conditions written in the card is met
+PASS  rule: measured 10 (0.5), predicted 4 (3 to 4.9) is 'fails'  fails: the 95% interval of the prediction lies wholly outside a factor of 2 of the measured value
+PASS  rule: measured -10 (0.5), predicted 9 (6 to 12) is 'fails'  fails: the 95% interval of the prediction lies wholly outside a factor of 2 of the measured value
+PASS  rule: measured 10 (5), predicted 12 (9 to 15) is 'no verdict'  no verdict: the measured error is less than 3 standard errors from zero
+PASS  rule: measured 10 (0.5), predicted nan (9 to 15) is 'no verdict'  no verdict: a value is not finite
+SELFTEST PASS

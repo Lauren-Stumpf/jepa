@@ -1,0 +1,98 @@
+175000 pairs of saved states (k, k+1) from 28 runs; kick response of 31 steps for 3136 of them
+2000 of 175000 pairs, 861 s
+4000 of 175000 pairs, 1342 s
+6000 of 175000 pairs, 1356 s
+8000 of 175000 pairs, 1370 s
+10000 of 175000 pairs, 1384 s
+12000 of 175000 pairs, 1398 s
+14000 of 175000 pairs, 1412 s
+16000 of 175000 pairs, 1426 s
+18000 of 175000 pairs, 1440 s
+20000 of 175000 pairs, 1454 s
+22000 of 175000 pairs, 1468 s
+24000 of 175000 pairs, 1482 s
+26000 of 175000 pairs, 1496 s
+28000 of 175000 pairs, 1510 s
+30000 of 175000 pairs, 1523 s
+32000 of 175000 pairs, 1537 s
+34000 of 175000 pairs, 1551 s
+36000 of 175000 pairs, 1565 s
+38000 of 175000 pairs, 1579 s
+40000 of 175000 pairs, 1593 s
+42000 of 175000 pairs, 1607 s
+44000 of 175000 pairs, 1621 s
+46000 of 175000 pairs, 1635 s
+48000 of 175000 pairs, 1649 s
+50000 of 175000 pairs, 1662 s
+52000 of 175000 pairs, 1676 s
+54000 of 175000 pairs, 1690 s
+56000 of 175000 pairs, 1704 s
+58000 of 175000 pairs, 1718 s
+60000 of 175000 pairs, 1732 s
+62000 of 175000 pairs, 1746 s
+64000 of 175000 pairs, 1760 s
+66000 of 175000 pairs, 1774 s
+68000 of 175000 pairs, 1788 s
+70000 of 175000 pairs, 1802 s
+72000 of 175000 pairs, 1815 s
+74000 of 175000 pairs, 1829 s
+76000 of 175000 pairs, 1843 s
+78000 of 175000 pairs, 1857 s
+80000 of 175000 pairs, 1871 s
+82000 of 175000 pairs, 1885 s
+84000 of 175000 pairs, 1899 s
+86000 of 175000 pairs, 1913 s
+88000 of 175000 pairs, 1927 s
+90000 of 175000 pairs, 1941 s
+92000 of 175000 pairs, 1955 s
+94000 of 175000 pairs, 1968 s
+96000 of 175000 pairs, 1982 s
+98000 of 175000 pairs, 1996 s
+100000 of 175000 pairs, 2010 s
+102000 of 175000 pairs, 2024 s
+104000 of 175000 pairs, 2038 s
+106000 of 175000 pairs, 2052 s
+108000 of 175000 pairs, 2066 s
+110000 of 175000 pairs, 2080 s
+112000 of 175000 pairs, 2094 s
+114000 of 175000 pairs, 2108 s
+116000 of 175000 pairs, 2122 s
+118000 of 175000 pairs, 2136 s
+120000 of 175000 pairs, 2149 s
+122000 of 175000 pairs, 2163 s
+124000 of 175000 pairs, 2177 s
+126000 of 175000 pairs, 2191 s
+128000 of 175000 pairs, 2205 s
+130000 of 175000 pairs, 2219 s
+132000 of 175000 pairs, 2233 s
+134000 of 175000 pairs, 2247 s
+136000 of 175000 pairs, 2261 s
+138000 of 175000 pairs, 2275 s
+140000 of 175000 pairs, 2288 s
+142000 of 175000 pairs, 2302 s
+144000 of 175000 pairs, 2316 s
+146000 of 175000 pairs, 2330 s
+148000 of 175000 pairs, 2344 s
+150000 of 175000 pairs, 2358 s
+152000 of 175000 pairs, 2372 s
+154000 of 175000 pairs, 2386 s
+156000 of 175000 pairs, 2400 s
+158000 of 175000 pairs, 2414 s
+160000 of 175000 pairs, 2429 s
+162000 of 175000 pairs, 2443 s
+164000 of 175000 pairs, 2457 s
+166000 of 175000 pairs, 2470 s
+168000 of 175000 pairs, 2484 s
+170000 of 175000 pairs, 2498 s
+172000 of 175000 pairs, 2512 s
+174000 of 175000 pairs, 2526 s
+check, every property of every pair is finite: PASS
+state k+1 of the file minus 16 fs of exact dynamics from state k, over all pairs (the spread is between pairs):
+   trans_K        mean +6.860e-02   spread 1.173e+00   largest size 7.606e+00
+   rot_K          mean -2.851e-01   spread 1.387e+00   largest size 7.685e+00
+   vib_K          mean +5.435e-02   spread 1.459e+00   largest size 7.431e+00
+   H_minus_O_K    mean -1.131e-01   spread 1.115e+00   largest size 7.724e+00
+   stretch_K      mean -1.021e-01   spread 4.943e+00   largest size 2.540e+01
+   bend_K         mean -3.525e-02   spread 2.103e+00   largest size 1.262e+01
+   near_O         mean +7.732e-05   spread 1.540e-02   largest size 1.250e-01
+written /storage3/lauren/code/jepa_pump/results/pump_lifetime/pump.npz: 175000 pairs, 2534 s

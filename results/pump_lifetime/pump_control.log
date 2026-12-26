@@ -1,0 +1,15 @@
+6944 pairs of saved states (k, k+1) from 28 runs; kick response of 31 steps for 196 of them
+2000 of 6944 pairs, 578 s
+4000 of 6944 pairs, 660 s
+6000 of 6944 pairs, 741 s
+check, every property of every pair is finite: PASS
+state k+1 of the file minus 16 fs of exact dynamics from state k, over all pairs (the spread is between pairs):
+   trans_K        mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+   rot_K          mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+   vib_K          mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+   H_minus_O_K    mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+   stretch_K      mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+   bend_K         mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+   near_O         mean +0.000e+00   spread 0.000e+00   largest size 0.000e+00
+zero control, largest difference of any property at any pair and lag 0.000e+00 (limit 1e-6): PASS
+written /storage3/lauren/code/jepa_pump/results/pump_lifetime/pump_control_exact.npz: 6944 pairs, 779 s

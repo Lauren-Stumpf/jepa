@@ -1,0 +1,15 @@
+[W1226 15:01:26.829849155 model.cpp:274] Warning: `per_atom` is deprecated, please use `sample_kind` instead (function set_per_atom)
+step 500/6250, 28 of 28 rollouts running, mean T 303.6 K, 237 s
+step 1000/6250, 28 of 28 rollouts running, mean T 301.1 K, 461 s
+step 1500/6250, 28 of 28 rollouts running, mean T 307.4 K, 689 s
+step 2000/6250, 28 of 28 rollouts running, mean T 305.0 K, 986 s
+step 2500/6250, 28 of 28 rollouts running, mean T 302.3 K, 1222 s
+step 3000/6250, 28 of 28 rollouts running, mean T 302.0 K, 1444 s
+step 3500/6250, 28 of 28 rollouts running, mean T 306.2 K, 1667 s
+step 4000/6250, 28 of 28 rollouts running, mean T 305.8 K, 1888 s
+step 4500/6250, 28 of 28 rollouts running, mean T 301.0 K, 2111 s
+step 5000/6250, 28 of 28 rollouts running, mean T 307.9 K, 2332 s
+step 5500/6250, 28 of 28 rollouts running, mean T 310.8 K, 2553 s
+step 6000/6250, 28 of 28 rollouts running, mean T 299.2 K, 2756 s
+energy correction: 0 steps could not be rescaled; mean |alpha - 1| 1.51e-03
+written /storage3/lauren/code/jepa_pump/results/pump_lifetime/rollout_energy_every_step.npz: 28 of 28 rollouts reached step 6250

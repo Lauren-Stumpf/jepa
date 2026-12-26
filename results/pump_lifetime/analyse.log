@@ -1,0 +1,2 @@
+H_minus_O_K: measured +13.84 (0.93) K; predicted from fluctuations at lag 1250: -2.17 (0.78) K, 95% interval -3.68 to -0.64: fails: the 95% interval of the prediction lies wholly outside a factor of 2 of the measured value
+written /storage3/lauren/code/jepa_pump/results/pump_lifetime/result.json

@@ -1,0 +1,40 @@
+run 21 (run_255) done in 2715 s; 2716 s since the start
+run 26 (run_276) done in 2738 s; 2738 s since the start
+run 22 (run_257) done in 2754 s; 2754 s since the start
+run 10 (run_091) done in 2780 s; 2781 s since the start
+run 0 (run_011) done in 2785 s; 2786 s since the start
+run 13 (run_119) done in 2819 s; 2819 s since the start
+run 23 (run_264) done in 2827 s; 2827 s since the start
+run 4 (run_058) done in 2845 s; 2845 s since the start
+run 5 (run_059) done in 2851 s; 2852 s since the start
+run 25 (run_273) done in 2852 s; 2852 s since the start
+run 27 (run_280) done in 2869 s; 2870 s since the start
+run 2 (run_041) done in 2889 s; 2890 s since the start
+run 14 (run_121) done in 2892 s; 2893 s since the start
+run 11 (run_097) done in 2902 s; 2903 s since the start
+run 6 (run_064) done in 2909 s; 2910 s since the start
+run 19 (run_252) done in 2918 s; 2919 s since the start
+run 15 (run_128) done in 2921 s; 2922 s since the start
+run 9 (run_090) done in 2933 s; 2933 s since the start
+run 12 (run_109) done in 2940 s; 2940 s since the start
+run 3 (run_047) done in 2943 s; 2944 s since the start
+run 7 (run_069) done in 2960 s; 2960 s since the start
+run 18 (run_229) done in 2969 s; 2970 s since the start
+run 1 (run_035) done in 2970 s; 2970 s since the start
+run 17 (run_189) done in 2972 s; 2972 s since the start
+run 24 (run_271) done in 2974 s; 2974 s since the start
+run 20 (run_254) done in 2976 s; 2976 s since the start
+run 8 (run_079) done in 2976 s; 2977 s since the start
+run 16 (run_132) done in 2979 s; 2979 s since the start
+check 1, stored frame at 16 fs: largest position difference 0.28 of its limit, largest momentum difference 9.49e-04 of the momentum spread (limit 1e-2): PASS
+check 2, total energy after 200.0 ps minus at the start: mean +0.0144, largest size 0.0976 meV per molecule (limit 2.00): PASS
+check 3, every property is finite at every step: PASS
+written /storage3/lauren/code/jepa_pump/results/pump_lifetime/exact_features.npz: 28 runs of 12500 steps, 3113 s
+reported: largest difference of each property from /storage3/lauren/code/jepa/results/eval/e28/exact_reference.npz (chaos makes any rounding difference grow)
+   trans_K        first 1 ps 0.000e+00   whole run 0.000e+00
+   rot_K          first 1 ps 0.000e+00   whole run 0.000e+00
+   vib_K          first 1 ps 0.000e+00   whole run 0.000e+00
+   H_minus_O_K    first 1 ps 0.000e+00   whole run 0.000e+00
+   stretch_K      first 1 ps 0.000e+00   whole run 0.000e+00
+   bend_K         first 1 ps 0.000e+00   whole run 0.000e+00
+   near_O         first 1 ps 0.000e+00   whole run 0.000e+00
