@@ -110,7 +110,12 @@ python eval/undo_test_water.py analyse --starts OUT/starts.npz --exact OUT/exact
 
 ## Review record
 
-(filled in after the review)
+All four reviews were by independent agents that did not write the code, on 26 Dec 2026, before any run. None could run the real model or force driver; they used a stand-in rig (a toy fluid and a made-up model with the real file layouts) and mutation tests.
+
+1. First review, of 5c8d217. Code: no error found that would give a wrong number; the model loop matches `eval/rollout_water.py` line for line. One blocker in the card: the reading rule was dominated by noise at 20 K and 84 starts. Should-fix: P2 met trivially; the model's 0 K control could fail for a harmless reason; four arm mix-ups passed every check; a not-finite energy passed. Verdict: safe to run after the fixes. Fixed in 7b068b8.
+2. Second review, of 7b068b8. No blocker. The blocker of the first review is fixed (no wrong decided reading in its simulations). Should-fix: reading A could appear together with "the model is clearly faster"; one early limit still fixed; check the bash version on the node. Verdict: safe to run after the fixes. Fixed in 9c31580.
+3. Third review, of the diff to 9c31580. No blocker. Should-fix: the limits taken from a measured repeat had no ceiling; one self-test case did not test what it claimed. Fixed in bc2da21.
+4. Fourth, short look at the diff to bc2da21. No blocker, no should-fix. Verdict: safe to run.
 
 ## Result
 
