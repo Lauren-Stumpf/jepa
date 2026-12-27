@@ -1,0 +1,77 @@
+# Return rates: how fast each property is pulled back, in exact dynamics and in the model
+
+**Status:** agreed with Lauren on 27 Dec 2026 ("lets do this first", then "make sure this is done"). Predictions below were written and committed before the model half of the undo test rerun was read.
+
+**Why this exists.** Lauren's first stage for the rollout-error work is a map: which properties does real physics pull back when they are off, how fast, and does the model pull them back as fast. The undo test (`experiments/undo_test`) answers this directly for two properties by displacing true states and running new simulations. This card answers it for every property already saved, with no new simulation, from moments when a property is off by chance.
+
+**Question.** For each of nine properties of the 64-molecule water box: (1) after a chance deviation from its usual level, how fast does the deviation fade in exact dynamics? (2) Does it fade as fast in the model's own long run?
+
+**Method in one paragraph.** In any long run each property wanders above and below its usual level. Take every moment of a run, note how far the property is from its usual level then, and how far it is a time t later. The fading curve F(t) is the average of (deviation now times deviation t later) divided by the average of (deviation now squared). It starts at 1 and falls to 0. It reads: of a chance deviation now, the part that is on average still there after t. It is computed once from exact dynamics and once from the model's own run, in exactly the same way.
+
+**Properties (all per box, from the saved files).** Temperature of whole-molecule movement, of turning and of bond vibration (`trans_K`, `rot_K`, `vib_K`); temperature of hydrogens minus oxygens (`H_minus_O_K`); energy stored in bond stretching and in angle bending, in kelvin (`stretch_K`, `bend_K`); number of close oxygen neighbours (`near_O`); and two combinations: temperature of all atoms (`all_atoms_K`) and energy inside molecules (`intra_energy_K` = kinetic energy of vibration plus bond and angle energy).
+
+**Data.**
+- Exact dynamics: the 28 exact runs of 200 ps saved on 26 Dec (`results/pump_lifetime/exact_features.npz`, every 16 fs).
+- Model: the saved 100 ps rollout of `flashmd_water16_scratch` (16 fs step, one seed, energy correction, no thermostat) from the starts of the same 28 runs (`results/pump_lifetime/rollout_energy_every_step.npz`); its properties are computed with the same function as for exact dynamics.
+- Windows of 50 ps. Model: 50 to 100 ps of each run (its first 50 ps are left out because its averages are still moving then). Exact: 50 to 100, 100 to 150 and 150 to 200 ps of each run. In every window a straight line in time is fitted to each property and removed, so that a slow drift is not counted as a deviation that does not fade. The same is done to both.
+- Curves to 10 ps. Uncertainty: the 28 runs are resampled 1,000 times (a run is the unit; its windows stay together).
+
+**Tested on:** the 28 water test runs (the same liquid at 300 K as training; runs never seen in training). Exact curves come from exact dynamics of those runs; model curves from the model's own states 50 to 100 ps into its rollout, which are states the model reached by itself, not true states.
+
+**What is reported for each property and each of the two.**
+- The fading curve with its standard error.
+- Half gone after: the first time the curve is at or below 0.5.
+- Fading time: the area under the curve from 0 to 5 ps, in ps. For a curve that fades at one steady rate this is the time for the deviation to fall to about a third. It is the number the rule uses, because "half gone after" is reached within one 16 fs step for properties whose kinetic and stored energy swap within a step (already seen for turning and vibration), although part of the deviation stays longer.
+- Size of the chance deviations (standard deviation per box), for context.
+
+**Rule (written before the run).** For each property, D = fading time of the model minus fading time of exact dynamics, with its standard error s from resampling the runs of each independently.
+- "model slower" if D - 2 s > 0; "model faster" if D + 2 s < 0.
+- otherwise "about the same" if |D| + 2 s is below a third of the exact fading time; otherwise "unclear".
+
+**Controls.**
+- Works (made-up data with a known answer): series that fade at a known steady rate, at two rates, give fading curves and fading times within 5% of the known ones; adding a straight-line drift does not change them; a series twice as slow reads "slower".
+- Must show nothing: exact against exact. The exact runs' window 50 to 100 ps against the same runs' window 150 to 200 ps, one window per run each, as for the model. The rule may say "slower" or "faster" for at most one of the nine properties (each has a chance of about 1 in 20 by the margin of two standard errors).
+- Must show a difference: exact dynamics with every second step left out fades twice as fast per step. Against exact dynamics the rule must say "faster" for the energy inside molecules.
+- If a control fails, nothing else is read.
+
+**Cross-check against the direct measurement (the undo test).** The undo test measures directly what exact dynamics and the model do after bond vibration is made 60 K hotter and after turning is made 30 K colder. The same responses can be predicted from chance fluctuations (the function `linear_response` of `eval/undo_test_water.py`, already used for exact dynamics). Here it is also applied to the model's run (50 to 100 ps). For each of the two displacements and each of exact and model, prediction and direct measurement are compared in the windows 0.25 to 0.5, 0.5 to 1, 1 to 2 and 2 to 5 ps. If they differ by more than two standard errors in two or more of the four windows, the method is marked "not confirmed" for that runner and displacement, and the model verdicts of this card are then reported as "not confirmed by the direct test". This needs the result file of the undo test rerun.
+
+**Predictions (confidence).**
+- P1, controls: all pass (85%).
+- P2, exact dynamics: fading time below 0.5 ps for the temperatures of movement and of turning; between 1 and 3 ps for the energy inside molecules (80%). The second part is close to known: the advance check of the undo card gave half gone after 1.4 ps.
+- P3, model, movement and turning temperatures: "about the same" as exact dynamics for both (60%).
+- P4, model, energy inside molecules: "model slower" (55%). Reason for leaning this way: the model's excess of this energy builds up over 60 to 80 ps, far longer than the 1 to 2 ps over which exact dynamics removes a deviation. Reason for doubt: a slow build-up could also come from the model's per-step error growing slowly as the liquid's structure changes.
+- P5, cross-check: confirmed for exact dynamics for both displacements (85%; the first look at the stopped undo run already pointed this way); confirmed for the model for both displacements (50%).
+
+**Assumptions.**
+- A chance deviation and an imposed one fade in the same way. For exact dynamics and small deviations this is a known result of statistical physics. For the model there is no such guarantee; the cross-check tests it for two displacements.
+- The model's state 50 to 100 ps into its rollout is steady enough that removing a straight line per window leaves fluctuations around a fixed level. Checked by repeating with 25 ps windows and with only the mean removed (reported; a verdict that changes is flagged).
+- The model returns a deviation near its own long-run state as it would near true states. The cross-check compares the two (the undo test starts from true states).
+- 5 ps is long enough to hold most of the fading of every property. Checked from the exact curves: reported is how much of each curve is left at 5 ps.
+
+**Runs and cost.** No simulation. One process on torrnode7 reads the two saved files (the rollout file holds 1.6 GB of states), computes the model's properties, and writes one small result file. A few minutes on processors, no graphics card. Nothing is written outside `results/return_rates` in the clone `/storage3/lauren/code/jepa_pump`.
+
+**Commands.**
+```
+python eval/return_rates_water.py --selftest
+python eval/return_rates_water.py run --exact_feat OLD/exact_features.npz --rollout OLD/rollout_energy_every_step.npz --undo_result results/undo_test/result.json --out results/return_rates/result.json
+```
+(OLD = `results/pump_lifetime`.)
+
+**Review.** New code: `eval/return_rates_water.py`. Independent review before it runs: see below.
+
+## Review record
+
+(filled in before the run)
+
+## Result
+
+(filled in after the run)
+
+## Assumptions check
+
+(filled in after the run)
+
+## Next
+
+(filled in after the run)
