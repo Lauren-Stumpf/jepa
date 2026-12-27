@@ -560,7 +560,7 @@ def selftest():
           cross_check(pm, ps, mk(2.0), 8)["reading"] == "confirmed" and cross_check(pm, ps, mk(4.0), 8)["reading"] == "not confirmed",
           f"{cross_check(pm, ps, mk(4.0), 8)['windows_off_by_more_than_two_standard_errors']} of 4 windows off for the slow one")
     # 7. the guard: runs that sit at levels of their own read 'slower' in the main fit for a fast property, and the
-    # two per-run fits do not; the final reading is then 'runs sit at different levels'. A series that really fades
+    # two per-run fits do not; the final reading is then 'slower in the main fit only'. A series that really fades
     # twice as slowly reads 'slower' in all three.
     Bm = 28
     en = rng.standard_normal(Bm)
