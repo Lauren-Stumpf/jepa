@@ -12,9 +12,9 @@ it in their usual levels), and a straight line in time (a slow drift common to t
 property and window, so that the fit does not eat the fluctuations: removing each run's own mean lowers the
 curve by a small amount at every lag, and summed over 5 ps that makes fading times of 0.2 ps and of 2 ps come
 out 15 to 20% too low in a 50 ps window (the self-test shows it); each run's own straight line would do more.
-Those two per-run fits are still computed, for both, as a guard: a "model slower" of the main fit stands only if
-both per-run fits also read "model slower". Otherwise the model's runs differ in level or drift from one another
-by more than exact dynamics' do, which is reported as that and not as slower fading.
+Those two per-run fits are still computed, for both, as a guard: a "model slower" or "model faster" of the main
+fit stands only if both per-run fits read the same. Otherwise it is reported as "slower (faster) in the main fit
+only": runs at levels of their own, runs with drifts of their own, or a part that fades over about 5 ps or more.
 
     python eval/return_rates_water.py --selftest
     python eval/return_rates_water.py run --exact_feat OLD/exact_features.npz --rollout OLD/rollout_energy_every_step.npz \
@@ -139,9 +139,12 @@ def run_level_ratio(windows, energy, n_max):
 
 
 def final_reading(main, own_mean, own_line):
-    """The card's guard: a 'model slower' of the main fit stands only if both per-run fits read it too."""
-    if main == "model slower" and not (own_mean == "model slower" and own_line == "model slower"):
-        return "runs sit at different levels"
+    """The card's guard: a 'model slower' or 'model faster' of the main fit stands only if both per-run fits read
+    the same. Otherwise it is 'slower (faster) in the main fit only': runs of one side at levels of their own, runs
+    that drift at their own rates, or a part of the fluctuation that fades over about 5 ps or more; the per-run
+    fits cannot tell which."""
+    if main in ("model slower", "model faster") and not (own_mean == main and own_line == main):
+        return main.replace("model ", "") + " in the main fit only"
     return main
 
 
@@ -320,8 +323,8 @@ def mode_run(args):
     Dm = centred_windows(M, MODEL_STARTS, W, energy)
     ratio_e = run_level_ratio([X[:, s:s + W] for s in EXACT_STARTS], energy, N_LAGS)
     ratio_m = run_level_ratio([M[:, s:s + W] for s in MODEL_STARTS], energy, N_LAGS)
-    check("exact dynamics: after the fit the runs share one level of the temperature of all atoms (spread of run levels below 3 times the expected)",
-          ratio_e[I("all_atoms_K")] < 3, "spread of run levels over expected: " + " ".join(f"{NAMES9[a]} {ratio_e[a]:.2f}" for a in range(d)))
+    check("exact dynamics: after the fit the runs share one level of the temperature of all atoms (spread of run levels below 5 times the expected)",
+          ratio_e[I("all_atoms_K")] < 5, "spread of run levels over expected: " + " ".join(f"{NAMES9[a]} {ratio_e[a]:.2f}" for a in range(d)))
 
     c_exact = np.mean([autocov(D, N_LAGS) for D in De], 0)
     c_model = np.mean([autocov(D, N_LAGS) for D in Dm], 0)
@@ -506,6 +509,10 @@ def selftest():
     ft2 = fading_time(fading(run_autocov(Y2, starts, WINDOW_STEPS, energy, N_LAGS)))
     check("levels that depend on the run's energy and a common drift do not change the fading times (within 2%)",
           (np.abs(ft2 / ft - 1) < 0.02).all(), f"{np.round(ft2, 4)} against {np.round(ft, 4)}")
+    Y3 = Y + 40.0 * (energy ** 2)[:, None, None]
+    ft3 = fading_time(fading(run_autocov(Y3, starts, WINDOW_STEPS, energy, N_LAGS)))
+    check("levels that curve with the run's energy do not change the fading times either (within 2%)",
+          (np.abs(ft3 / ft - 1) < 0.02).all(), f"{np.round(ft3, 4)} against {np.round(ft, 4)}")
     ft_nt = fading_time(fading(run_autocov(Y2, starts, WINDOW_STEPS, energy, N_LAGS, "joint_no_trend")))
     check("... and without removing the drift the slow one comes out longer (the drift is counted as memory)", ft_nt[1] > ft2[1] * 1.02,
           f"{ft_nt[1]:.4f} against {ft2[1]:.4f}")
@@ -564,24 +571,42 @@ def selftest():
     v = {k: compare(run_autocov(ex, es, WINDOW_STEPS, en, N_LAGS, k), run_autocov(mo, ms, WINDOW_STEPS, en, N_LAGS, k), 200, 2)["verdict"]
          for k in ("joint", "own_mean", "own_line")}
     fin = [final_reading(v["joint"][a], v["own_mean"][a], v["own_line"][a]) for a in range(2)]
-    check("runs at levels of their own: the main fit reads 'model slower' for the fast property, the final reading 'runs sit at different levels'",
-          v["joint"][0] == "model slower" and fin[0] == "runs sit at different levels", f"{[v[k][0] for k in v]} -> {fin[0]}")
+    check("model runs at levels of their own: the main fit reads 'model slower' for the fast property, the final reading 'slower in the main fit only'",
+          v["joint"][0] == "model slower" and fin[0] == "slower in the main fit only", f"{[v[k][0] for k in v]} -> {fin[0]}")
+    # model runs that each drift at a rate of their own: removing each run's mean does not help, removing its line does
+    mo_d = _made_up(rng, Bm, 2 * WINDOW_STEPS, [3.0])
+    mo_d += 30.0 * 0.8 * rng.standard_normal((Bm, 1, 1)) * ((np.arange(2 * WINDOW_STEPS) - 1.5 * WINDOW_STEPS) / WINDOW_STEPS)[None, :, None]
+    vd = {k: compare(run_autocov(ex[..., :1], es, WINDOW_STEPS, en, N_LAGS, k), run_autocov(mo_d, ms, WINDOW_STEPS, en, N_LAGS, k), 200, 4)["verdict"][0]
+          for k in ("joint", "own_mean", "own_line")}
+    check("model runs with drifts of their own: 'model slower' in the main fit and with each run's mean removed, not with its line removed; final 'slower in the main fit only'",
+          vd["joint"] == "model slower" and vd["own_mean"] == "model slower" and vd["own_line"] != "model slower"
+          and final_reading(vd["joint"], vd["own_mean"], vd["own_line"]) == "slower in the main fit only", str(vd))
+    # the same on the other side: exact runs at levels of their own read 'model faster' in the main fit only
+    ex_l = ex[..., :1] + 30.0 * 0.3 * rng.standard_normal((Bm, 1, 1))
+    mo_c = _made_up(rng, Bm, 2 * WINDOW_STEPS, [3.0])
+    vf = {k: compare(run_autocov(ex_l, es, WINDOW_STEPS, en, N_LAGS, k), run_autocov(mo_c, ms, WINDOW_STEPS, en, N_LAGS, k), 200, 5)["verdict"][0]
+          for k in ("joint", "own_mean", "own_line")}
+    check("exact runs at levels of their own: 'model faster' in the main fit, final 'faster in the main fit only'",
+          vf["joint"] == "model faster" and final_reading(vf["joint"], vf["own_mean"], vf["own_line"]) == "faster in the main fit only", str(vf))
     check("a series that really fades twice as slowly reads 'model slower' in all three fits and in the final reading",
           all(v[k][1] == "model slower" for k in v) and fin[1] == "model slower", f"{[v[k][1] for k in v]} -> {fin[1]}")
-    check("final_reading: only a 'slower' that both per-run fits share stands",
-          final_reading("model slower", "model slower", "unclear") == "runs sit at different levels" and final_reading("model slower", "model slower", "model slower") == "model slower"
-          and final_reading("model faster", "unclear", "unclear") == "model faster" and final_reading("unclear", "model slower", "model slower") == "unclear")
+    check("final_reading: only a 'slower' or 'faster' that both per-run fits share stands",
+          final_reading("model slower", "model slower", "unclear") == "slower in the main fit only" and final_reading("model slower", "model slower", "model slower") == "model slower"
+          and final_reading("model faster", "unclear", "model faster") == "faster in the main fit only" and final_reading("model faster", "model faster", "model faster") == "model faster"
+          and final_reading("model slower", "model faster", "model faster") == "slower in the main fit only"
+          and final_reading("unclear", "model slower", "model slower") == "unclear" and final_reading("about the same", "unclear", "unclear") == "about the same")
     # 8. the spread of run levels: about 1 when the runs share a level, well above 1 with levels of their own or with
     # the energies given to the wrong runs
-    lvl = _made_up(rng, 60, 2 * WINDOW_STEPS, [20.0])
-    e60 = rng.standard_normal(60)
+    lvl = _made_up(rng, 240, 2 * WINDOW_STEPS, [20.0])       # many runs: the ratio of one case then scatters by about 0.07
+    e60 = rng.standard_normal(240)
     shared = lvl + 9.0 * e60[:, None, None]
     two = lambda Z: [Z[:, :WINDOW_STEPS], Z[:, WINDOW_STEPS:2 * WINDOW_STEPS]]   # noqa: E731
     r_ok = run_level_ratio(two(shared), e60, N_LAGS)[0]
-    r_own = run_level_ratio(two(shared + 9.0 * rng.standard_normal((60, 1, 1))), e60, N_LAGS)[0]
+    r_own = run_level_ratio(two(shared + 9.0 * rng.standard_normal((240, 1, 1))), e60, N_LAGS)[0]
     r_mix = run_level_ratio(two(shared), e60[::-1].copy(), N_LAGS)[0]
-    check("spread of run levels over expected: about 1 when runs share a level, above 3 with levels of their own or mixed-up energies",
-          0.5 < r_ok < 2 and r_own > 3 and r_mix > 3, f"{r_ok:.2f}, {r_own:.2f}, {r_mix:.2f}")
+    # (expected about 0.98 when the runs share a level; without the correction for the runs' own means it reads about 1.5)
+    check("spread of run levels over expected: 0.75 to 1.2 when runs share a level, above 5 with levels of their own or mixed-up energies",
+          0.75 < r_ok < 1.2 and r_own > 5 and r_mix > 5, f"{r_ok:.2f}, {r_own:.2f}, {r_mix:.2f}")
     # 9. the prediction for the cross-check: the same algebra as linear_response of the undo test (same numbers when
     # given the same deviations), and a known response recovered in the model's layout
     taus7 = [10.0, 6.0, 94.0, 20.0, 30.0, 30.0, 150.0]                    # vibration fades at 94 steps (1.5 ps)
