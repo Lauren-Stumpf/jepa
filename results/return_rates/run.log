@@ -1,0 +1,43 @@
+PASS  exact file: 16 fs between saved steps, checks of the file passed, every value finite
+PASS  exact runs are long enough for the three windows  12501 steps
+PASS  rollout: no run stopped, energy correction on, no thermostat, 16 fs step
+PASS  rollout and exact file hold the same runs in the same order
+PASS  rollout: every step saved, long enough for the window, every value finite  6251 steps
+PASS  the model run starts on the exact run (step 0 has the same properties)  largest difference 0.00e+00
+model properties computed and kept in /storage3/lauren/code/jepa_pump/results/return_rates/model_features.npz, 87 s
+PASS  exact runs with more total energy are hotter (correlation of the run's temperature with its energy above 0.8)  0.995
+PASS  exact dynamics: after the fit the runs share one level of the temperature of all atoms (spread of run levels below 5 times the expected)  spread of run levels over expected: trans_K 1.07 rot_K 0.98 vib_K 1.26 H_minus_O_K 1.21 stretch_K 1.26 bend_K 0.99 near_O 1.49 all_atoms_K 1.26 intra_energy_K 1.28
+PASS  control, exact (50 to 100 ps) against exact (150 to 200 ps): at most two of nine read slower or faster  trans_K unclear; rot_K about the same; vib_K about the same; H_minus_O_K unclear; stretch_K about the same; bend_K about the same; near_O unclear; all_atoms_K about the same; intra_energy_K about the same
+PASS  control, exact with every second step left out reads 'faster' for the energy inside molecules  fading time 0.640 against 1.121 ps: model faster
+
+property          exact: half gone   fading time (ps)  model: half gone   fading time (ps)   reading
+trans_K                   0.032 ps     0.204 (0.014)          0.032 ps     0.256 (0.029)   unclear  (main fit: unclear; difference +0.052, standard error 0.032)
+rot_K                     0.016 ps     0.197 (0.013)          0.016 ps     0.217 (0.022)   unclear  (main fit: unclear; difference +0.020, standard error 0.026)
+vib_K                     0.016 ps     0.833 (0.048)          0.016 ps     0.549 (0.038)   model faster  (main fit: model faster; difference -0.284, standard error 0.061)
+H_minus_O_K               0.016 ps     0.288 (0.020)          0.016 ps     0.293 (0.029)   about the same  (main fit: about the same; difference +0.005, standard error 0.035)
+stretch_K                 0.016 ps     0.526 (0.034)          0.016 ps     0.351 (0.029)   model faster  (main fit: model faster; difference -0.175, standard error 0.044)
+bend_K                    0.016 ps     0.074 (0.003)          0.016 ps     0.076 (0.008)   about the same  (main fit: about the same; difference +0.002, standard error 0.008)
+near_O                    0.016 ps     0.234 (0.019)          0.016 ps     0.230 (0.035)   unclear  (main fit: unclear; difference -0.004, standard error 0.039)
+all_atoms_K               0.016 ps     0.258 (0.019)          0.016 ps     0.216 (0.021)   unclear  (main fit: unclear; difference -0.042, standard error 0.028)
+intra_energy_K            0.016 ps     1.121 (0.059)          0.016 ps     0.791 (0.053)   model faster  (main fit: model faster; difference -0.330, standard error 0.079)
+
+left of the exact curve at 5 ps: trans_K +0.006 rot_K -0.007 vib_K +0.059 H_minus_O_K +0.011 stretch_K +0.041 bend_K +0.004 near_O +0.009 all_atoms_K +0.008 intra_energy_K +0.078
+left of the model curve at 5 ps: trans_K +0.013 rot_K -0.006 vib_K +0.013 H_minus_O_K +0.012 stretch_K +0.010 bend_K -0.001 near_O +0.009 all_atoms_K +0.011 intra_energy_K +0.027
+model level minus exact level: trans_K -7.89 rot_K -4.32 vib_K +22.52 H_minus_O_K +13.85 stretch_K +42.49 bend_K +3.04 near_O +0.05 all_atoms_K +3.50 intra_energy_K +79.31
+spread of run levels over expected, exact: trans_K 1.07 rot_K 0.98 vib_K 1.26 H_minus_O_K 1.21 stretch_K 1.26 bend_K 0.99 near_O 1.49 all_atoms_K 1.26 intra_energy_K 1.28
+spread of run levels over expected, model: trans_K 1.02 rot_K 0.68 vib_K 1.53 H_minus_O_K 0.91 stretch_K 1.55 bend_K 0.97 near_O 1.28 all_atoms_K 1.37 intra_energy_K 1.57
+repeat, each run's own mean removed: slower or faster changed for none
+    exact / model fading time (ps), reading: trans_K 0.16/0.21 unclear; rot_K 0.16/0.19 unclear; vib_K 0.65/0.42 model faster; H_minus_O_K 0.22/0.24 unclear; stretch_K 0.40/0.26 model faster; bend_K 0.06/0.06 about the same; near_O 0.18/0.17 unclear; all_atoms_K 0.20/0.17 unclear; intra_energy_K 0.88/0.60 model faster;
+repeat, each run's own straight line removed: slower or faster changed for ['trans_K']
+    exact / model fading time (ps), reading: trans_K 0.12/0.18 model slower; rot_K 0.13/0.17 unclear; vib_K 0.50/0.33 model faster; H_minus_O_K 0.16/0.20 unclear; stretch_K 0.30/0.20 model faster; bend_K 0.05/0.05 unclear; near_O 0.14/0.12 unclear; all_atoms_K 0.16/0.13 unclear; intra_energy_K 0.69/0.48 model faster;
+repeat, no common drift removed: slower or faster changed for none
+    exact / model fading time (ps), reading: trans_K 0.20/0.26 unclear; rot_K 0.20/0.22 unclear; vib_K 0.83/0.55 model faster; H_minus_O_K 0.29/0.29 about the same; stretch_K 0.53/0.35 model faster; bend_K 0.07/0.08 about the same; near_O 0.23/0.23 unclear; all_atoms_K 0.26/0.22 unclear; intra_energy_K 1.12/0.79 model faster;
+repeat, model 75 to 100 ps only, windows of 25 ps: slower or faster changed for ['near_O']
+    exact / model fading time (ps), reading: trans_K 0.20/0.26 unclear; rot_K 0.19/0.22 unclear; vib_K 0.82/0.43 model faster; H_minus_O_K 0.28/0.28 about the same; stretch_K 0.52/0.27 model faster; bend_K 0.07/0.07 unclear; near_O 0.23/0.14 model faster; all_atoms_K 0.25/0.20 unclear; intra_energy_K 1.11/0.60 model faster;
+cross-check exact vib_hot (intra_energy_K): confirmed; 0.25-0.5 ps predicted +70.4 direct +64.8 (+1.3 se); 0.5-1.0 ps predicted +58.8 direct +48.5 (+1.7 se); 1.0-2.0 ps predicted +44.7 direct +29.1 (+2.1 se); 2.0-5.0 ps predicted +23.2 direct +9.3 (+1.9 se)
+cross-check exact rot_cold (rot_K): confirmed; 0.25-0.5 ps predicted -5.3 direct -6.8 (+1.4 se); 0.5-1.0 ps predicted -2.6 direct -2.8 (+0.1 se); 1.0-2.0 ps predicted -0.8 direct -1.8 (+0.4 se); 2.0-5.0 ps predicted +0.1 direct +1.8 (-1.1 se)
+cross-check model vib_hot (intra_energy_K): confirmed; 0.25-0.5 ps predicted +61.4 direct +68.6 (-1.6 se); 0.5-1.0 ps predicted +49.5 direct +56.2 (-0.9 se); 1.0-2.0 ps predicted +34.7 direct +35.5 (-0.1 se); 2.0-5.0 ps predicted +11.5 direct +12.3 (-0.1 se)
+cross-check model rot_cold (rot_K): confirmed; 0.25-0.5 ps predicted -5.5 direct -5.4 (-0.1 se); 0.5-1.0 ps predicted -2.9 direct -3.1 (+0.1 se); 1.0-2.0 ps predicted -1.0 direct -2.9 (+1.0 se); 2.0-5.0 ps predicted -0.1 direct -0.5 (+0.3 se)
+largest difference from the undo test's stored prediction for exact dynamics (K, up to 5 ps): {'vib_hot': 2.0014086071669617, 'rot_cold': 0.2196929208933716}
+model verdicts: confirmed by the direct test
+written results/return_rates/result.json, 134 s

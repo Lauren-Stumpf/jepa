@@ -1,0 +1,25 @@
+PASS  made-up series that fade at 0.2 ps and at 2 ps: fading times within 5% of the known ones  [0.2033 1.8605] against [0.2001 1.8352] ps
+PASS  ... and the curves follow the known ones (within 0.03 everywhere up to 5 ps)  largest differences [0.0049, 0.0081]
+PASS  half gone after: the first step at or below 0.5, as close as the curve's accuracy allows  [0.144 1.424] ps against [0.14400000000000002, 1.3920000000000001]
+PASS  levels that depend on the run's energy and a common drift do not change the fading times (within 2%)  [0.2033 1.8605] against [0.2033 1.8605]
+PASS  levels that curve with the run's energy do not change the fading times either (within 2%)  [0.2033 1.8605] against [0.2033 1.8605]
+PASS  ... and without removing the drift the slow one comes out longer (the drift is counted as memory)  2.3487 against 1.8605
+PASS  each run's own mean removed: both properties read more than 8% low  [0.1658 1.5648] against [0.2001 1.8352]
+PASS  28 runs, one window: twice as slow reads 'model slower', twice as fast 'model faster'  ['model slower', 'model faster', 'about the same']
+PASS  ... and the same rate does not read slower or faster  about the same
+PASS  verdict: the four cases of the rule and a not-finite value
+PASS  autocov: mean over t of x[t + n] x[t]
+PASS  fading time: the area under a curve that is 1 everywhere is the length summed (312 steps, 4.992 ps)
+PASS  half gone after: never below 0.5 gives nan
+PASS  centre_joint: removes the level, the dependence on energy and the common trend (their fit on what is left is zero)
+PASS  window_mean: the lags with a <= time < b  23.5
+PASS  cross-check: the same curve reads 'confirmed', one twice as slow 'not confirmed'  3 of 4 windows off for the slow one
+PASS  model runs at levels of their own: the main fit reads 'model slower' for the fast property, the final reading 'slower in the main fit only'  ['model slower', 'unclear', 'unclear'] -> slower in the main fit only
+PASS  model runs with drifts of their own: 'model slower' in the main fit and with each run's mean removed, not with its line removed; final 'slower in the main fit only'  {'joint': 'model slower', 'own_mean': 'model slower', 'own_line': 'unclear'}
+PASS  exact runs at levels of their own: 'model faster' in the main fit, final 'faster in the main fit only'  {'joint': 'model faster', 'own_mean': 'unclear', 'own_line': 'unclear'}
+PASS  a series that really fades twice as slowly reads 'model slower' in all three fits and in the final reading  ['model slower', 'model slower', 'model slower'] -> model slower
+PASS  final_reading: only a 'slower' or 'faster' that both per-run fits share stands
+PASS  spread of run levels over expected: 0.75 to 1.2 when runs share a level, above 5 with levels of their own or mixed-up energies  0.95, 7.26, 8.66
+PASS  predicted_response on the same deviations gives the numbers of linear_response (curves and standard errors)
+PASS  known response (90 K fading at 1.5 ps), one 50 ps window of 28 runs: the jointly centred prediction is within 2.5 K in the four windows; with each run's own mean removed it is more than 2.5 K low in the last two  known [70.2 54.8 33.9 10.3], joint [69.6 54.  33.5 10.8], own mean [68.3 51.7 29.9  5.8]
+SELF-TEST PASSED
