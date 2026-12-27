@@ -137,12 +137,52 @@ All four reviews were by independent agents that did not write the code, on 26 D
 
 ## Result
 
-(filled in after the run)
+Rerun of 27 Dec 2026 (commit 5eba69c, torrnode7, started 19:20, done 20:07). Every check of the rerun passed. The control line of exact dynamics read 4.00e-10 over the first 16 steps and 6.64e-06 over all 62, as written beforehand. Every array of the new `exact.npz` and `starts.npz` is identical to the kept one of the stopped run.
+
+**Reading C: exact dynamics and the model both take the energy back within a few ps. Slow return does not explain the pile-up.**
+
+Tested on: true states of the 28 water test runs (same liquid as training, runs never seen), 40, 100 and 160 ps into exact dynamics; the displaced states are not states the model was trained on; `flashmd_water16_scratch`, one seed, energy correction, no thermostat.
+
+Gap of the followed property, mean over 28 runs (standard error):
+
+| window (ps) | vibration +60 K: energy inside molecules, exact | model | turning -30 K: temperature of turning, exact | model | rollout end states under exact dynamics: excess energy inside molecules |
+|---|---|---|---|---|---|
+| start | +90.0 | +90.0 | -30.0 | -30.0 | |
+| 0 to 0.25 | +81.8 (0.5) | +81.1 (0.4) | -10.2 (0.2) | -10.1 (0.2) | +70.8 (11.9) |
+| 0.25 to 0.5 | +64.8 (3.6) | +68.6 (3.6) | -6.8 (1.2) | -5.4 (1.1) | +59.6 (12.1) |
+| 0.5 to 1 | +48.5 (5.7) | +56.2 (6.8) | -2.8 (2.1) | -3.1 (1.6) | +54.4 (12.9) |
+| 1 to 2 | +29.1 (7.2) | +35.5 (8.2) | -1.8 (2.4) | -2.9 (1.9) | +53.6 (11.9) |
+| 2 to 5 | +9.3 (6.9) | +12.3 (7.6) | +1.8 (1.5) | -0.5 (1.6) | +40.3 (10.7) |
+| 5 to 10 | +7.2 (8.5) | +6.5 (6.7) | -0.3 (1.0) | +2.8 (1.3) | +16.8 (8.1) |
+| 10 to 20 | | | | | +1.8 (8.0) |
+| 20 to 30 | | | | | -1.3 (7.3) |
+
+- Vibration: first block at or below half of the start after 1.14 ps in exact dynamics (95% range 0.63 to 1.66) and 1.40 ps in the model (0.63 to 1.91). Late gap (1 to 10 ps): exact 10.3 (6.1), model 11.6 (5.1), model minus exact +1.3 (7.2) K against the line of 22.5 K: the model keeps about as much of the gap as exact dynamics, or less.
+- Turning: both fall from -30 to -5 K within one step and are back within about 1 ps. Late gap (0.25 to 1 ps): exact -4.2 (1.6), model -3.9 (1.2), model minus exact +0.3 (2.1) K. By the rule this is "unclear" (a difference of 3.75 K is not excluded with two standard errors); no sign of a difference.
+- The rollout's end states under exact dynamics: the excess of 71 K falls to 17 K at 5 to 10 ps and to 2 K at 10 to 20 ps. First block at or below half after 4.2 ps (95% range 0.6 to 7.0).
+
+Predictions:
+- P1, controls all pass (90%): not met. The 0 K control of exact dynamics failed in the first run because its limit was too tight (see "First run stopped"); all pass in the rerun.
+- P2, turning gap halves within 0.5 ps for both (80%): true, within one step for both, which the first review had already called trivial.
+- P3a, exact dynamics has not halved the vibration gap within 10 ps (60%): false. Exact dynamics is "fast" by the rule (2 to 5 ps: 9.3 K, below the 45 K line by more than two standard errors). The advance check had forecast this.
+- P3b, the model is no faster than exact dynamics for vibration (70%): true.
+- P4, the rollout's excess is still above half after 10 ps of exact dynamics (60%): false. Excess at 9.5 to 10.5 ps minus half of the start: -36.0 (10.3) K.
+- The two predictions about physics that failed (P3a, P4) failed the same way: exact dynamics was expected to be slow to take energy out of the molecules, and it is fast.
+
+What it means:
+- The model's excess of energy inside molecules is not there because nothing removes it. From true states the model removes an added 90 K about as fast as exact dynamics does, and exact dynamics removes the model's own accumulated excess within about 10 ps.
+- So over its long run the model must keep putting energy into the molecules. If its removal in its long-run state is as fast as measured here from true states (a time to fall to a third of 1.6 to 2 ps), holding 70 to 90 K needs an input of roughly 0.6 to 0.8 K per 16 fs step. Whether the removal is that fast in the model's long-run state was not tested here.
+- Not explained: the excess takes 60 to 80 ps to build up, much longer than the 1 to 2 ps over which it is removed. With a constant input and this removal it would level off within a few ps. So either the input grows slowly as the model's state drifts away from true states, or the model's removal slows down there.
 
 ## Assumptions check
 
-(filled in after the run)
+- *60 K and 30 K are small enough to behave like small natural disturbances.* Turning: the direct exact curve and the curve read off natural fluctuations agree closely (-5.2 against -5.2 K after one step, -6.3 against -5.9 K at 0.3 ps). Vibration: both have half gone at about 1 ps (1.14 measured, 1.4 read off), but between 1.5 and 4 ps the direct curve is lower (17 against 39 K at 1.8 ps, standard error 8). Either a displacement of this size returns somewhat faster than small ones, or this is noise that moves together across neighbouring times. The reading (fast) does not depend on it.
+- *The rollout end states have the total energy of the exact run they are compared with:* checked, within 1.2e-11 meV per molecule.
+- *The untouched exact runs sit at their long-run mean.* Their energy inside molecules is 8 to 15 K above the long-run mean of their runs in the windows up to 5 ps (standard errors 5 to 7) and 0.4 K at 5 to 10 ps: the starts happened to be slightly high. The gaps of the two displacements are differences between twins and are not affected; the rollout end states are other states.
+- *One model, one seed.* Not checked.
+- *Size of the readings against the noise.* The rule could decide the vibration reading (late gap difference 1.3 K with standard error 7.2 against a line of 22.5). It could not decide the turning reading (standard error 2.1 against a line of 3.75).
 
 ## Next
 
-(filled in after the run)
+1. `experiments/return_rates`: the same two questions for every saved property, and for the model in its own long-run state (50 to 100 ps), read off chance fluctuations with no new simulation. It tests the assumption the reading above leans on: that the model's removal is as fast in its long-run state as from true states.
+2. Find the input. The first test (`experiments/pump_lifetime`) saved, for 175,000 states along the rollout, one model step and one exact step from the same state. From those: how much energy the model puts into the molecules per step, as a function of time along the rollout, and with and without the energy correction's rescaling. A flat input says the removal must slow down; a growing input says the model's error grows as its state drifts.
