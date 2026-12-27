@@ -50,8 +50,8 @@ nice python eval/undo_test_water.py exact --starts $OUT/starts.npz --exact_feat 
 A=$!
 $MODEL_RUN --out $OUT/model.npz > $OUT/model.log 2>&1 &
 B=$!
-S1=0; wait -n $A $B || S1=$?; echo "the first of the two side-by-side jobs ended with status $S1 $(date)"
-if [ $S1 -ne 0 ]; then echo "STOPPED: a side-by-side job failed (see exact.log and model.log); the other is stopped"; exit 1; fi
+# (changed on 27 Dec 2026: a job that fails no longer stops the other one. In the first run a failed control of exact
+# dynamics stopped the model runs two thirds of the way through, before they had saved anything.)
 SA=0; wait $A || SA=$?; echo "3 exact dynamics ended with status $SA $(date)"
 SB=0; wait $B || SB=$?; echo "4 model runs ended with status $SB $(date)"
 if [ $SA -ne 0 ] || [ $SB -ne 0 ]; then echo "STOPPED before step 5: a step above did not end cleanly (see its log)"; exit 1; fi
