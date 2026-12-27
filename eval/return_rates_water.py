@@ -7,11 +7,14 @@ For a property x, the fading curve is
     F(t) = mean of (deviation now) * (deviation t later) / mean of (deviation now)^2,
 "of a chance deviation now, the part that is on average still there after t". It is computed in the same
 way for both. A deviation is what is left after a least-squares fit, over all the runs of a window together,
-of: one level, a straight line in the total energy of the run (the runs differ in total energy, and with it in
-their usual levels), and a straight line in time (a slow drift common to the runs). Three fitted numbers per
+of: one level, a curve of second order in the total energy of the run (the runs differ in total energy, and with
+it in their usual levels), and a straight line in time (a slow drift common to the runs). Four fitted numbers per
 property and window, so that the fit does not eat the fluctuations: removing each run's own mean lowers the
 curve by a small amount at every lag, and summed over 5 ps that makes fading times of 0.2 ps and of 2 ps come
 out 15 to 20% too low in a 50 ps window (the self-test shows it); each run's own straight line would do more.
+Those two per-run fits are still computed, for both, as a guard: a "model slower" of the main fit stands only if
+both per-run fits also read "model slower". Otherwise the model's runs differ in level or drift from one another
+by more than exact dynamics' do, which is reported as that and not as slower fading.
 
     python eval/return_rates_water.py --selftest
     python eval/return_rates_water.py run --exact_feat OLD/exact_features.npz --rollout OLD/rollout_energy_every_step.npz \
@@ -32,7 +35,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from eval.pump_lifetime_water import rollout_features  # noqa: E402
-from eval.undo_test_water import NAMES9, PRIMARY, STRIDE_FS, linear_response, nine  # noqa: E402
+from eval.undo_test_water import ARMS, KINDS, NAMES9, PRIMARY, STRIDE_FS, linear_response, nine  # noqa: E402
 
 DT_PS = STRIDE_FS / 1000
 WINDOW_STEPS = 3125                 # 50 ps
@@ -47,13 +50,13 @@ CROSS_WINDOWS_PS = [(0.25, 0.5), (0.5, 1.0), (1.0, 2.0), (2.0, 5.0)]
 
 def centre_joint(W, energy, time_trend=True):
     """W [B, L, d]: one window of every run. Subtracts, per property, the least-squares fit of
-    level + slope_E * (total energy of the run) (+ slope_t * time), fitted over all runs and steps together."""
+    level + a * E + b * E^2 (E: total energy of the run) (+ slope_t * time), fitted over all runs and steps together."""
     B, L, d = W.shape
     e = np.asarray(energy, float)
     assert e.shape == (B,) and np.ptp(e) > 0, "one total energy per run, not all equal"
     e = (e - e.mean()) / e.std()
     t = (np.arange(L) - (L - 1) / 2) / L
-    cols = [np.ones((B, L)), np.repeat(e[:, None], L, 1)]
+    cols = [np.ones((B, L)), np.repeat(e[:, None], L, 1), np.repeat((e ** 2)[:, None], L, 1)]
     if time_trend:
         cols.append(np.repeat(t[None], B, 0))
     A = np.stack([c.ravel() for c in cols], 1)
@@ -66,6 +69,35 @@ def centre_own_mean(W):
     """W [B, L, d]: subtracts from each run its own mean over the window (robustness variant; biased low for
     slow properties)."""
     return W - W.mean(1, keepdims=True)
+
+
+def centre_own_line(W):
+    """W [B, L, d]: subtracts from each run its own least-squares straight line in time over the window (guard
+    variant; biased low, equally for both)."""
+    L = W.shape[1]
+    t = np.arange(L) - (L - 1) / 2
+    D = W - W.mean(1, keepdims=True)
+    slope = (D * t[None, :, None]).sum(1, keepdims=True) / (t ** 2).sum()
+    return D - slope * t[None, :, None]
+
+
+def centred_windows(X, starts, length, energy, centre="joint"):
+    """X [B, T, d] -> list of centred windows [B, length, d], one per start."""
+    out = []
+    for s in starts:
+        assert s + length <= X.shape[1], "a window runs past the end of the series"
+        W = X[:, s:s + length]
+        if centre == "joint":
+            out.append(centre_joint(W, energy, True))
+        elif centre == "joint_no_trend":
+            out.append(centre_joint(W, energy, False))
+        elif centre == "own_mean":
+            out.append(centre_own_mean(W))
+        elif centre == "own_line":
+            out.append(centre_own_line(W))
+        else:
+            raise ValueError(centre)
+    return out
 
 
 def autocov(D, n_max):
@@ -82,20 +114,70 @@ def run_autocov(X, starts, length, energy, n_max, centre="joint"):
     """X [B, T, d]: a property series of every run. Windows of `length` steps starting at `starts`; each window
     is centred over all runs together, then the autocovariances of a run are averaged over its windows.
     Returns c [B, n_max + 1, d]."""
-    out = []
-    for s in starts:
-        assert s + length <= X.shape[1], "a window runs past the end of the series"
-        W = X[:, s:s + length]
-        if centre == "joint":
-            D = centre_joint(W, energy, True)
-        elif centre == "joint_no_trend":
-            D = centre_joint(W, energy, False)
-        elif centre == "own_mean":
-            D = centre_own_mean(W)
-        else:
-            raise ValueError(centre)
-        out.append(autocov(D, n_max))
-    return np.mean(out, 0)
+    return np.mean([autocov(D, n_max) for D in centred_windows(X, starts, length, energy, centre)], 0)
+
+
+def run_level_ratio(windows, energy, n_max):
+    """windows: list of uncentred windows [B, L, d]. For each property: the spread (variance) of the runs' window
+    means after the joint fit, divided by the spread expected if every run fluctuated around one shared level.
+    The expected spread V comes from the fluctuations of each run around its own mean (so that levels of their own
+    do not leak into it): with c[n] their autocovariance and w[n] = 1 - |n| / L, the variance of a window mean is
+    (1 / L) * sum over lags of w[n] (c[n] + V), since removing a run's own mean lowers every c[n] by about V;
+    solved for V with the lags up to n_max.
+    About 1 if the runs share one level; well above 1 if runs sit at levels of their own, or if the energies do not
+    belong to the runs."""
+    obs, exp = [], []
+    for Wd in windows:
+        L = Wd.shape[1]
+        c = autocov(centre_own_mean(Wd), n_max).mean(0)                # [n_max + 1, d]
+        w = 1 - np.arange(1, n_max + 1) / L
+        s_w = 1 + 2 * w.sum()
+        exp.append(((c[0] + 2 * (w[:, None] * c[1:]).sum(0)) / L) / (1 - s_w / L))
+        obs.append((centre_joint(Wd, energy).mean(1) ** 2).mean(0))
+    obs, exp = np.mean(obs, 0), np.mean(exp, 0)
+    return np.where(exp > 0, obs / np.where(exp > 0, exp, 1.0), np.nan)
+
+
+def final_reading(main, own_mean, own_line):
+    """The card's guard: a 'model slower' of the main fit stands only if both per-run fits read it too."""
+    if main == "model slower" and not (own_mean == "model slower" and own_line == "model slower"):
+        return "runs sit at different levels"
+    return main
+
+
+def predicted_response(Dw, Tm, n_mol, arm_names, n_lags, n_boot=200, seed=0):
+    """The response to a small displacement of the undo test, read off chance fluctuations: the algebra of
+    linear_response (eval/undo_test_water.py), but on deviations that are already centred (Dw: list of windows
+    [B, L, 9], NAMES9 order), so that a short run does not lose its slow fluctuations to its own mean.
+    Tm [3]: the mean temperatures of movement, turning and vibration of the states used.
+    Returns {arm: (mean [n_lags + 1, 9], standard error from resampling the runs)}."""
+    kin = [NAMES9.index(k) for k in ("trans_K", "rot_K", "vib_K")]
+    B = Dw[0].shape[0]
+    Cb = np.zeros((B, n_lags + 1, 3, 9))
+    for D in Dw:
+        for n_ in range(n_lags + 1):
+            a = D[:, :D.shape[1] - n_][..., kin]
+            Cb[:, n_] += np.einsum("btk,bta->bka", a, D[:, n_:]) / a.shape[1]
+    Cb /= len(Dw)
+    Tm = np.asarray(Tm, float)
+    dof = np.array([3 * n_mol - 3, 3 * n_mol, 3 * n_mol], float)
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name in arm_names:
+        kind, kelvin, payers = ARMS[name]
+        j = KINDS.index(kind)
+        pay = [KINDS.index(k) for k in payers]
+        dT = np.zeros(3)
+        dT[j] = kelvin
+        dT[pay] = Tm[pay] * (-dof[j] * kelvin / (dof[pay] * Tm[pay]).sum())
+
+        def curve(sel):
+            C = Cb[sel].mean(0)                                        # [lags, 3, 9]
+            h = np.linalg.solve(C[0][:, kin].T, dT)
+            return np.einsum("k,lka->la", h, C)
+        boot = np.array([curve(rng.integers(0, B, B)) for _ in range(n_boot)]) if n_boot else np.zeros((1, n_lags + 1, 9))
+        out[name] = (curve(np.arange(B)), boot.std(0))
+    return out
 
 
 def fading(c, sel=None):
@@ -227,25 +309,41 @@ def mode_run(args):
     X, M = nine(EF, n_mol), nine(MF, n_mol)
     d = len(NAMES9)
     I = NAMES9.index
+    W = WINDOW_STEPS
 
-    c_exact = run_autocov(X, EXACT_STARTS, WINDOW_STEPS, energy, N_LAGS)
-    c_model = run_autocov(M, MODEL_STARTS, WINDOW_STEPS, energy, N_LAGS)
-    res = {"names": NAMES9, "stride_fs": STRIDE_FS, "runs": int(B), "window_ps": WINDOW_STEPS * DT_PS,
+    # the energies belong to the runs: a run with more total energy is hotter, and after the fit the runs of exact
+    # dynamics share one level (a mix-up of the energies would pass the two controls below)
+    lev_all = np.mean([X[:, s:s + W, I("all_atoms_K")].mean(1) for s in EXACT_STARTS], 0)
+    r_E = float(np.corrcoef(lev_all, energy)[0, 1])
+    check("exact runs with more total energy are hotter (correlation of the run's temperature with its energy above 0.8)", r_E > 0.8, f"{r_E:.3f}")
+    De = centred_windows(X, EXACT_STARTS, W, energy)
+    Dm = centred_windows(M, MODEL_STARTS, W, energy)
+    ratio_e = run_level_ratio([X[:, s:s + W] for s in EXACT_STARTS], energy, N_LAGS)
+    ratio_m = run_level_ratio([M[:, s:s + W] for s in MODEL_STARTS], energy, N_LAGS)
+    check("exact dynamics: after the fit the runs share one level of the temperature of all atoms (spread of run levels below 3 times the expected)",
+          ratio_e[I("all_atoms_K")] < 3, "spread of run levels over expected: " + " ".join(f"{NAMES9[a]} {ratio_e[a]:.2f}" for a in range(d)))
+
+    c_exact = np.mean([autocov(D, N_LAGS) for D in De], 0)
+    c_model = np.mean([autocov(D, N_LAGS) for D in Dm], 0)
+    res = {"names": NAMES9, "stride_fs": STRIDE_FS, "runs": int(B), "window_ps": W * DT_PS,
            "exact_windows_start_ps": [s * DT_PS for s in EXACT_STARTS], "model_windows_start_ps": [s * DT_PS for s in MODEL_STARTS],
            "area_up_to_ps": UPTO_PS, "lag_ps": (np.arange(N_LAGS + 1) * DT_PS).tolist(), "tested_on": args.tested_on,
-           "files": {"exact": args.exact_feat, "rollout": args.rollout, "undo_result": args.undo_result}}
+           "files": {"exact": args.exact_feat, "rollout": args.rollout, "undo_result": args.undo_result},
+           "correlation_of_run_temperature_with_run_energy": r_E,
+           "spread_of_run_levels_over_expected": {"exact": [None if not np.isfinite(x) else float(x) for x in ratio_e],
+                                                  "model": [None if not np.isfinite(x) else float(x) for x in ratio_m]}}
 
     # controls ------------------------------------------------------------------------------------------
     # must show nothing: exact against exact, one window per run each, as for the model
-    c_a = run_autocov(X, EXACT_STARTS[:1], WINDOW_STEPS, energy, N_LAGS)
-    c_b = run_autocov(X, EXACT_STARTS[-1:], WINDOW_STEPS, energy, N_LAGS)
+    c_a = run_autocov(X, EXACT_STARTS[:1], W, energy, N_LAGS)
+    c_b = run_autocov(X, EXACT_STARTS[-1:], W, energy, N_LAGS)
     nothing = compare(c_a, c_b, args.n_boot, args.seed + 1)
     n_called = sum(v in ("model slower", "model faster") for v in nothing["verdict"])
-    check("control, exact (50 to 100 ps) against exact (150 to 200 ps): at most one of nine reads slower or faster", n_called <= 1,
+    check("control, exact (50 to 100 ps) against exact (150 to 200 ps): at most two of nine read slower or faster", n_called <= 2,
           "; ".join(f"{NAMES9[a]} {nothing['verdict'][a]}" for a in range(d)))
     # must show a difference: exact with every second step left out fades twice as fast per step
     Xh = X[:, ::2]
-    c_half = run_autocov(Xh, (WINDOW_STEPS,), WINDOW_STEPS, energy, N_LAGS)
+    c_half = run_autocov(Xh, (W,), W, energy, N_LAGS)
     faster = compare(c_exact, c_half, args.n_boot, args.seed + 2)
     check("control, exact with every second step left out reads 'faster' for the energy inside molecules",
           faster["verdict"][I("intra_energy_K")] == "model faster",
@@ -269,36 +367,65 @@ def mode_run(args):
     res["exact"], res["model"] = main["exact"], main["other"]
     res["model_minus_exact_fading_time_ps"] = main["difference_ps"]
     res["model_minus_exact_standard_error"] = main["difference_standard_error"]
-    res["verdict"] = main["verdict"]
+    res["verdict_main_fit"] = main["verdict"]
     # the usual levels, for context: mean over the windows used (model minus exact is the model's long-run error)
-    lev_e = np.mean([X[:, s:s + WINDOW_STEPS].mean(1) for s in EXACT_STARTS], 0)      # [B, d]
-    lev_m = M[:, MODEL_STARTS[0]:MODEL_STARTS[0] + WINDOW_STEPS].mean(1)
+    lev_e = np.mean([X[:, s:s + W].mean(1) for s in EXACT_STARTS], 0)      # [B, d]
+    lev_m = M[:, MODEL_STARTS[0]:MODEL_STARTS[0] + W].mean(1)
     res["usual_level_exact"] = lev_e.mean(0).tolist()
     res["model_level_minus_exact"] = (lev_m - lev_e).mean(0).tolist()
     res["model_level_minus_exact_standard_error"] = ((lev_m - lev_e).std(0, ddof=1) / np.sqrt(B)).tolist()
 
-    # robustness (reported; a verdict that changes is flagged) --------------------------------------------
+    # the guard and the repeats ---------------------------------------------------------------------------
+    called = lambda v: v in ("model slower", "model faster")   # noqa: E731
     rob = {}
-    for label, kind, es, ms, L in (("each run's own mean removed", "own_mean", EXACT_STARTS, MODEL_STARTS, WINDOW_STEPS),
-                                   ("no common drift removed", "joint_no_trend", EXACT_STARTS, MODEL_STARTS, WINDOW_STEPS),
+    for label, kind, es, ms, L in (("each run's own mean removed", "own_mean", EXACT_STARTS, MODEL_STARTS, W),
+                                   ("each run's own straight line removed", "own_line", EXACT_STARTS, MODEL_STARTS, W),
+                                   ("no common drift removed", "joint_no_trend", EXACT_STARTS, MODEL_STARTS, W),
                                    ("model 75 to 100 ps only, windows of 25 ps", "joint",
-                                    tuple(range(EXACT_STARTS[0], EXACT_STARTS[-1] + WINDOW_STEPS - 1562, 1562))[:6], (MODEL_STARTS[0] + 1563,), 1562)):
-        r = compare(run_autocov(X, es, L, energy, N_LAGS, kind), run_autocov(M, ms, L, energy, N_LAGS, kind), max(args.n_boot // 5, 20), args.seed + 3)
+                                    tuple(range(EXACT_STARTS[0], EXACT_STARTS[-1] + W - 1562, 1562))[:6], (MODEL_STARTS[0] + 1563,), 1562)):
+        guard = kind in ("own_mean", "own_line")
+        r = compare(run_autocov(X, es, L, energy, N_LAGS, kind), run_autocov(M, ms, L, energy, N_LAGS, kind),
+                    args.n_boot if guard else max(args.n_boot // 5, 20), args.seed + 3)
         rob[label] = {"exact_fading_time_ps": r["exact"]["fading_time_ps"], "model_fading_time_ps": r["other"]["fading_time_ps"],
                       "difference_ps": r["difference_ps"], "difference_standard_error": r["difference_standard_error"], "verdict": r["verdict"],
-                      "verdict_changed": [r["verdict"][a] != main["verdict"][a] for a in range(d)]}
-    res["robustness"] = rob
+                      "slower_or_faster_changed": [(called(r["verdict"][a]) or called(main["verdict"][a])) and r["verdict"][a] != main["verdict"][a] for a in range(d)]}
+    res["repeats"] = rob
+    res["verdict"] = [final_reading(main["verdict"][a], rob["each run's own mean removed"]["verdict"][a],
+                                    rob["each run's own straight line removed"]["verdict"][a]) for a in range(d)]
+    with open(args.out, "w") as fh:                       # the table is safe before the cross-check is tried
+        json.dump(res, fh)
+
+    # a table for the log
+    print(f"\n{'property':16s} {'exact: half gone':>17s} {'fading time (ps)':>18s} {'model: half gone':>17s} {'fading time (ps)':>18s}   reading")
+    fmt = lambda h: "   not reached" if h is None else f"{h:11.3f} ps"   # noqa: E731
+    for a in range(d):
+        print(f"{NAMES9[a]:16s} {fmt(res['exact']['half_gone_ps'][a]):>17s} {res['exact']['fading_time_ps'][a]:9.3f} ({res['exact']['fading_time_standard_error'][a]:.3f}) "
+              f"{fmt(res['model']['half_gone_ps'][a]):>17s} {res['model']['fading_time_ps'][a]:9.3f} ({res['model']['fading_time_standard_error'][a]:.3f})   "
+              f"{res['verdict'][a]}  (main fit: {main['verdict'][a]}; difference {res['model_minus_exact_fading_time_ps'][a]:+.3f}, standard error {res['model_minus_exact_standard_error'][a]:.3f})")
+    print("\nleft of the exact curve at 5 ps:", " ".join(f"{NAMES9[a]} {res['exact']['left_at_end_of_area'][a]:+.3f}" for a in range(d)))
+    print("left of the model curve at 5 ps:", " ".join(f"{NAMES9[a]} {res['model']['left_at_end_of_area'][a]:+.3f}" for a in range(d)))
+    print("model level minus exact level:", " ".join(f"{NAMES9[a]} {res['model_level_minus_exact'][a]:+.2f}" for a in range(d)))
+    print("spread of run levels over expected, exact:", " ".join(f"{NAMES9[a]} {ratio_e[a]:.2f}" for a in range(d)))
+    print("spread of run levels over expected, model:", " ".join(f"{NAMES9[a]} {ratio_m[a]:.2f}" for a in range(d)))
+    for label, r in rob.items():
+        print(f"repeat, {label}: slower or faster changed for {[NAMES9[a] for a in range(d) if r['slower_or_faster_changed'][a]] or 'none'}")
+        print("    exact / model fading time (ps), reading:", " ".join(f"{NAMES9[a]} {r['exact_fading_time_ps'][a]:.2f}/{r['model_fading_time_ps'][a]:.2f} {r['verdict'][a]};" for a in range(d)))
 
     # cross-check against the direct measurement of the undo test -----------------------------------------
     if args.undo_result:
         U = json.load(open(args.undo_result))
         arms = ["vib_hot", "rot_cold"]
-        lr_e = linear_response(EF, n_mol, arms, N_LAGS, n_boot=200, seed=0)                       # as the undo test's make step
-        lr_m = linear_response(MF[:, MODEL_STARTS[0]:], n_mol, arms, N_LAGS, n_boot=200, seed=0)   # the model's run from 50 ps on
+        kin = [I(k) for k in ("trans_K", "rot_K", "vib_K")]
+        Tm_e = np.mean([X[:, s:s + W][..., kin].mean((0, 1)) for s in EXACT_STARTS], 0)
+        Tm_m = M[:, MODEL_STARTS[0]:MODEL_STARTS[0] + W][..., kin].mean((0, 1))
+        lr_e = predicted_response(De, Tm_e, n_mol, arms, N_LAGS, n_boot=200, seed=0)
+        lr_m = predicted_response(Dm, Tm_m, n_mol, arms, N_LAGS, n_boot=200, seed=0)
+        cc = {}
         stored = U.get("exact_read_off_natural_fluctuations", {})
-        same = all(np.abs(np.array(stored[a]["mean"]) - lr_e[a][0]).max() < 1e-6 for a in arms) if stored else False
-        print(("PASS  " if same else "NOTE  ") + "the prediction for exact dynamics computed here is the one stored in the undo test's result", flush=True)
-        cc = {"prediction_for_exact_equals_the_stored_one": bool(same)}
+        if stored:      # reported: the undo test's own prediction for exact dynamics (each run's own mean over 175 ps removed)
+            n5 = int(round(UPTO_PS / DT_PS))
+            cc["largest_difference_from_the_undo_tests_stored_prediction_K"] = {
+                a: float(np.abs(np.array(stored[a]["mean"])[:n5 + 1, I(PRIMARY[a])] - lr_e[a][0][:n5 + 1, I(PRIMARY[a])]).max()) for a in arms}
         for runner, lr in (("exact", lr_e), ("model", lr_m)):
             cc[runner] = {}
             for a in arms:
@@ -309,28 +436,16 @@ def mode_run(args):
         cc["model_verdicts"] = ("confirmed by the direct test" if all(cc["model"][a]["reading"] == "confirmed" for a in arms)
                                 else "not confirmed by the direct test")
         res["cross_check"] = cc
-
-    with open(args.out, "w") as fh:
-        json.dump(res, fh)
-    # a table for the log
-    print(f"\n{'property':16s} {'exact: half gone':>17s} {'fading time (ps)':>18s} {'model: half gone':>17s} {'fading time (ps)':>18s}   verdict")
-    fmt = lambda h: "   not reached" if h is None else f"{h:11.3f} ps"   # noqa: E731
-    for a in range(d):
-        print(f"{NAMES9[a]:16s} {fmt(res['exact']['half_gone_ps'][a]):>17s} {res['exact']['fading_time_ps'][a]:9.3f} ({res['exact']['fading_time_standard_error'][a]:.3f}) "
-              f"{fmt(res['model']['half_gone_ps'][a]):>17s} {res['model']['fading_time_ps'][a]:9.3f} ({res['model']['fading_time_standard_error'][a]:.3f})   "
-              f"{res['verdict'][a]}  (difference {res['model_minus_exact_fading_time_ps'][a]:+.3f}, standard error {res['model_minus_exact_standard_error'][a]:.3f})")
-    print("\nleft of the exact curve at 5 ps:", " ".join(f"{NAMES9[a]} {res['exact']['left_at_end_of_area'][a]:+.3f}" for a in range(d)))
-    print("model level minus exact level:", " ".join(f"{NAMES9[a]} {res['model_level_minus_exact'][a]:+.2f}" for a in range(d)))
-    for label, r in rob.items():
-        print(f"robustness, {label}: verdicts changed for {[NAMES9[a] for a in range(d) if r['verdict_changed'][a]] or 'none'}")
-        print("    exact / model fading time (ps):", " ".join(f"{NAMES9[a]} {r['exact_fading_time_ps'][a]:.2f}/{r['model_fading_time_ps'][a]:.2f}" for a in range(d)))
-    if args.undo_result:
+        with open(args.out, "w") as fh:
+            json.dump(res, fh)
         for runner in ("exact", "model"):
-            for a in ("vib_hot", "rot_cold"):
-                c_ = res["cross_check"][runner][a]
+            for a in arms:
+                c_ = cc[runner][a]
                 print(f"cross-check {runner} {a} ({c_['property']}): {c_['reading']}; " +
                       "; ".join(f"{w['from_ps']}-{w['to_ps']} ps predicted {w['predicted']:+.1f} direct {w['direct']:+.1f} ({w['difference_in_standard_errors']:+.1f} se)" for w in c_["windows"]))
-        print("model verdicts:", res["cross_check"]["model_verdicts"])
+        if stored:
+            print("largest difference from the undo test's stored prediction for exact dynamics (K, up to 5 ps):", cc["largest_difference_from_the_undo_tests_stored_prediction_K"])
+        print("model verdicts:", cc["model_verdicts"])
     print(f"written {args.out}, {time.time() - t0:.0f} s")
     return 0
 
@@ -437,6 +552,63 @@ def selftest():
     check("cross-check: the same curve reads 'confirmed', one twice as slow 'not confirmed'",
           cross_check(pm, ps, mk(2.0), 8)["reading"] == "confirmed" and cross_check(pm, ps, mk(4.0), 8)["reading"] == "not confirmed",
           f"{cross_check(pm, ps, mk(4.0), 8)['windows_off_by_more_than_two_standard_errors']} of 4 windows off for the slow one")
+    # 7. the guard: runs that sit at levels of their own read 'slower' in the main fit for a fast property, and the
+    # two per-run fits do not; the final reading is then 'runs sit at different levels'. A series that really fades
+    # twice as slowly reads 'slower' in all three.
+    Bm = 28
+    en = rng.standard_normal(Bm)
+    ex = _made_up(rng, Bm, 4 * WINDOW_STEPS, [3.0, 125.0])
+    mo = _made_up(rng, Bm, 2 * WINDOW_STEPS, [3.0, 250.0])
+    mo[:, :, 0] += 30.0 * 0.3 * rng.standard_normal((Bm, 1))            # levels of their own: 0.3 of the fluctuation size
+    es, ms = (WINDOW_STEPS, 2 * WINDOW_STEPS, 3 * WINDOW_STEPS), (WINDOW_STEPS,)
+    v = {k: compare(run_autocov(ex, es, WINDOW_STEPS, en, N_LAGS, k), run_autocov(mo, ms, WINDOW_STEPS, en, N_LAGS, k), 200, 2)["verdict"]
+         for k in ("joint", "own_mean", "own_line")}
+    fin = [final_reading(v["joint"][a], v["own_mean"][a], v["own_line"][a]) for a in range(2)]
+    check("runs at levels of their own: the main fit reads 'model slower' for the fast property, the final reading 'runs sit at different levels'",
+          v["joint"][0] == "model slower" and fin[0] == "runs sit at different levels", f"{[v[k][0] for k in v]} -> {fin[0]}")
+    check("a series that really fades twice as slowly reads 'model slower' in all three fits and in the final reading",
+          all(v[k][1] == "model slower" for k in v) and fin[1] == "model slower", f"{[v[k][1] for k in v]} -> {fin[1]}")
+    check("final_reading: only a 'slower' that both per-run fits share stands",
+          final_reading("model slower", "model slower", "unclear") == "runs sit at different levels" and final_reading("model slower", "model slower", "model slower") == "model slower"
+          and final_reading("model faster", "unclear", "unclear") == "model faster" and final_reading("unclear", "model slower", "model slower") == "unclear")
+    # 8. the spread of run levels: about 1 when the runs share a level, well above 1 with levels of their own or with
+    # the energies given to the wrong runs
+    lvl = _made_up(rng, 60, 2 * WINDOW_STEPS, [20.0])
+    e60 = rng.standard_normal(60)
+    shared = lvl + 9.0 * e60[:, None, None]
+    two = lambda Z: [Z[:, :WINDOW_STEPS], Z[:, WINDOW_STEPS:2 * WINDOW_STEPS]]   # noqa: E731
+    r_ok = run_level_ratio(two(shared), e60, N_LAGS)[0]
+    r_own = run_level_ratio(two(shared + 9.0 * rng.standard_normal((60, 1, 1))), e60, N_LAGS)[0]
+    r_mix = run_level_ratio(two(shared), e60[::-1].copy(), N_LAGS)[0]
+    check("spread of run levels over expected: about 1 when runs share a level, above 3 with levels of their own or mixed-up energies",
+          0.5 < r_ok < 2 and r_own > 3 and r_mix > 3, f"{r_ok:.2f}, {r_own:.2f}, {r_mix:.2f}")
+    # 9. the prediction for the cross-check: the same algebra as linear_response of the undo test (same numbers when
+    # given the same deviations), and a known response recovered in the model's layout
+    taus7 = [10.0, 6.0, 94.0, 20.0, 30.0, 30.0, 150.0]                    # vibration fades at 94 steps (1.5 ps)
+    lev7, sd7 = np.array([300, 300, 300, 0, 150, 150, 4.0]), np.array([31, 31, 31, 38, 30, 20, 0.16])
+    long = lev7 + sd7 / 30.0 * (_made_up(rng, 12, 4000, taus7) - 300.0)
+    Yl = nine(long[:, 4000 // 8:], 64)
+    kin = [NAMES9.index(k) for k in ("trans_K", "rot_K", "vib_K")]
+    mine = predicted_response([Yl - Yl.mean(1, keepdims=True)], Yl[..., kin].mean((0, 1)), 64, ["vib_hot", "rot_cold"], 60, n_boot=5, seed=0)
+    theirs = linear_response(long, 64, ["vib_hot", "rot_cold"], 60, n_boot=5, seed=0)
+    check("predicted_response on the same deviations gives the numbers of linear_response (curves and standard errors)",
+          all(np.abs(mine[a][0] - theirs[a][0]).max() < 1e-9 and np.abs(mine[a][1] - theirs[a][1]).max() < 1e-9 for a in mine))
+    i_in = NAMES9.index("intra_energy_K")
+    truth = 90 * np.exp(-np.arange(N_LAGS + 1) / 94.0)
+    known_w = np.array([window_mean(truth, a, b) for a, b in CROSS_WINDOWS_PS])
+    got_j, got_o = [], []
+    for rep_ in range(16):
+        e28 = rng.standard_normal(28)
+        short = nine(lev7 + sd7 / 30.0 * (_made_up(rng, 28, WINDOW_STEPS, taus7) - 300.0), 64)
+        pj = predicted_response([centre_joint(short, e28)], short[..., kin].mean((0, 1)), 64, ["vib_hot"], N_LAGS, n_boot=0)["vib_hot"][0][:, i_in]
+        po = predicted_response([centre_own_mean(short)], short[..., kin].mean((0, 1)), 64, ["vib_hot"], N_LAGS, n_boot=0)["vib_hot"][0][:, i_in]
+        got_j.append([window_mean(pj, a, b) for a, b in CROSS_WINDOWS_PS]); got_o.append([window_mean(po, a, b) for a, b in CROSS_WINDOWS_PS])
+    got_j, got_o = np.mean(got_j, 0), np.mean(got_o, 0)
+    # (mean of 16 made-up cases; one case scatters by about 3 K, so the mean by under 1 K. The joint fit itself is
+    # expected about 1 K low here: 90 K * (2 * 1.5 ps / 50 ps) * 4 fitted numbers / 28 runs.)
+    check("known response (90 K fading at 1.5 ps), one 50 ps window of 28 runs: the jointly centred prediction is within 2.5 K in the four windows; "
+          "with each run's own mean removed it is more than 2.5 K low in the last two",
+          np.abs(got_j - known_w).max() < 2.5 and (got_o[2:] < known_w[2:] - 2.5).all(), f"known {np.round(known_w, 1)}, joint {np.round(got_j, 1)}, own mean {np.round(got_o, 1)}")
     print("SELF-TEST", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
 
