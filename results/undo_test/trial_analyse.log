@@ -1,0 +1,20 @@
+exact  vib_hot   intra_energy_K  start  +90.000 K   first block at or below half: not within the run (95% not within the run to not within the run)
+exact  rot_cold  rot_K           start  -30.000 K   first block at or below half: 0.016 ps (95% 0.016 ps to 0.016 ps)
+model  vib_hot   intra_energy_K  start  +90.000 K   first block at or below half: not within the run (95% not within the run to not within the run)
+model  rot_cold  rot_K           start  -30.000 K   first block at or below half: 0.016 ps (95% 0.016 ps to 0.016 ps)
+exact  rollout_end intra_energy_K start +240.308 K (standard error 69.251)   first block at or below half: not within the run
+late gap vib_hot: {'model_against_exact': 'unclear (the run is shorter than the window)'}
+late gap rot_cold: {'model_against_exact': 'unclear (the run is shorter than the window)'}
+P2_turning_gap_at_or_below_half_within_0.5_ps_for_both: True
+turning_late_gap_model_against_exact: unclear (the run is shorter than the window)
+P3a_exact_has_not_halved_vibration_gap_within_10_ps: unclear
+P3b_model_is_no_faster_than_exact_for_vibration: unclear
+P4_rollout_end_excess_still_above_half_at_10_ps: unclear
+rollout_end_excess_at_10_ps_minus_half_of_start: nan
+rollout_end_excess_at_10_ps_minus_half_of_start_standard_error: nan
+rollout_end_start_first_0.25_ps: nan
+rollout_end_start_standard_error: nan
+vibration_exact_speed: unclear
+vibration_late_gap_model_against_exact: unclear (the run is shorter than the window)
+reading: D: none of the three readings written in advance is established (see the curves)
+written /storage3/lauren/code/jepa_pump/results/undo_test/trial_result.json

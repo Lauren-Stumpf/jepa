@@ -1,0 +1,12 @@
+[W1226 23:18:35.816736792 model.cpp:274] Warning: `per_atom` is deprecated, please use `sample_kind` instead (function set_per_atom)
+PASS  two runs of the same first step agree to rounding  position 0.0e+00, momentum 0.0e+00 of the momentum spread (ceiling 1e-4 each)
+PASS  this loop repeats step 1 of the saved rollout  largest difference: position 0.00e+00 (limit 1.0e-05), momentum 0.00e+00 of the momentum spread (limit 1.0e-05); the limits are 1e-5 or 10 times the difference between two runs of the same step here (0.0e+00, 0.0e+00); at step 16: 0.00e+00, 0.00e+00 (reported: rounding grows through chaos); 28 runs, 25 s
+PASS  the energy correction keeps the total energy  largest change 2.22e-13 meV per molecule
+PASS  two runs of the same untouched batch agree to rounding  largest gap of a property in kelvin: 0.00e+00 over 2 steps (ceiling 0.5), 0.00e+00 over 16 steps (ceiling 5)
+PASS  control, a copy displaced by 0 K stays on the untouched run (28 systems)  largest gap of a property in kelvin: 3.41e-13 over 2 steps (limit 5.00e-02), 6.25e-13 over 16 steps (limit 5.00e-02); each limit is 0.05 K or 10 times the gap between two runs of the same untouched batch (0.00e+00 over 2 steps, 0.00e+00 over 16)
+starts 0 to 27, arm untouched: 28 of 28 reached step 625, 297 s
+starts 0 to 27, arm vib_hot: 28 of 28 reached step 625, 591 s
+starts 0 to 27, arm rot_cold: 28 of 28 reached step 625, 885 s
+starts 28 to 55, arm untouched: 28 of 28 reached step 625, 1180 s
+starts 28 to 55, arm vib_hot: 28 of 28 reached step 625, 1474 s
+starts 28 to 55, arm rot_cold: 28 of 28 reached step 625, 1771 s

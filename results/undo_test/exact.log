@@ -1,0 +1,26 @@
+286 runs of exact dynamics: 84 starts x 3 arms of 625 steps, 6 control copies of 62 steps, 28 rollout end states of 1875 steps
+20 of 286 runs, 449 s
+40 of 286 runs, 588 s
+60 of 286 runs, 717 s
+80 of 286 runs, 812 s
+100 of 286 runs, 896 s
+120 of 286 runs, 1036 s
+140 of 286 runs, 1146 s
+160 of 286 runs, 1243 s
+180 of 286 runs, 1332 s
+200 of 286 runs, 1464 s
+220 of 286 runs, 1584 s
+240 of 286 runs, 1676 s
+260 of 286 runs, 1775 s
+280 of 286 runs, 1855 s
+286 of 286 runs, 1880 s
+PASS  every property is finite at every step  
+PASS  step 0 of every run has the properties of the start of its own arm  largest difference 0.00e+00
+PASS  total energy is kept (arm runs)  largest change 0.1001 meV per molecule (limit 1.00)
+PASS  total energy is kept (zero runs)  largest change 0.0275 meV per molecule (limit 1.00)
+PASS  total energy is kept (end runs)  largest change 0.0578 meV per molecule (limit 1.00)
+PASS  displaced copies start with the total energy of the untouched state  largest difference 5.55e-14 meV per molecule
+PASS  the untouched runs retrace the saved exact run over the first 62 steps  largest difference of any property 0.00e+00
+PASS  control, a copy displaced by 0 K stays on the untouched run (16 steps within 1e-6, all 62 steps within 1e-3)  largest gap of any property 4.00e-10 over the first 16 steps (limit 1e-6), 6.64e-06 over all 62 steps (ceiling 1e-3: rounding grows through chaos)
+PASS  rollout end states have the total energy of the exact run they are compared with  largest difference 1.15e-11 meV per molecule (limit 0.01)
+written /storage3/lauren/code/jepa_pump/results/undo_test/exact.npz, 1881 s

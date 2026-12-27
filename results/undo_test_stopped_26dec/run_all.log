@@ -1,0 +1,6 @@
+start Sat 26 Dec 23:16:01 GMT 2026  commit dceb4c4  GPU 0  workers 26  tracked files changed: 0
+self-test passed Sat 26 Dec 23:16:04 GMT 2026
+1 starting states made Sat 26 Dec 23:16:54 GMT 2026
+2 trials passed Sat 26 Dec 23:18:20 GMT 2026
+the first of the two side-by-side jobs ended with status 1 Sat 26 Dec 23:50:11 GMT 2026
+STOPPED: a side-by-side job failed (see exact.log and model.log); the other is stopped
