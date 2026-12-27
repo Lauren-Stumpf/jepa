@@ -13,7 +13,7 @@
 **Data.**
 - Exact dynamics: the 28 exact runs of 200 ps saved on 26 Dec (`results/pump_lifetime/exact_features.npz`, every 16 fs).
 - Model: the saved 100 ps rollout of `flashmd_water16_scratch` (16 fs step, one seed, energy correction, no thermostat) from the starts of the same 28 runs (`results/pump_lifetime/rollout_energy_every_step.npz`); its properties are computed with the same function as for exact dynamics.
-- Windows of 50 ps. Model: 50 to 100 ps of each run (its first 50 ps are left out because its averages are still moving then). Exact: 50 to 100, 100 to 150 and 150 to 200 ps of each run. In every window a straight line in time is fitted to each property and removed, so that a slow drift is not counted as a deviation that does not fade. The same is done to both.
+- Windows of 50 ps. Model: 50 to 100 ps of each run (its first 50 ps are left out because its averages are still moving then). Exact: 50 to 100, 100 to 150 and 150 to 200 ps of each run. A deviation is what is left of a property after a fit, per window and over all 28 runs together, of three numbers: one level, a straight line in the total energy of the run (the runs differ in total energy and with it in their usual levels), and a straight line in time (a slow drift common to the runs, so that it is not counted as a deviation that does not fade). The same is done to both. (As first written, each run's own straight line was removed from each window. That was changed before any data were read: see "Changes before the run".)
 - Curves to 10 ps. Uncertainty: the 28 runs are resampled 1,000 times (a run is the unit; its windows stay together).
 
 **Tested on:** the 28 water test runs (the same liquid at 300 K as training; runs never seen in training). Exact curves come from exact dynamics of those runs; model curves from the model's own states 50 to 100 ps into its rollout, which are states the model reached by itself, not true states.
@@ -21,7 +21,7 @@
 **What is reported for each property and each of the two.**
 - The fading curve with its standard error.
 - Half gone after: the first time the curve is at or below 0.5.
-- Fading time: the area under the curve from 0 to 5 ps, in ps. For a curve that fades at one steady rate this is the time for the deviation to fall to about a third. It is the number the rule uses, because "half gone after" is reached within one 16 fs step for properties whose kinetic and stored energy swap within a step (already seen for turning and vibration), although part of the deviation stays longer.
+- Fading time: the area under the curve from 0 to 5 ps (312 steps), in ps. For a curve that fades at one steady rate this is the time for the deviation to fall to about a third. It is the number the rule uses, because "half gone after" is reached within one 16 fs step for properties whose kinetic and stored energy swap within a step (already seen for turning and vibration), although part of the deviation stays longer.
 - Size of the chance deviations (standard deviation per box), for context.
 
 **Rule (written before the run).** For each property, D = fading time of the model minus fading time of exact dynamics, with its standard error s from resampling the runs of each independently.
@@ -29,7 +29,7 @@
 - otherwise "about the same" if |D| + 2 s is below a third of the exact fading time; otherwise "unclear".
 
 **Controls.**
-- Works (made-up data with a known answer): series that fade at a known steady rate, at two rates, give fading curves and fading times within 5% of the known ones; adding a straight-line drift does not change them; a series twice as slow reads "slower".
+- Works (made-up data with a known answer): series that fade at a known steady rate, at two rates (0.2 ps and 2 ps), give fading curves and fading times within 5% of the known ones; levels that depend on the run's energy and a common drift do not change them; with 28 runs and one window, a series twice as slow reads "slower" and one twice as fast "faster".
 - Must show nothing: exact against exact. The exact runs' window 50 to 100 ps against the same runs' window 150 to 200 ps, one window per run each, as for the model. The rule may say "slower" or "faster" for at most one of the nine properties (each has a chance of about 1 in 20 by the margin of two standard errors).
 - Must show a difference: exact dynamics with every second step left out fades twice as fast per step. Against exact dynamics the rule must say "faster" for the energy inside molecules.
 - If a control fails, nothing else is read.
@@ -45,7 +45,7 @@
 
 **Assumptions.**
 - A chance deviation and an imposed one fade in the same way. For exact dynamics and small deviations this is a known result of statistical physics. For the model there is no such guarantee; the cross-check tests it for two displacements.
-- The model's state 50 to 100 ps into its rollout is steady enough that removing a straight line per window leaves fluctuations around a fixed level. Checked by repeating with 25 ps windows and with only the mean removed (reported; a verdict that changes is flagged).
+- The model's state 50 to 100 ps into its rollout is steady enough that removing a straight line per window leaves fluctuations around a fixed level. Checked by three repeats (reported; a verdict that changes is flagged): each run's own mean removed instead of the joint fit; no common drift removed; the model's last 25 ps only, with windows of 25 ps for both.
 - The model returns a deviation near its own long-run state as it would near true states. The cross-check compares the two (the undo test starts from true states).
 - 5 ps is long enough to hold most of the fading of every property. Checked from the exact curves: reported is how much of each curve is left at 5 ps.
 
@@ -59,6 +59,10 @@ python eval/return_rates_water.py run --exact_feat OLD/exact_features.npz --roll
 (OLD = `results/pump_lifetime`.)
 
 **Review.** New code: `eval/return_rates_water.py`. Independent review before it runs: see below.
+
+## Changes before the run
+
+- *How a deviation is defined* (27 Dec, while writing the self-test, before any data were read). The first version of this card removed each run's own straight line from each 50 ps window. On made-up series with a known answer this reads fading times too low: removing only each run's own mean already makes fading times of 0.2 ps and of 2 ps come out 15 to 20% low, because it lowers the curve a little at every lag and the fading time sums the curve over 5 ps; a straight line per run does more. The fit over all runs together (three numbers per property and window) recovers the known fading times within 2%. The self-test keeps the biased variant as a case that must read low.
 
 ## Review record
 
