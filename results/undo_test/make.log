@@ -1,0 +1,20 @@
+PASS  the states file and the properties file agree at every start  largest difference 0.00e+00
+PASS  every arm has the kinetic energy of the untouched state  largest relative difference 3.33e-16
+PASS  every arm has the total momentum of the untouched state  largest difference 4.47e-14 (a typical momentum is 2.56e-01)
+PASS  vib_hot: vibration +60 K, energy inside molecules +90 K, at every start  vibration +60.000000, inside molecules +90.000000, movement -30.271, turning -30.202 K
+PASS  rot_cold: turning -30 K, vibration unchanged, at every start  turning -30.000000, movement +30.476, vibration +2.03e-15 K
+PASS  zero_copy: no property differs from the untouched state  largest difference 2.27e-13
+PASS  every rollout reached its last step 6250 (expected 6250: 100 ps)  
+read off the natural fluctuations of exact dynamics (small-displacement limit), vib_hot, gap of intra_energy_K: 0.00 ps +89.9 (1.9), 0.02 ps +87.8 (1.9), 0.03 ps +98.0 (1.7), 0.06 ps +83.1 (1.9), 0.26 ps +75.5 (1.9), 0.50 ps +65.0 (2.0), 0.99 ps +52.0 (2.2), 2.00 ps +36.0 (2.2), 4.99 ps +11.3 (1.7), 10.00 ps +0.5 (1.7)
+read off the natural fluctuations of exact dynamics (small-displacement limit), rot_cold, gap of rot_K: 0.00 ps -30.0 (0.0), 0.02 ps -5.2 (0.1), 0.03 ps -12.2 (0.1), 0.06 ps -10.3 (0.1), 0.26 ps -6.6 (0.1), 0.50 ps -3.9 (0.2), 0.99 ps -1.4 (0.2), 2.00 ps -0.3 (0.2), 4.99 ps +0.3 (0.1), 10.00 ps +0.2 (0.2)
+state of the rollout at its last step minus the long-run mean of exact dynamics, mean over runs:
+   trans_K             +2.049  (standard error 5.599)
+   rot_K               -0.654  (standard error 5.751)
+   vib_K              +16.640  (standard error 4.406)
+   H_minus_O_K         +4.219  (standard error 6.462)
+   stretch_K          +49.768  (standard error 16.345)
+   bend_K              -2.174  (standard error 6.132)
+   near_O              +0.067  (standard error 0.030)
+   all_atoms_K         +6.033  (standard error 3.124)
+   intra_energy_K     +72.555  (standard error 21.581)
+written /storage3/lauren/code/jepa_pump/results/undo_test/starts.npz: 84 starts (3 per run, steps [2500, 6250, 10000]), arms ['untouched', 'vib_hot', 'rot_cold', 'zero_copy'], 28 rollout end states

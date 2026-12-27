@@ -1,0 +1,52 @@
+exact  vib_hot   intra_energy_K  start  +90.000 K   first block at or below half: 1.144 ps (95% 0.632 ps to 1.656 ps)
+           0.00 to  0.25 ps:  +81.817 (standard error 0.501)
+           0.25 to  0.50 ps:  +64.824 (standard error 3.571)
+           0.50 to  1.00 ps:  +48.484 (standard error 5.673)
+           1.00 to  2.00 ps:  +29.103 (standard error 7.151)
+           2.00 to  5.00 ps:   +9.315 (standard error 6.860)
+           5.00 to 10.00 ps:   +7.206 (standard error 8.509)
+exact  rot_cold  rot_K           start  -30.000 K   first block at or below half: 0.016 ps (95% 0.016 ps to 0.016 ps)
+           0.00 to  0.25 ps:  -10.231 (standard error 0.176)
+           0.25 to  0.50 ps:   -6.846 (standard error 1.161)
+           0.50 to  1.00 ps:   -2.846 (standard error 2.140)
+           1.00 to  2.00 ps:   -1.824 (standard error 2.381)
+           2.00 to  5.00 ps:   +1.770 (standard error 1.529)
+           5.00 to 10.00 ps:   -0.300 (standard error 1.046)
+model  vib_hot   intra_energy_K  start  +90.000 K   first block at or below half: 1.400 ps (95% 0.632 ps to 1.912 ps)
+           0.00 to  0.25 ps:  +81.103 (standard error 0.437)
+           0.25 to  0.50 ps:  +68.598 (standard error 3.599)
+           0.50 to  1.00 ps:  +56.176 (standard error 6.821)
+           1.00 to  2.00 ps:  +35.461 (standard error 8.151)
+           2.00 to  5.00 ps:  +12.278 (standard error 7.595)
+           5.00 to 10.00 ps:   +6.461 (standard error 6.716)
+model  rot_cold  rot_K           start  -30.000 K   first block at or below half: 0.016 ps (95% 0.016 ps to 0.016 ps)
+           0.00 to  0.25 ps:  -10.084 (standard error 0.222)
+           0.25 to  0.50 ps:   -5.377 (standard error 1.142)
+           0.50 to  1.00 ps:   -3.115 (standard error 1.574)
+           1.00 to  2.00 ps:   -2.855 (standard error 1.903)
+           2.00 to  5.00 ps:   -0.542 (standard error 1.603)
+           5.00 to 10.00 ps:   +2.775 (standard error 1.265)
+exact  rollout_end intra_energy_K start  +72.555 K (standard error 21.581)   first block at or below half: 4.216 ps
+           0.00 to  0.25 ps:  +70.762 (standard error 11.937)
+           0.25 to  0.50 ps:  +59.615 (standard error 12.129)
+           0.50 to  1.00 ps:  +54.396 (standard error 12.853)
+           1.00 to  2.00 ps:  +53.598 (standard error 11.875)
+           2.00 to  5.00 ps:  +40.325 (standard error 10.716)
+           5.00 to 10.00 ps:  +16.778 (standard error 8.050)
+          10.00 to 20.00 ps:   +1.754 (standard error 7.959)
+          20.00 to 30.00 ps:   -1.264 (standard error 7.268)
+late gap vib_hot: {'window_ps': [1.0, 10.0], 'exact': 10.327305848413681, 'exact_standard_error': 6.062994253345658, 'model': 11.606527746253537, 'model_standard_error': 5.057009019738255, 'model_minus_exact': 1.2792218978398568, 'model_minus_exact_standard_error': 7.234843001795777, 'line_K': 22.5, 'model_against_exact': 'the model keeps about as much of the gap as exact dynamics, or less', 'model_clearly_keeps_less': False, 'model_not_much_less': True}
+late gap rot_cold: {'window_ps': [0.25, 1.0], 'exact': -4.207555502244089, 'exact_standard_error': 1.5976636813770126, 'model': -3.884813804077005, 'model_standard_error': 1.225904993179795, 'model_minus_exact': 0.3227416981670846, 'model_minus_exact_standard_error': 2.1210591561040575, 'line_K': 3.75, 'model_against_exact': 'unclear', 'model_clearly_keeps_less': False, 'model_not_much_less': True}
+P2_turning_gap_at_or_below_half_within_0.5_ps_for_both: True
+turning_late_gap_model_against_exact: unclear
+P3a_exact_has_not_halved_vibration_gap_within_10_ps: false
+P3b_model_is_no_faster_than_exact_for_vibration: true (the model is not shown to be faster)
+P4_rollout_end_excess_still_above_half_at_10_ps: false
+rollout_end_excess_at_10_ps_minus_half_of_start: -36.048306261725614
+rollout_end_excess_at_10_ps_minus_half_of_start_standard_error: 10.25393496191788
+rollout_end_start_first_0.25_ps: 70.762136017553
+rollout_end_start_standard_error: 11.937373144279269
+vibration_exact_speed: fast
+vibration_late_gap_model_against_exact: the model keeps about as much of the gap as exact dynamics, or less
+reading: C: exact dynamics and the model both take the energy back within a few ps: slow return does not explain the pile-up
+written /storage3/lauren/code/jepa_pump/results/undo_test/result.json

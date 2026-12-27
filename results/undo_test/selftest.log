@@ -1,0 +1,51 @@
+PASS  vib_hot: vibration + 20 K  +20.000000000000
+PASS  vib_hot: energy inside molecules + 30 K  
+PASS  vib_hot: movement and turning are scaled by one common factor below 1  0.969764 0.969764
+PASS  vib_hot: total kinetic energy unchanged  
+PASS  vib_hot: total momentum unchanged  
+PASS  vib_hot: bond and angle energies and near neighbours unchanged (positions are not touched)  
+PASS  vib_hot: what vibration gains, movement and turning lose (degrees of freedom counted by hand)  -5.80e-12
+PASS  rot_cold: turning - 10 K, vibration unchanged  
+PASS  rot_cold: movement gains 10 K x 3n / (3n - 3)  
+PASS  rot_cold: total kinetic energy and total momentum unchanged  
+PASS  zero displacement returns the momenta (rounding only)  1.11e-16
+PASS  moving box: total momentum kept, vibration + 20 K  
+PASS  moving box: kinetic energy relative to the box unchanged  
+PASS  a batch of states equals the states one by one  
+PASS  hydrogens written in another periodic copy: same displaced momenta  
+PASS  asking for more kinetic energy than there is raises an error  
+PASS  rollout loop: the energy correction keeps the total energy of every system  1.78e-15
+PASS  rollout loop: properties at step 0 are those of the starts  
+PASS  rollout loop: step 1 of system 0 by hand  
+PASS  rollout loop: the returned last state is the state at the last step  
+PASS  rollout loop: a system that becomes unphysical at step 3 stops there and the others go on  
+PASS  rollout loop: the other systems are not changed by the stop  
+PASS  rollout loop: a step that cannot be rescaled is counted  1
+PASS  rollout loop: the rescaling factor of step 1 is kept  
+PASS  rollout loop: a constant added to the potential energy changes the energy by that constant and nothing else  
+PASS  made-up slow vibration (40 ps): start gap as the arm asks, no block at or below half within 10 ps  None 90.000000
+PASS  made-up fast turning (0.10 ps): first step at or below half within one step of the true 0.069 ps  0.08
+PASS  made-up case A (both slow): P2 true, P3a true, P3b true, P4 true, reading A  A: exact dynamics is slow to take the energy back and the model is no faster: a slow leak piles up
+PASS  window mean of the gap, 5 to 10 ps, against the formula  74.666 against 74.669 (standard error 0.006)
+PASS  standard error of a window mean against the known spread (within a factor 1.5)  0.0058 against 0.0064
+PASS  rollout end: excess at 10 ps minus half of the start, against the formula (long-run means differ between runs)  25.2286 against 25.2286
+PASS  made-up case B (exact 1.5 ps, model 40 ps): reading B, P3a false, P3b true  B: exact dynamics takes the energy back within a few ps and the model does not: the model lacks the return path
+PASS  late gap, model minus exact, against the formula  
+PASS  made-up case C (1.5 and 1.8 ps): reading C  C: exact dynamics and the model both take the energy back within a few ps: slow return does not explain the pile-up
+PASS  made-up in-between case (6 ps): reading D, P3a false  D: none of the three readings written in advance is established (see the curves)
+PASS  made-up exact slow, model clearly faster: P3b false and reading D (not A)  D: none of the three readings written in advance is established (see the curves)
+PASS  made-up exact 1.5 ps, model 2.5 ps: late gaps differ by less than a quarter of the start: reading C  8.63 K against the line 22.5
+PASS  made-up exact 1.5 ps, model 4.5 ps: late gaps differ by more than a quarter of the start: reading B  23.48 K against the line 22.5
+PASS  made-up gap on the line with a spread between runs: P3a unclear, exact speed unclear, reading D  D: none of the three readings written in advance is established (see the curves)
+PASS  made-up model faster for vibration and slow for turning: P3b false, P2 false, turning 'keeps much more', not reading A  
+PASS  analyse stops: arms swapped in one runner  
+PASS  analyse stops: all arms untouched in one runner  
+PASS  identical twins: the gap of every property is exactly zero  
+PASS  mean over the starts of each run  
+PASS  half_time: first block at or below half; a sign change counts; none gives None  
+PASS  against: two standard errors of margin  
+PASS  small-displacement prediction: a kinetic temperature that forgets at a known rate returns at that rate  [60.   18.05  5.24  1.87] against [60.   18.    5.4   1.62]
+PASS  0 K control: rounding that grows to 6.6e-6 K after 62 steps passes (it is 1e-8 or less after 16)  early 1.0e-11, whole 6.6e-06
+PASS  0 K control fails: a copy that differs from step 1, a difference above the limit within 16 steps, a gap above the ceiling late, a gap that is not finite  
+PASS  0 K control: a run shorter than 16 steps is tested over all its steps  
+SELF-TEST PASSED
