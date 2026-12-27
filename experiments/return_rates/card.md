@@ -79,12 +79,58 @@ python eval/return_rates_water.py run --exact_feat OLD/exact_features.npz --roll
 
 ## Result
 
-(filled in after the run)
+Run of 27 Dec 2026 on torrnode7 (commit efcb851; 134 s on processors). All controls passed.
+
+**Exact dynamics pulls every one of the nine properties back within a few ps. The model, in its own long-run state, is not slower for any of them, and faster for three. What is wrong in the model's long run is the level each property is pulled back to, not the pull.**
+
+Tested on: the 28 water test runs (same liquid as training, runs never seen). Exact curves from exact dynamics (50 to 200 ps); model curves from the states `flashmd_water16_scratch` reached 50 to 100 ps into its own rollout (one seed, energy correction, no thermostat).
+
+Fading time = area under the fading curve up to 5 ps, with standard error. The last column is the model's long-run error in the same windows (model level minus exact level), for context.
+
+| property | exact dynamics (ps) | model (ps) | model minus exact (ps) | reading | model level minus exact |
+|---|---|---|---|---|---|
+| temperature of molecules moving | 0.20 (0.01) | 0.26 (0.03) | +0.05 (0.03) | unclear | -7.9 K |
+| temperature of molecules turning | 0.20 (0.01) | 0.22 (0.02) | +0.02 (0.03) | unclear | -4.3 K |
+| temperature of bond vibration | 0.83 (0.05) | 0.55 (0.04) | -0.28 (0.06) | model faster | +22.5 K |
+| hydrogens minus oxygens (temperature) | 0.29 (0.02) | 0.29 (0.03) | +0.01 (0.03) | about the same | +13.9 K |
+| temperature of all atoms | 0.26 (0.02) | 0.22 (0.02) | -0.04 (0.03) | unclear | +3.5 K |
+| number of close neighbours | 0.23 (0.02) | 0.23 (0.03) | -0.00 (0.04) | unclear | +0.05 |
+| energy stored in bond stretching | 0.53 (0.03) | 0.35 (0.03) | -0.18 (0.04) | model faster | +42.5 K |
+| energy stored in angle bending | 0.07 (0.00) | 0.08 (0.01) | +0.00 (0.01) | about the same | +3.0 K |
+| energy inside molecules | 1.12 (0.06) | 0.79 (0.05) | -0.33 (0.08) | model faster | +79.3 K |
+
+- The three "model faster" readings hold in both per-run fits, so they stand by the guard. No property reads "model slower", in the main fit or as a final reading.
+- "Half gone after" is one 16 fs step for every property in both (two steps for the temperature of molecules moving), as expected on the card: most of a chance deviation of these properties is a fast swap between kinds of energy. What takes longer is the rest: for the energy inside molecules about a third of a chance deviation is still there after 1 ps in exact dynamics (0.33; model 0.27), and 0.08 after 5 ps (model 0.03).
+- The chance deviations have the same size in both (standard deviation per box, exact / model): energy inside molecules 87.5 / 88.2 K, temperatures of movement, turning and vibration 29.4 / 28.7, 29.0 / 28.8 and 29.0 / 30.1 K.
+
+Controls: correlation of the exact runs' temperature with their total energy 0.995; spread of run levels over expected 1.26 for the temperature of all atoms (0.98 to 1.49 over the nine properties; model 0.68 to 1.57, so no sign of model runs at levels of their own); exact against exact: none of nine read slower or faster; exact with every second step left out: "faster" for the energy inside molecules (0.64 against 1.12 ps).
+
+Cross-check against the undo test (prediction from chance fluctuations against the direct measurement, K, windows 0.25 to 0.5, 0.5 to 1, 1 to 2, 2 to 5 ps): confirmed for all four by the rule.
+- Exact, vibration +60 K: predicted 70 / 59 / 45 / 23, direct 65 / 48 / 29 / 9. Confirmed by the rule (one window beyond two standard errors), but the prediction is above the direct measurement in all four windows, by 6 to 16 K: the imposed 60 K fades somewhat faster than chance deviations predict.
+- Model, vibration +60 K: predicted 61 / 50 / 35 / 12, direct 69 / 56 / 36 / 12.
+- Turning -30 K: exact predicted -5.3 / -2.6 / -0.8 / +0.1, direct -6.8 / -2.8 / -1.8 / +1.8; model predicted -5.5 / -2.9 / -1.0 / -0.1, direct -5.4 / -3.1 / -2.9 / -0.5.
+
+Predictions:
+- P1, controls all pass (85%): met.
+- P2, exact fading time below 0.5 ps for movement and turning, 1 to 3 ps for the energy inside molecules (80%): met (0.20, 0.20, 1.12).
+- P3, model neither slower nor faster for movement and turning (60%): met (both "unclear").
+- P4, "model slower" for the energy inside molecules (55%): failed. The reading is "model faster". With P3a and P4 of the undo card this is the third prediction that slow return explains the model's excess, and the third to fail.
+- P5, cross-check confirmed for exact dynamics (85%) and for the model (50%): met for both.
+
+What it means:
+- For these nine properties there is nothing the model fails to undo. A deviation from the model's own level fades as fast as a deviation from the true level fades in exact dynamics, or faster.
+- The model's long-run errors in these properties are therefore shifted levels. The model holds the energy inside molecules 79 K too high, and pulls it back to that level.
+- With the undo test: from true states too, the model takes back an added 90 K about as fast as exact dynamics. So the model's pull is right near true states and near its own long-run state; what moves over the first 60 to 80 ps of a rollout is the level it pulls towards.
 
 ## Assumptions check
 
-(filled in after the run)
+- *A chance deviation and an imposed one fade in the same way.* The cross-check is confirmed for both displacements and both runners, with the limits stated on the card (a coarse check; the direct measurements have standard errors of 3.6 to 8.2 K). For exact dynamics the imposed 60 K of vibration fades somewhat faster than predicted (above).
+- *The model's state at 50 to 100 ps is steady enough.* In the four repeats no "slower" or "faster" of the main fit changed. Two readings that the main fit calls "unclear" are called in one repeat each: the temperature of molecules moving reads "model slower" with each run's own straight line removed (0.12 against 0.18 ps), and the number of close neighbours reads "model faster" in the model's last 25 ps (0.23 against 0.14 ps). With nine properties and four repeats, one or two such calls are expected by chance (the rule calls a difference in about 1 case in 10 when there is none).
+- *The model returns a deviation near its own long-run state as it would near true states.* Supported: the prediction from the model's fluctuations at 50 to 100 ps agrees with the direct measurement from true states.
+- *5 ps holds most of the fading.* Left at 5 ps: at most 0.08 in exact dynamics (energy inside molecules 0.08, vibration 0.06, bond stretching 0.04) and at most 0.03 in the model.
+- *Limits.* One model, one seed, one liquid. Nine properties: structure of the liquid beyond the count of close neighbours, and how fast molecules travel and turn, are not in the saved files. A property with no restoring pull (the position of a single atom, for example) is outside this method.
 
 ## Next
 
-(filled in after the run)
+1. Find what sets the level. The one-step pairs saved by `experiments/pump_lifetime` (175,000 states along the rollout, one model step and one exact step from each) give the model's per-step input of energy into the molecules as a function of time along the rollout, split into the model's own step and the energy correction's rescaling. Nothing new has to be simulated.
+2. The same table for a second model (another step length or seed), to see whether "the pull is right, the level is off" is general.
