@@ -92,6 +92,8 @@ for S in $STEPS; do
     echo "$(date '+%F %T') fetching flashmd_${S}fs.pt of the first upload"
     curl -L --fail --silent --show-error --max-time 600 -o "$f.part" "https://huggingface.co/lab-cosmo/flashmd/resolve/$COMMIT/flashmd_${S}fs.pt" \
       || { echo "flashmd_${S}fs.pt of the first upload could not be fetched (the part that came is left in $f.part); nothing is started"; exit 1; }
+    got="$(sha256sum "$f.part" | cut -d' ' -f1)"
+    [ "$got" = "${WANT[$S]}" ] || { echo "what was fetched for flashmd_${S}fs.pt is not the first-upload file (sha256 $got, expected ${WANT[$S]}; left in $f.part); nothing is started"; exit 1; }
     [ ! -e "$f" ] && mv -n "$f.part" "$f"
   fi
   got="$(sha256sum "$f" | cut -d' ' -f1)"
@@ -135,7 +137,7 @@ for S in $STEPS; do
       --kind flashmd --model "${MODEL[$S]}" --step_fs "$S" --thermostat on --fix off --rotation "$R" --drift_removal on \
       --length_ps "$LENGTH_PS" --out_dir "$WHERE/$LABEL/$name" --code_version "$CODE" >> "$WHERE/logs/$name.log" 2>&1
     rc=$?
-    echo "$(date '+%F %T') card $CARD: $name ended with exit code $rc (0 planned length reached; 2 ended by the stop rule; 3 error or interruption; 4 the file's model was not called once per step; 1 not run)"
+    echo "$(date '+%F %T') card $CARD: $name ended with exit code $rc (0 planned length reached; 2 ended by the stop rule; 3 error or interruption; 4 not exactly one model of the older interface, called once per step; 1 not run)"
     [ -f "$WHERE/$LABEL/$name/summary.json" ] && [ -f "$WHERE/$LABEL/$name/older_format.json" ] && [ $rc -ne 4 ] || { echo "$name has no summary or no record of its model file; $DONE of $N runs done, nothing further is run (see $WHERE/logs/$name.log)"; exit 1; }
     DONE=$((DONE + 1))
   done

@@ -23,8 +23,9 @@ Numbers reported (momenta in ASE units, energies as temperature: 1 K per atom = 
                     over frames and over the atoms of a kind. same_vector_K is the kinetic energy of these two mean
                     vectors (one for hydrogen, one for oxygen) alone: the part of kick_K that is one fixed vector per
                     kind of atom in the model's axes. total_momentum_per_atom is what each mean vector implies for a
-                    shift "dP times (1/N - m_i/M)" (see the card): the two estimates of dP/N agree if the
-                    difference is the whole-box momentum handled by one convention and not the other.
+                    shift "dP times (1/N - m_i/M)" (see the card). Caution: in this box the two mean vectors are tied
+                    (every answer has the same total momentum, so 128 c_H + 64 c_O = 0), and the two estimates of dP/N
+                    are equal by construction; they are no test of where the difference comes from.
   spread_dq_A       root mean square over atoms and random frames of the differences of the displacements, in A.
 
 Model files of both kinds are loaded with the interface they were exported for and run with the code stored inside

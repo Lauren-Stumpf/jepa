@@ -11,9 +11,11 @@ Why
 
 What this program does
     It runs eval/paper_water.py UNCHANGED, in the same process, after replacing one name: load_atomistic_model in the
-    module metatomic.torch, which the runner imports and calls once to load its model. The replacement loads the file
-    with metatensor.torch.atomistic.load_atomistic_model and returns an object that answers the five things flashmd
-    asks of a model (capabilities(), module, to(), requested_neighbor_lists(), and the call itself). In the call,
+    module metatomic.torch, which the runner imports and calls once to load its model. The replacement loads a file
+    of the older interface with metatensor.torch.atomistic.load_atomistic_model and returns an object that answers
+    the five things flashmd asks of a model (capabilities(), module, to(), requested_neighbor_lists(), and the call
+    itself); any other file (the potential PET-MAD, which pet_mad loads through the same name) is handed to
+    metatomic's own routine as before. In the call,
     each system flashmd hands over (a metatomic System with its neighbour list and its momenta and masses) is copied,
     tensor for tensor, into a System of the older interface, and the file's own model is called on it. Nothing else of
     the step is touched: the thermostat, the rotation and its undoing, the neighbour list routine, the removal of
@@ -22,9 +24,9 @@ What this program does
 Use
     python eval/paper_water_older_format.py --selftest
     python eval/paper_water_older_format.py --check <model file of the older interface>
-        one step from the authors' start state, taken twice on the processor: through flashmd's own stepper with
-        this program's stand-in, and through the older interface directly (eval/paper_water_one_step.py). The two
-        answers have to agree; exit code 0 if they do.
+        one step from the authors' start state, taken on the processor through flashmd's own stepper with this
+        program's stand-in, and through the older interface directly (eval/paper_water_one_step.py). The two answers
+        have to agree; exit code 0 if they do. Each route is called once before the call that is compared.
     python eval/paper_water_older_format.py --label first_upload -- <the arguments of eval/paper_water.py>
     Everything after "--" is handed to eval/paper_water.py as it is. It has to contain --kind flashmd, --model and
     --out_dir; the model file has to be one exported for the older interface; and the folder of the run has to lie in
@@ -34,8 +36,10 @@ Use
 What it leaves
     After the run, the file older_format.json in the run's folder: the label, the model file with its sha256, the
     interface it was exported for, which handling of whole-box motion its stored code has, how many times the model
-    was called, the number of steps the run did, and the exit code of eval/paper_water.py. This program ends with
-    that exit code, or with 4 if the run did steps but the model was not called once per step.
+    was called, which files metatomic's own routine loaded, the number of steps the run did, and the exit code of
+    eval/paper_water.py. This program ends with that exit code, or with 4 if the run did steps but not with exactly
+    one model of the older interface called once per step (a run that was interrupted may have been called more often
+    than the steps it recorded; that stays the runner's exit code 3).
 """
 import json
 import os
@@ -94,18 +98,29 @@ class OlderFormatModel:
 
 
 class Loader:
-    """Stands in for metatomic.torch.load_atomistic_model in the runner: loads a file of the older interface."""
+    """Stands in for metatomic.torch.load_atomistic_model for the whole process. A file of the older interface is
+    loaded through metatensor.torch.atomistic and wrapped; every other file is handed, untouched, to the routine this
+    one replaces. That matters: pet_mad's calculator loads the potential (PET-MAD) through the same name."""
 
-    def __init__(self, one_step):
+    def __init__(self, one_step, original=None):
         self.one_step = one_step                       # eval/paper_water_one_step.py: reads what kind of file it is
+        self.original = original                       # metatomic's own routine (None only in the built-in tests)
         self.models = []
         self.file = None
+        self.passed_on = []                            # files handed to metatomic's own routine
 
     def __call__(self, path, extensions_directory=None):
+        try:
+            older = self.one_step.file_format(path) == "metatensor"
+        except Exception:                              # not an archive this program can read: not ours to judge
+            older = False
+        if not older:
+            if self.original is None:
+                raise ValueError(f"{path} was not exported for the older interface; run it with eval/paper_water.py itself")
+            self.passed_on.append(os.path.abspath(str(path)))
+            return self.original(path, extensions_directory=extensions_directory)
         import metatensor.torch.atomistic as old_api
         import metatomic.torch as new_api
-        if self.one_step.file_format(path) != "metatensor":
-            raise ValueError(f"{path} was not exported for the older interface; run it with eval/paper_water.py itself")
         model = OlderFormatModel(old_api.load_atomistic_model(path, extensions_directory=extensions_directory), old_api, new_api)
         self.models.append(model)
         self.file = os.path.abspath(path)
@@ -115,7 +130,8 @@ class Loader:
         return {"model_file": self.file, "model_sha256": None if self.file is None else self.one_step.sha256_of(self.file),
                 "exported_for": None if self.file is None else self.one_step.file_format(self.file),
                 "whole_box_handling_of_the_stored_code": None if self.file is None else self.one_step.whole_box_handling(self.file),
-                "models_loaded": len(self.models), "model_calls": sum(m.calls for m in self.models)}
+                "models_loaded": len(self.models), "model_calls": sum(m.calls for m in self.models),
+                "files_loaded_by_metatomic_itself": list(self.passed_on)}
 
 
 def split_arguments(argv):
@@ -179,7 +195,8 @@ def check(path, one_step):
     atoms = one_step.states(0)[0][1]
     numbers, masses = atoms.get_atomic_numbers(), atoms.get_masses()
     pos, cell, mom = atoms.get_positions(), np.asarray(atoms.get_cell()), atoms.get_momenta()
-    dq_direct, p_direct = direct.step(numbers, pos, cell, mom, masses)
+    direct.step(numbers, pos, cell, mom, masses)                    # thrown away: a model's first call in a fresh process can differ
+    dq_direct, p_direct = direct.step(numbers, pos, cell, mom, masses)  # from all later calls on the same input (seen on the processor)
     loader = Loader(one_step)
     model = loader(path)
     t = lambda a: torch.tensor(np.asarray(a), dtype=direct.dtype)  # noqa: E731
@@ -188,10 +205,12 @@ def check(path, one_step):
     system.add_data("masses", direct._data(t(masses), False))
     stepper = FlashMDStepper([model], direct.n, torch.device("cpu"))
     with torch.no_grad():
+        stepper.step(system)                                         # thrown away, for the same reason
+        calls_before = model.calls
         after = stepper.step(system)
     dq = (after.positions - system.positions).double().numpy()
     p = after.get_data("momenta").block().values.squeeze(-1).double().numpy()
-    return float(np.abs(p - p_direct).max() / np.sqrt((p_direct ** 2).mean())), float(np.abs(dq - dq_direct).max()), model.calls
+    return float(np.abs(p - p_direct).max() / np.sqrt((p_direct ** 2).mean())), float(np.abs(dq - dq_direct).max()), model.calls - calls_before
 
 
 def main(argv):
@@ -214,7 +233,7 @@ def main(argv):
     existed = os.path.exists(out_dir)                 # the runner refuses a folder that exists; then nothing is added to it
 
     import metatomic.torch                            # the runner takes load_atomistic_model from this module when it loads its model
-    loader = Loader(one_step)
+    loader = Loader(one_step, metatomic.torch.load_atomistic_model)
     metatomic.torch.load_atomistic_model = loader
     print(f"model files of the older interface are loaded through metatensor.torch.atomistic (label {label})", flush=True)
 
@@ -226,9 +245,12 @@ def main(argv):
         code = err.code if isinstance(err.code, int) else (0 if err.code is None else 1)
     done = None if existed else steps_done(out_dir)   # a folder that was there before is another run's: not read, not written
     record = dict(loader.record(), label=label, steps_done=done, exit_code_of_paper_water=code)
-    void = bool(done) and record["model_calls"] != done
+    # one call of the file's model for every step. A run that was interrupted has been called more often than the
+    # steps it recorded (it records whole blocks); that is the runner's own exit code 3, not a fault of the model.
+    void = bool(done) and (record["model_calls"] < done or (code in (0, 2) and record["model_calls"] != done) or record["models_loaded"] != 1)
     if void:
-        print(f"the run did {done} steps but the model of the older interface was called {record['model_calls']} times: this run is not what it claims to be")
+        print(f"the run did {done} steps, {record['models_loaded']} model(s) of the older interface were loaded and called "
+              f"{record['model_calls']} times: this run is not what it claims to be")
     if not existed and os.path.isdir(out_dir):
         with open(os.path.join(out_dir, "older_format.json"), "x") as f:
             json.dump(record, f, indent=1)
@@ -292,8 +314,16 @@ def selftest(one_step):
         refuses(lambda: check_runner_arguments("first_upload", [x for x in base if x not in ("--model", older)], one_step.file_format), "no model file")
 
         loader = Loader(one_step)
-        refuses(lambda: loader(newer), "the loader refuses a file of the newer interface")
+        refuses(lambda: loader(newer), "without metatomic's own routine, the loader refuses a file of the newer interface")
         ok(loader.record()["models_loaded"] == 0 and loader.record()["model_file"] is None, "nothing loaded, nothing recorded")
+        seen = []
+        passing = Loader(one_step, lambda path, extensions_directory=None: seen.append((path, extensions_directory)) or "theirs")
+        ok(passing(newer) == "theirs" and passing(newer, extensions_directory="e") == "theirs" and seen == [(newer, None), (newer, "e")],
+           "a file of the newer interface goes to metatomic's own routine, with its arguments")
+        ok(passing(os.path.join(d, "no_such_file.pt")) == "theirs", "so does anything this program cannot read")
+        r = passing.record()
+        ok(r["models_loaded"] == 0 and r["model_calls"] == 0 and r["files_loaded_by_metatomic_itself"][:2] == [newer, newer] and len(r["files_loaded_by_metatomic_itself"]) == 3,
+           "what was passed on is recorded")
 
         # the adapter, with made-up interfaces: what flashmd asks of a model, and what the model of the file is given
         class Request:
