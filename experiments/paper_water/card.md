@@ -703,3 +703,11 @@ say "0 to 20 ps" while the mean starts at 1 ps, "paper" is a 100 ps mean and the
 the table says "first-upload file". For reference, the replaced files over 1 to 20 ps (reviewer): 1 fs +2.9 (rotation
 off) and +102.6 (on); 4 fs -23.2 and +202.0; 16 fs -17.0 and +4.2.
 
+Run: the node's copy `/storage3/lauren/code/jepa_paper` was brought to e7cdb98 by git (the reviewed files compared by
+sha256: equal to 02ee479's). Started 30 Dec 17:16 in tmux session `pw_first` on card 5 of torrnode7 (all eight cards
+were free). The three first-upload files were fetched from the authors' page by the script (sha256 as expected), the
+built-in tests passed (exit codes 0, 0, 0), and one step two ways agreed for the three files on the node (2.5e-07,
+2.5e-07 and 2.4e-07 of the momenta's root mean square). Runs go to
+`results/paper/water/first_upload_20261230_171808_torrnode7/first_upload/`; log
+`results/paper/water/run_paper_water_first_upload_torrnode7.log`. Order: 16 fs (rotation on, off), 4 fs, 1 fs.
+
