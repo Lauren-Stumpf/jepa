@@ -672,3 +672,34 @@ Predictions, written before the runs (Claude's):
    1 fs files each within 10 K: 60% each.
 4. With the rotation on, oxygen and hydrogen are within 15 K of each other for all three first-upload files: 75%.
 
+Review of the first-upload code. Thirteenth look, 30 Dec (commit 5a2f4ba): not fit to run; two faults. B1: the
+stand-in for metatomic's loader also caught PET-MAD's own file, which pet_mad loads through the same name, so every
+run would have stopped while the potential was built, before its first step (shown end to end with the real i-PI,
+flashmd, metatomic and pet_mad on the processor). B2: `--check` compared a model's first call in a fresh process with
+a later call; on the processor a first call sometimes differs from all later calls on the same input (up to 2.4e-3 of
+the momenta's root mean square; cause not found; also seen for a replaced file through metatomic, so it is neither
+the wrapper nor the older interface), which made the check fail in 4 of 9 tries. Both repaired (02ee479): files that
+are not of the older interface go to metatomic's own routine and are listed in the record; each route is called once
+before the call that is compared; an interrupted run keeps the runner's exit code 3; a fetched file's fingerprint is
+checked before it gets its final name. Fourteenth look, 30 Dec (02ee479): fit to run as it is. End to end on the
+processor: all six runs of the unchanged start script, calls equal to steps, the potential's file passed on; the
+first-upload 8 fs file through the wrapper gives byte-identical records to the replaced 8 fs file through the runner
+(same weights), rotation on and off. `--check` 20 of 20. Could not be tested there: anything on a graphics card, the
+real PET-MAD, the real download from the node.
+
+The reviewer's own recomputation of the one-step numbers (own directions, states and evaluation), 4 fs, K per atom
+per step: first upload 0.084, replaced 15.4, replaced weights in first-upload code 0.029, first-upload weights in
+replaced code 7.0; 1 fs: 0.066 and 1.63 (ours 1.87: the choice of 12 directions moves a kick by about a tenth, more
+than the 0.03 K between states, which share the directions). Directly: for the same weights, input and direction the
+two stored codes give momenta that differ by exactly one vector per kind of atom (hydrogen 0.074, oxygen 0.148 in
+ASE's momentum unit, scatter within a kind 1e-7, the same in three states), with a kinetic energy of 15.8 to 15.9 K
+per atom for the replaced weights and 8.4 to 8.5 K for the first-upload weights. "Trained with the equal-momentum
+shift" is an inference: the files do not show how the weights were trained.
+
+Remarks of the fourteenth look on the reading script `eval/paper_water_first_upload_table.py` (none blocking; windows
+and numbers recomputed by the reviewer from stand-in runs, every printed digit agrees): it does not look at
+`models_loaded` in the record; if a run ends before 5 ps it stops and writes nothing; in the picture the panel titles
+say "0 to 20 ps" while the mean starts at 1 ps, "paper" is a 100 ps mean and the picture says "original file" where
+the table says "first-upload file". For reference, the replaced files over 1 to 20 ps (reviewer): 1 fs +2.9 (rotation
+off) and +102.6 (on); 4 fs -23.2 and +202.0; 16 fs -17.0 and +4.2.
+
