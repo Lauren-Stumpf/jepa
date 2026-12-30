@@ -582,3 +582,93 @@ table was made with, and the authors' archive holds no model files. The test tha
 water runs with the first-upload files. They are in the older file format, so the run script needs a way to load them
 (not built; no run asked for yet). Checked by the reviewer (twelfth look, statement e): yes, different weights, not a
 harmless cause (same number format and byte order; a re-export left the 8 and 64 fs arrays untouched).
+
+## One-step measurement by direction, and what is inside the two versions of the files (30 Dec 2026)
+
+Code: `eval/paper_water_one_step.py` (22 built-in checks). Run on the processor in a copy of the node's software
+versions (torch 2.5.1, metatensor-torch 0.7.6, metatomic-torch 0.1.3, metatrain 2025.10, flashmd 0.1.2). Files of the
+first upload are loaded with the interface they were exported for (metatensor.torch.atomistic) and run with the code
+stored inside them; replaced files through metatomic, as flashmd does.
+
+What is inside the files. Besides the weights, each file stores the model's code. One part of that code keeps the
+whole-box motion: it shifts the predicted displacements and momenta so that the box moves as its total momentum says.
+
+| file | stored code keeps whole-box motion by | exported |
+|---|---|---|
+| first upload 4 fs ("universal_4fs"), 16 fs ("universal_16fs") | the same momentum shift for every atom (plain mean over atoms) | 8 and 9 May 2025 |
+| first upload 1 fs, 8 fs ("v3"), 32 fs ("v3"), 64 fs ("v2") | the same velocity shift for every atom (mass-weighted, per structure) | 10 and 11 May 2025 |
+| all six replaced files | the same velocity shift for every atom | 1 June 2025 |
+
+The two ways differ, for the same raw answer of the network, by dP (1/N - m_i/M) on atom i, where dP is the total
+momentum the raw answer adds: under the first way every atom loses dP/N, under the second atom i loses m_i dP/M. A
+network trained under the first way is never penalised for a raw answer with a wrong total momentum (it is removed
+before the loss), so dP can be anything; run under the second way, that dP is spread by mass and the light atoms keep
+a shift.
+
+The measurement. One state, one step, shown from 12 random directions (6 of them mirrored) plus the identity and the
+inversion, the answers turned back; three states (the authors' start and two fresh draws of the momenta at 450 K).
+"Kick": kinetic energy of the differences between directions of the new momenta, K per atom per step (what a new
+random direction at every step adds per step). "Fixed vector": the part of the kick that is one fixed vector per kind
+of atom in the model's own axes. "Runs gained": energy put in per step in the 100 ps set, rotation on minus off.
+
+| file | stored code | kick | hydrogen | oxygen | fixed vector | displacement spread (A) | runs gained |
+|---|---|---|---|---|---|---|---|
+| first upload 1 fs | equal velocity | 0.07 | 0.09 | 0.02 | 0.04 | 0.0002 | |
+| replaced 1 fs | equal velocity | 1.87 | 2.49 | 0.63 | 1.70 | 0.0021 | +1.9 |
+| first upload 4 fs | equal momentum | 0.09 | 0.12 | 0.03 | 0.03 | 0.0012 | |
+| replaced 4 fs | equal velocity | 15.5 | 20.6 | 5.2 | 13.0 | 0.0064 | +17.5 |
+| replaced weights in first-upload code, 4 fs | equal momentum | 0.03 | 0.04 | 0.01 | 0.00 | 0.0007 | |
+| first-upload weights in replaced code, 4 fs | equal velocity | 7.3 | 9.7 | 2.4 | 5.8 | 0.0222 | |
+| first upload 8 fs = replaced 8 fs (same weights) | equal velocity | 0.61 | 0.73 | 0.38 | 0.05 | 0.0055 | +0.6 |
+| first upload 16 fs | equal momentum | 0.43 | 0.56 | 0.19 | 0.08 | 0.0066 | |
+| replaced 16 fs | equal velocity | 0.40 | 0.50 | 0.19 | 0.02 | 0.0134 | +5.1 |
+| replaced weights in first-upload code, 16 fs | equal momentum | 0.38 | 0.48 | 0.19 | 0.01 | 0.0057 | |
+| first-upload weights in replaced code, 16 fs | equal velocity | 0.43 | 0.56 | 0.19 | 0.07 | 0.0126 | |
+| first upload 32 fs | equal velocity | 3.4 | 4.5 | 1.3 | 0.03 | 0.0222 | |
+| replaced 32 fs | equal velocity | 3.0 | 3.7 | 1.4 | 0.04 | 0.0223 | -1.6 |
+| first upload 64 fs = replaced 64 fs (same weights) | equal velocity | 4.6 | 5.9 | 2.0 | 0.13 | 0.0344 | 0.0 |
+
+The three states agree within 0.03 K (1 and 4 fs), 0.1 K (8, 16 fs) and 0.9 K (32, 64 fs).
+
+Reading:
+- 1 fs and 4 fs: the replaced files have a kick of 1.9 and 15.5 K per atom per step, nearly all of it one fixed vector
+  per kind of atom in the model's own axes, mostly on the hydrogen atoms. The 100 ps runs gained 1.9 and 17.5 K per
+  step from the rotation: the one-step number accounts for the heat. The first-upload files have a kick under 0.1 K.
+- 4 fs, the swaps: the replaced weights in the first-upload code give 0.03 K; the first-upload weights in the
+  replaced code give 7.3 K. So for the 4 fs model the heat under rotation is made by the stored code not fitting the
+  weights (weights trained with the equal-momentum shift, exported on 1 June with the equal-velocity shift), not by
+  the weights. For 1 fs no such swap exists (both versions store the equal-velocity code); there the first-upload
+  weights fit that code and the replaced weights do not.
+- 16 fs: the momentum kick is 0.4 K in all four combinations and does not account for the +5.1 K per step of the
+  runs. What changes with the stored code is the spread of the displacements, 0.013 A with the replaced code against
+  0.006 to 0.007 A with the first-upload code, whichever the weights. Displacements in a new direction at every step
+  stretch bonds and add potential energy; this program does not measure that energy. An inference, to be tested by
+  the runs below.
+- 8 fs: 0.6 K per step, as the runs. 32 and 64 fs: kicks of 3 to 5 K per step with no fixed vector, and the runs show
+  no heat from the rotation (-1.6 and 0.0): for the long steps the differences between directions are not a kick
+  added on top of the step. Not understood further.
+- Caution: for this box the hydrogen and oxygen mean vectors are tied (128 c_H + 64 c_O = 0, because every answer has
+  the same total momentum), so the two estimates of dP/N the program prints are equal by construction and are no
+  evidence for the reading. The evidence is the swap.
+
+## First-upload files: runs (planned 30 Dec 2026, Lauren's written yes of 30 Dec)
+
+Question: do the files first uploaded with the paper (25 May 2025) give the paper's thermostat-only temperatures
+(+33.8, +10.7, -22.5 K for 1, 4, 16 fs; oxygen and hydrogen within 5.3 K of each other)?
+
+Six runs of 20 ps: the first-upload 1, 4 and 16 fs files, thermostat on, energy fix off, drift removal on, rotation on
+and off. Program: `eval/paper_water_older_format.py` (runs `eval/paper_water.py` unchanged; a stand-in lets flashmd's
+stepper drive a file of the older interface; 28 built-in checks; `--check` compares one real step through flashmd's
+stepper with the same step through the older interface directly: 2.5e-07 of the momenta's root mean square for the
+16 fs file on the processor). Start: `scripts/run_paper_water_first_upload.sh`. Reading:
+`eval/paper_water_first_upload_table.py` (9 built-in checks).
+
+Predictions, written before the runs (Claude's):
+1. First-upload 1 fs and 4 fs files: rotation on and off give temperatures within 15 K of each other (no large heat
+   from the rotation): 90%.
+2. First-upload 16 fs file: rotation on is less than 10 K above rotation off (against +17 K for the replaced file):
+   65%.
+3. With the rotation on, all three first-upload files are within 10 K of the paper's temperatures: 50%. The 4 fs and
+   1 fs files each within 10 K: 60% each.
+4. With the rotation on, oxygen and hydrogen are within 15 K of each other for all three first-upload files: 75%.
+
